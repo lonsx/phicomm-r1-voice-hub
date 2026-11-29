@@ -142,8 +142,7 @@ public final class ConfigAgent {
         DEFAULTS.put("music.order", "netease,qq,kuwo,navidrome");
 
         // ---- 有声书 ----
-        /* 有声书：只保留喜马拉雅（原来还有本地目录 /vol3/.../Audiobooks，
-         * 按用户要求整体换成喜马拉雅，本地选项与 xmlyProxy 一并去掉）。
+        /* 有声书：只保留喜马拉雅（已去掉早期本地目录挂载选项与 xmlyProxy）。
          * url 指向 NAS 侧的有声书服务，接口与小智 /api/ab/* 同款。 */
         DEFAULTS.put("book.enabled", Boolean.FALSE);
         DEFAULTS.put("book.url", "");

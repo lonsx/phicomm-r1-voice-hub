@@ -1,0 +1,18 @@
+services:
+  gateway:
+    build: ./gateway
+    image: r1-gateway:local
+    container_name: r1-gateway
+    restart: unless-stopped
+    ports:
+      - "8090:8090"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Asia/Shanghai
+      - HA_TIMEOUT_MS=12000
+      - ASR_TIMEOUT_S=3
+      - TTS_TIMEOUT_S=5
+      - EDGE_VOICE=zh-CN-XiaoxiaoNeural
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
