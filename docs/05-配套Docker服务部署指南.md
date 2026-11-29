@@ -6,8 +6,9 @@
 | :--- | :--- | :--- | :--- | :--- |
 | [docker/r1-gateway](../docker/r1-gateway/) | `r1-gateway` | `8090` | 自建语音网关（`/asr`、`/nlu`、`/tts`、`/tts_stream`、`/ack`） | **可选**（仅选「自建语音网关容器」时需要） |
 | [docker/r1-ximalaya](../docker/r1-ximalaya/) | `r1-ximalaya` | `8091` | 喜马拉雅在线 + NAS 本地有声书服务（兼容小智 `/api/ab/*` & `/api/abl/*`） | **使用有声书时推荐** |
+| [docker/r1-qq-api](../docker/r1-qq-api/) | `r1-qq-api` | `3300` | QQ 音乐 REST 代理与 QQ/微信双通道扫码（源码构建，ARM64 友好） | **可选**（音箱支持设备直登 / 自建 Docker） |
 | [docker/r1-kuwo-api](../docker/r1-kuwo-api/) | `r1-kuwo-api` | `3301` | 酷我音乐 REST 代理与 HTTP Range 流服务（源码构建，ARM64 友好） | **可选**（音箱默认直连酷我接口） |
-| [docker/r1-music-stack](../docker/r1-music-stack/) | `navidrome` / `netease-api` 等 | `4533` / `3000` / `3301` / `8091` | 一站式音乐与有声书容器编排栈 | **按需组合启用** |
+| [docker/r1-music-stack](../docker/r1-music-stack/) | `r1-navidrome` / `r1-netease-api` / `r1-qq-api` / `r1-kuwo-api` / `r1-ximalaya` | `4533` / `3000` / `3300` / `3301` / `8091` | 一站式音乐与有声书容器编排栈（统一 `r1-` 容器前缀） | **按需组合启用** |
 
 ---
 
@@ -65,11 +66,30 @@ curl "http://<宿主机IP>:8091/api/ab/search?q=%E4%B8%89%E4%BD%93&n=3"
 
 ---
 
-## 三、音乐源 Docker 服务与酷我音乐方案
+## 三、音乐源 Docker 服务与编排栈
 
-### 3.1 `r1-kuwo-api`（自研源码构建酷我服务 · 默认端口 `3301`）
+### 3.1 `r1-qq-api`（自研源码构建 QQ 音乐服务 · 默认端口 `3300`）
 
-音箱内置 `MusicAgent` 已可直接请求酷我搜索与解析；针对需要统一在 NAS 侧集中代理、解决 Android 5.1 HTTPS 播放兼容性或与第三方播放器共用的场景，项目新增 [docker/r1-kuwo-api](../docker/r1-kuwo-api/)：
+[docker/r1-qq-api](../docker/r1-qq-api/) 基于 `python:3.11-slim` + FastAPI 源码构建（兼容 x86_64 与 ARM64 NAS），完整实现 `EchoHub` 所需的 QQ 音乐搜索、播放 `vkey` 解析与 QQ/微信双通道扫码接口：
+
+- **构建启动**：
+  ```bash
+  cd docker/r1-qq-api
+  docker compose up -d --build
+  ```
+- **核心端点**：
+  - `GET /recommend/get_recommend_newsong` / `GET /health`：健康检查与 Docker 服务探测（`auth.docker.ping`）。
+  - `GET /search/general_search?keyword=<关键字>&page=1&limit=20`：曲库搜索。
+  - `GET /song/get_cdn_dispatch` & `GET /song/{mid}/url?file_type=12&media_mid=<mmid>`：解析 CDN 与播放 `purl`。
+  - `GET /login/qrcode/qq` & `GET /login/qrcode/qq/status?identifier=<id>`：QQ 扫码登录并换取 `musicid`/`musickey`。
+  - `GET /login/qrcode/wx` & `GET /login/qrcode/wx/status?identifier=<id>`：微信扫码登录 QQ 音乐并换取凭证。
+  - `GET|HEAD /stream?mid=<mid>&file_type=12`：HTTP `206` Range 音频流代理。
+
+接入 R1：打开 WebUI → **音乐 → 音源设置 → QQ 音乐** → 选择 **「自建 Docker API」** → 地址填入 `http://<宿主机IP>:3300` → 点击 **「QQ 扫码」/「微信扫码」** 并保存。
+
+### 3.2 `r1-kuwo-api`（自研源码构建酷我服务 · 默认端口 `3301`）
+
+音箱内置 `MusicAgent` 已可直接请求酷我搜索与解析；针对需要统一在 NAS 侧集中代理、解决 Android 5.1 HTTPS 播放兼容性或与第三方播放器共用的场景，项目提供 [docker/r1-kuwo-api](../docker/r1-kuwo-api/)：
 
 - **构建启动**：
   ```bash
@@ -80,18 +100,17 @@ curl "http://<宿主机IP>:8091/api/ab/search?q=%E4%B8%89%E4%BD%93&n=3"
   - `GET /search?q=<关键字>&limit=20`（兼容 `/cloudsearch`、`/kuwo/search`）
   - `GET /url?id=<rid>&br=192kmp3`（支持 `320kmp3` / `192kmp3` / `128kmp3` 降级）
   - `GET|HEAD /stream?id=<rid>&br=192kmp3`（HTTP `206` Range 音频流代理）
-  - `GET /lyric?id=<rid>`、 `GET /health`
+  - `GET /lyric?id=<rid>`、`GET /health`
 
-#### 其他开源酷我 / 聚合音乐 Docker 参考项目
+#### 多源聚合参考项目说明（`guohuiyuan/go-music-api` 等）
 
-如果希望在一个容器内同时聚合多平台或使用现成开源生态，社区中也有以下代表性项目可供选型：
-- **`guohuiyuan/go-music-api`**：Go 语言多平台聚合 REST API（含酷我、网易云、QQ、酷狗，自带 Swagger UI 文档与音频流代理，适合源码 `docker build` 构建）。
+- **`guohuiyuan/go-music-api`**：Go 语言多平台聚合 REST API（含网易云、QQ、酷我、酷狗、汽水等 13 平台，支持 `netease` / `qq` / `qq_wx` / `kugou` / `bilibili` / `soda` 扫码登录，不支持喜马拉雅及本地 Navidrome）。注意其路由规范为 `/api/v1/system/qr_login/:source`（`POST` 创建）与 `/api/v1/music/*`，**与当前 R1 音箱已接入的 `/login/qr/*`、`/login/qrcode/*`、`/cloudsearch` 等接口规范不同**，如需切换需在 `EchoHub` 中新增适配或前置协议转换层。
 - **`MoTeam-cn/Music-Api`**：Node.js + TypeScript 统一多平台只读 REST API（支持酷我、网易云、QQ、酷狗）。
 - **`cdyUuu/kuwo-music-relay`**：轻量 PHP 中转解密服务，侧重酷我 `.mflac` / `.mgg` 等加密音频实时解密流转。
 
-### 3.2 `r1-music-stack` 一站式编排（Navidrome / 网易云 / 酷我 / 喜马拉雅）
+### 3.3 `r1-music-stack` 一站式编排（全容器统一 `r1-` 前缀）
 
-[docker/r1-music-stack/docker-compose.yml](../docker/r1-music-stack/docker-compose.yml) 使用相对路径把 **Navidrome（`:4533`）**、**NeteaseCloudMusicApi（`:3000`）**、**r1-kuwo-api（`:3301`）** 与 **r1-ximalaya（`:8091`）** 整合在一起，可按服务名按需启动或一次全栈拉起：
+[docker/r1-music-stack/docker-compose.yml](../docker/r1-music-stack/docker-compose.yml) 使用相对路径把 **Navidrome（`r1-navidrome:4533`）**、**NeteaseCloudMusicApi（`r1-netease-api:3000`）**、**QQ 音乐代理（`r1-qq-api:3300`）**、**酷我代理（`r1-kuwo-api:3301`）** 与 **喜马拉雅（`r1-ximalaya:8091`）** 整合在一起，可按服务名按需启动或一次全栈拉起：
 
 ```bash
 cd docker/r1-music-stack
@@ -99,11 +118,11 @@ cd docker/r1-music-stack
 # 全栈构建并启动
 docker compose up -d --build
 
-# 或仅启动部分所需服务（例如仅启动本地曲库与喜马拉雅）
-docker compose up -d --build navidrome ximalaya
+# 或仅启动部分所需服务（例如仅启动本地曲库、QQ 与喜马拉雅）
+docker compose up -d --build navidrome qq-api ximalaya
 ```
 
-- **Navidrome（`4533`）**：将本地 MP3/FLAC 曲库放入 `docker/r1-music-stack/music/`，打开 `http://<宿主机IP>:4533` 创建账号后填入 WebUI「Navidrome 本地音乐库」。
-- **网易云音乐 Docker（`3000`） & QQ 音乐 Docker（`3300`）**：
-  - 仅在 WebUI「音源设置」选择 **「自建 Docker API」** 时才需要填写对应容器地址（QQ 可自行部署开源 `jsososo/QQMusicApi` 对外暴露 `3300` 端口）；
+- **`r1-navidrome`（`4533`）**：将本地 MP3/FLAC 曲库放入 `docker/r1-music-stack/music/`，打开 `http://<宿主机IP>:4533` 创建账号后填入 WebUI「Navidrome 本地音乐库」。
+- **`r1-netease-api`（`3000`） & `r1-qq-api`（`3300`）**：
+  - 在 WebUI「音源设置」选择 **「自建 Docker API」** 时填入对应容器地址即可走容器搜索与扫码；
   - 若使用 R1 内置的 **「设备直登」** 模式，直接网页弹窗扫码即可，无需部署这两个 Docker 容器。
