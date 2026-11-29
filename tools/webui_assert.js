@@ -645,144 +645,140 @@ function openMusicPage(ctx) {
 /* ---------------------------------- 用例 ---------------------------------- */
 
 function caseMusicItems() {
-  console.log('\n[1] 音源页：5 类音源项是否齐全');
+  console.log('\n[1] 音源页：三大分类与 4 类音源项是否齐全');
   const ctx = boot();
   const body = openMusicPage(ctx);
 
-  const items = body.querySelectorAll('.musicItem');
+  ok(!!ctx.document.getElementById('catOnlineCard'), '有分类 1「在线音乐」卡片');
+  ok(!!ctx.document.getElementById('catNasCard'), '有分类 2「NAS 音乐」卡片');
+  ok(!!ctx.document.getElementById('catBookCard'), '有分类 3「有声书」卡片');
+
+  const items = ctx.document.getElementById('musicList').querySelectorAll('.musicItem');
   const ids = items.map(i => i.getAttribute('id'));
-  eq(items.length, 4, '音乐源卡片内有 4 个可排序项（网易云/QQ/酷我/Navidrome）');
+  eq(items.length, 3, '在线音乐排序表内有 3 个可排序平台（网易云/QQ/酷我）');
   ok(ids.indexOf('item-netease') >= 0, '有 item-netease');
   ok(ids.indexOf('item-qq') >= 0, '有 item-qq');
-  ok(ids.indexOf('item-kuwo') >= 0, '有 item-kuwo（本轮新增）');
-  ok(ids.indexOf('item-navidrome') >= 0, '有 item-navidrome');
+  ok(ids.indexOf('item-kuwo') >= 0, '有 item-kuwo');
+  ok(!!ctx.document.getElementById('item-navidrome'), 'NAS 音乐分类内有 item-navidrome');
 
-  /* 喜马拉雅是独立卡片，用 title 找 */
   const titles = body.querySelectorAll('.hd').map(h => h.textContent);
-  ok(titles.some(t => t.indexOf('有声书') >= 0), '有「有声书（喜马拉雅）」独立卡片');
+  ok(titles.some(t => t.indexOf('在线音乐') >= 0), '有「在线音乐」标题');
+  ok(titles.some(t => t.indexOf('NAS 音乐') >= 0), '有「NAS 音乐」标题');
+  ok(titles.some(t => t.indexOf('有声书') >= 0), '有「有声书（在线喜马拉雅）」标题');
 }
 
 function caseModeSwitch() {
-  console.log('\n[2] 接入方式选择器：只对网易云 + QQ 出现');
+  console.log('\n[2] 接入方式选择器：扫码直登 / Docker API（分平台多容器 / 聚合 API）');
   const ctx = boot();
-  const body = openMusicPage(ctx);
+  openMusicPage(ctx);
 
-  const rec = (id) => {
-    const it = ctx.document.getElementById(id);
-    return it ? it.querySelectorAll('.modeSwitch').length : -1;
-  };
-  eq(rec('item-netease'), 1, '网易云有「设备直登 / 在线音源服务」选择器');
-  eq(rec('item-qq'), 1, 'QQ 音乐有选择器');
-  eq(rec('item-kuwo'), 0, '酷我**没有**选择器（内置 SDK，不吃 docker 服务）');
-  eq(rec('item-navidrome'), 0, 'Navidrome **没有**选择器（本地库）');
+  const ol = ctx.document.getElementById('onlineModeSwitch');
+  const da = ctx.document.getElementById('dockerArchSwitch');
+  ok(!!ol && ol.querySelectorAll('input').length === 2, '在线音乐一级选择器有 2 个 radio（扫码直登 / Docker API）');
+  ok(!!da && da.querySelectorAll('input').length === 2, 'Docker 二级选择器有 2 个 radio（分平台多容器 / 聚合 API）');
+  eq(ctx.document.getElementById('item-navidrome').querySelectorAll('.modeSwitch').length, 0,
+    'Navidrome 没有在线接入方式选择器');
 }
 
 function caseDeviceModeShowsQr() {
-  console.log('\n[3] device 模式：显示扫码按钮、隐藏地址输入框');
-  const ctx = boot({ 'music.netease.mode': 'device', 'music.qq.mode': 'device' });
-  const body = openMusicPage(ctx);
+  console.log('\n[3] 扫码直登模式：显示扫码按钮、隐藏 Docker 架构与地址框');
+  const ctx = boot({ 'music.online.mode': 'device' });
+  openMusicPage(ctx);
 
-  ['item-netease', 'item-qq'].forEach(id => {
+  eq(ctx.document.getElementById('dockerArchWrap').style.display, 'none', 'device 模式下隐藏 Docker 二级选择');
+  ['item-netease', 'item-qq', 'item-kuwo'].forEach(id => {
     const it = ctx.document.getElementById(id);
     const btns = it.querySelectorAll('button');
     const qr = btns.find(b => (b.textContent || '').indexOf('扫码登录') >= 0);
-    ok(!!qr, id + ' 出现扫码登录按钮');
-    const inputs = it.querySelectorAll('input');
-    const urlInput = inputs.find(i => (i.id || '').indexOf('api-') === 0);
+    ok(!!qr && qr.parentNode.style.display !== 'none', id + ' 显示直登扫码登录按钮');
+    const urlInput = it.querySelectorAll('input').find(i => (i.id || '').indexOf('api-') === 0);
     ok(!!urlInput, id + ' 存在地址输入框节点');
     eq(urlInput.parentNode.style.display, 'none', id + ' 的地址输入框被隐藏（device 模式）');
   });
-
-  /* 酷我：永远只显示扫码，地址框即使存在也必须隐藏 */
-  const kuwo = ctx.document.getElementById('item-kuwo');
-  const kuwoBtn = kuwo.querySelectorAll('button').find(b => (b.textContent || '').indexOf('扫码登录') >= 0);
-  ok(!!kuwoBtn, '酷我有扫码登录按钮');
-  ok(kuwoBtn.parentNode.style.display !== 'none', '酷我的扫码按钮可见');
-  const kuwoUrl = kuwo.querySelectorAll('input').find(i => (i.id || '').indexOf('api-') === 0);
-  if (kuwoUrl) {
-    eq(kuwoUrl.parentNode.style.display, 'none', '酷我的地址框被隐藏（即使节点存在）');
-  } else {
-    ok(true, '酷我没有地址框节点');
-  }
-  eq(kuwo.querySelectorAll('.modeSwitch').length, 0, '酷我没有接入方式选择器');
 }
 
 function caseDockerModeShowsUrl() {
-  console.log('\n[4] docker 模式：显示地址输入框、隐藏扫码按钮');
-  const ctx = boot({ 'music.netease.mode': 'docker', 'music.qq.mode': 'docker' });
-  const body = openMusicPage(ctx);
+  console.log('\n[4] Docker 分平台多容器模式：显示各平台地址框、测试连接与扫码入口');
+  const ctx = boot({
+    'music.online.mode': 'docker_split',
+    'music.netease.mode': 'docker',
+    'music.qq.mode': 'docker',
+    'music.kuwo.mode': 'docker'
+  });
+  openMusicPage(ctx);
 
-  ['item-netease', 'item-qq'].forEach(id => {
+  ok(ctx.document.getElementById('dockerArchWrap').style.display !== 'none', 'docker_split 下显示 Docker 二级选择');
+  ok(ctx.document.getElementById('splitSourcesWrap').style.display !== 'none', 'docker_split 下显示分平台多容器区');
+  eq(ctx.document.getElementById('aggSourcesWrap').style.display, 'none', 'docker_split 下隐藏聚合 API 区');
+
+  ['item-netease', 'item-qq', 'item-kuwo'].forEach(id => {
     const it = ctx.document.getElementById(id);
-    const inputs = it.querySelectorAll('input');
-    const urlInput = inputs.find(i => (i.id || '').indexOf('api-') === 0);
-    ok(!!urlInput, id + ' 存在地址输入框');
-    ok(urlInput.parentNode.style.display !== 'none', id + ' 的地址输入框可见（docker 模式）');
-    const btns = it.querySelectorAll('button');
-    const qr = btns.find(b => (b.textContent || '').indexOf('扫码登录') >= 0);
-    ok(!!qr, id + ' 扫码按钮节点仍在');
-    eq(qr.parentNode.style.display, 'none', id + ' 的扫码按钮被隐藏（docker 模式）');
+    const urlInput = it.querySelectorAll('input').find(i => (i.id || '').indexOf('api-') === 0);
+    ok(!!urlInput && urlInput.parentNode.style.display !== 'none', id + ' 的地址输入框可见');
   });
 }
 
 function caseModeToggleLive() {
-  console.log('\n[5] 切换单选：显隐实时联动');
-  const ctx = boot({ 'music.netease.mode': 'device' });
-  const body = openMusicPage(ctx);
+  console.log('\n[5] 切换单选：三态模式实时显隐联动');
+  const ctx = boot({ 'music.online.mode': 'device' });
+  openMusicPage(ctx);
 
-  const it = ctx.document.getElementById('item-netease');
-  const radios = it.querySelectorAll('.modeSwitch input');
-  eq(radios.length, 2, '有 2 个 radio');
-  const rdDev = radios.find(r => r.value === 'device');
-  const rdDock = radios.find(r => r.value === 'docker');
-  ok(rdDev.checked, '初始 device 被选中');
-  eq(rdDock.classList.contains('on') || it.querySelectorAll('.modeOpt.on').length, 1,
-    '只有一个 label 处于 .on 高亮态');
+  const olRadios = ctx.document.getElementById('onlineModeSwitch').querySelectorAll('input');
+  const rdDev = olRadios.find(r => r.value === 'device');
+  const rdDock = olRadios.find(r => r.value === 'docker');
+  ok(rdDev.checked, '初始选中 device 扫码直登');
 
-  /* 手动切到 docker 并触发 change */
-  rdDev.checked = false; rdDock.checked = true;
-  rdDock.onchange();
-  const urlInput = it.querySelectorAll('input').find(i => (i.id || '').indexOf('api-') === 0);
-  ok(urlInput.parentNode.style.display !== 'none', '切到 docker 后地址框立即显示');
-  const qr = it.querySelectorAll('button').find(b => (b.textContent || '').indexOf('扫码登录') >= 0);
-  eq(qr.parentNode.style.display, 'none', '切到 docker 后扫码按钮立即隐藏');
-  eq(it.querySelectorAll('.modeOpt.on').length, 1, '高亮态仍然只有一个');
+  /* 切到 Docker API（默认 docker_split） */
+  rdDev.checked = false; rdDock.checked = true; rdDock.onchange();
+  ok(ctx.document.getElementById('dockerArchWrap').style.display !== 'none', '切 Docker 后显示二级架构选择');
+  ok(ctx.document.getElementById('api-netease').parentNode.style.display !== 'none', '分平台多容器地址框立即显示');
 
-  /* 再切回 device */
-  rdDock.checked = false; rdDev.checked = true;
-  rdDev.onchange();
-  eq(urlInput.parentNode.style.display, 'none', '切回 device 后地址框隐藏');
-  ok(qr.parentNode.style.display !== 'none', '切回 device 后扫码按钮显示');
+  /* 再切到聚合音乐 API */
+  const daRadios = ctx.document.getElementById('dockerArchSwitch').querySelectorAll('input');
+  const rdSplit = daRadios.find(r => r.value === 'docker_split');
+  const rdAgg = daRadios.find(r => r.value === 'docker_agg');
+  rdSplit.checked = false; rdAgg.checked = true; rdAgg.onchange();
+  eq(ctx.document.getElementById('splitSourcesWrap').style.display, 'none', '切到聚合 API 后隐藏分平台多容器区');
+  ok(ctx.document.getElementById('aggSourcesWrap').style.display !== 'none', '切到聚合 API 后立即显示聚合区');
+
+  /* 再切回扫码直登 */
+  rdDock.checked = false; rdDev.checked = true; rdDev.onchange();
+  eq(ctx.document.getElementById('dockerArchWrap').style.display, 'none', '切回 device 后隐藏 Docker 二级选择');
+  ok(ctx.document.getElementById('splitSourcesWrap').style.display !== 'none', '切回 device 后恢复直登列表');
 }
 
 function caseSaveModes() {
-  console.log('\n[6] 保存：每个源各自写 mode 键');
-  const ctx = boot({ 'music.netease.mode': 'device', 'music.qq.mode': 'docker' });
+  console.log('\n[6] 保存：写回 music.online.mode 与各分类配置');
+  const ctx = boot({
+    'music.online.mode': 'docker_split',
+    'music.netease.mode': 'docker',
+    'music.netease.api': 'http://192.168.1.20:3000',
+    'music.qq.mode': 'docker'
+  });
   const body = openMusicPage(ctx);
 
   const save = body.querySelectorAll('button').find(b => (b.textContent || '').trim() === '保存配置');
   ok(!!save, '有「保存配置」按钮');
   save.click();
 
-  eq(ctx.cfg['music.netease.mode'], 'device', 'music.netease.mode = device');
+  eq(ctx.cfg['music.online.mode'], 'docker_split', 'music.online.mode = docker_split');
+  eq(ctx.cfg['music.netease.mode'], 'docker', 'music.netease.mode = docker');
   eq(ctx.cfg['music.qq.mode'], 'docker', 'music.qq.mode = docker');
   ok(ctx.cfg['music.order'].indexOf('kuwo') >= 0, 'music.order 含 kuwo');
   eq(ctx.cfg['music.kuwo.enabled'], true, 'music.kuwo.enabled = true');
-  /* docker 模式且地址为空 → enabled 应为 false */
-  eq(ctx.cfg['music.qq.enabled'], false, 'QQ docker 模式但地址为空 → enabled=false');
-  eq(ctx.cfg['music.netease.enabled'], true, '网易 device 模式 → enabled=true');
+  eq(ctx.cfg['music.qq.enabled'], false, 'QQ 多容器但地址为空 → enabled=false');
+  eq(ctx.cfg['music.netease.enabled'], true, '网易云多容器已填地址 → enabled=true');
 }
 
 function caseQrLayerRenders() {
   console.log('\n[7] 扫码弹层：二维码真的用 <img> 渲染在网页里');
-  const ctx = boot({ 'music.netease.mode': 'device' });
-  const body = openMusicPage(ctx);
+  const ctx = boot({ 'music.online.mode': 'device' });
+  openMusicPage(ctx);
 
   const it = ctx.document.getElementById('item-netease');
   const qr = it.querySelectorAll('button').find(b => (b.textContent || '').indexOf('扫码登录') >= 0);
   ok(!!qr, '找到扫码按钮');
   qr.click();
-  /* 点完要推进队列：auth.qrcode.get 的应答是异步回来的 */
   ctx.sandbox.__flush();
 
   const mask = ctx.document.body.querySelector('.qrMask');
@@ -796,49 +792,49 @@ function caseQrLayerRenders() {
   ok(acts.some(b => (b.textContent || '').indexOf('刷新') >= 0), '有「刷新二维码」按钮');
   ok(acts.some(b => (b.textContent || '').trim() === '取消'), '有「取消」按钮');
 
-  /* 关闭 */
   const cancel = acts.find(b => (b.textContent || '').trim() === '取消');
   cancel.click();
   eq(ctx.document.body.querySelectorAll('.qrMask').length, 0, '点取消后弹层被移除');
 }
 
 function caseDockerQrRoute() {
-  console.log('\n[11] 路径 B：填了在线音源地址时，扫码走 auth.docker.qr.get');
+  console.log('\n[11] Docker 多容器：点击「服务授权二维码」走 auth.docker.qr.get');
   const ctx = boot({
+    'music.online.mode': 'docker_split',
     'music.netease.mode': 'docker',
     'music.netease.api': 'http://192.168.1.20:3000'
   }, {});
-  const body = openMusicPage(ctx);
+  openMusicPage(ctx);
 
   const it = ctx.document.getElementById('item-netease');
-  const qr = it.querySelectorAll('button').find(b => (b.textContent || '').indexOf('扫码登录') >= 0);
-  ok(!!qr, 'docker 模式下扫码按钮节点仍存在（只是被隐藏）');
+  const qr = it.querySelectorAll('button').find(b => (b.textContent || '').trim() === '服务授权二维码');
+  ok(!!qr, 'docker_split 网易云存在「服务授权二维码」按钮');
 
   qr.click();
   ctx.sandbox.__flush();
 
   const ops = ctx.backend.ops || [];
   ok(ops.indexOf('auth.docker.qr.get') >= 0, '实际发出了 auth.docker.qr.get');
-  eq(ops.indexOf('auth.qrcode.get') < 0, true, '没有同时走设备直登通道（不重复请求）');
+  eq(ops.indexOf('auth.qrcode.get') < 0, true, '没有同时走设备直登通道');
 
   const mask = ctx.document.body.querySelector('.qrMask');
   ok(!!mask, 'docker 模式也弹出同一个二维码弹层');
   const img = mask ? mask.querySelector('img') : null;
   ok(!!img, '弹层里有 <img>');
-  eq(img ? img.src : null, 'data:image/png;base64,iVBORw0KGgo=',
-    'qr_base64 被拼成 data: URL 渲染（不是丢掉）');
+  eq(img ? img.src : null, 'data:image/png;base64,iVBORw0KGgo=', 'qr_base64 被拼成 data: URL 渲染');
 }
 
 function caseDockerQrFail() {
-  console.log('\n[12] 路径 B 失败时：提示排查地址而不是让用户去切设备直登');
+  console.log('\n[12] Docker 扫码失败：提示排查地址而非静默失败');
   const ctx = boot({
+    'music.online.mode': 'docker_split',
     'music.netease.mode': 'docker',
     'music.netease.api': 'http://192.168.1.20:3000'
   }, { dockerQrFail: true });
-  const body = openMusicPage(ctx);
+  openMusicPage(ctx);
 
   const it = ctx.document.getElementById('item-netease');
-  const qr = it.querySelectorAll('button').find(b => (b.textContent || '').indexOf('扫码登录') >= 0);
+  const qr = it.querySelectorAll('button').find(b => (b.textContent || '').trim() === '服务授权二维码');
   qr.click();
   ctx.sandbox.__flush();
 
@@ -847,13 +843,13 @@ function caseDockerQrFail() {
   const txt = mask ? mask.textContent : '';
   ok(txt.indexOf('在线音源服务') >= 0, '文案明确指向在线音源服务');
   ok(txt.indexOf('地址') >= 0, '文案提示检查地址');
-  ok(txt.indexOf('设备直登') >= 0, '文案给出「清空地址改设备直登」的退路');
+  ok(txt.indexOf('扫码直登') >= 0, '文案给出切回「扫码直登」退路');
 }
 
 function caseQrFallback() {
   console.log('\n[8] 无通道时：给出替代路径，而不是只说失败');
-  const ctx = boot({ 'music.netease.mode': 'device' }, { qrFail: true });
-  const body = openMusicPage(ctx);
+  const ctx = boot({ 'music.online.mode': 'device' }, { qrFail: true });
+  openMusicPage(ctx);
 
   const it = ctx.document.getElementById('item-netease');
   const qr = it.querySelectorAll('button').find(b => (b.textContent || '').indexOf('扫码登录') >= 0);
@@ -861,27 +857,19 @@ function caseQrFallback() {
   ctx.sandbox.__flush();
 
   const mask = ctx.document.body.querySelector('.qrMask');
-  ok(!!mask, '仍然弹出说明层（不是静默 toast）');
+  ok(!!mask, '仍然弹出说明层');
   const txt = mask ? mask.textContent : '';
-  ok(txt.indexOf('在线音源服务') >= 0, '说明里提到可以改用「在线音源服务」');
-  ok(txt.indexOf('docker') >= 0 || txt.indexOf('音源地址') >= 0, '说明里点了「音源地址」这个动作');
-  ok(txt.indexOf('音箱屏') < 0, '说明里不再出现「音箱屏」这种错误措辞');
+  ok(txt.indexOf('Docker API') >= 0 || txt.indexOf('在线音源服务') >= 0, '说明里提到可切换 Docker API');
+  ok(txt.indexOf('音箱屏') < 0, '说明里不再出现「音箱屏」');
 }
 
 function caseNoWrongWording() {
   console.log('\n[9] 文案检查：用户可见的地方不得再出现「音箱屏幕」类错误表述');
   const src = fs.readFileSync(path.join(WEB, 'app.js'), 'utf8');
   ok(src.indexOf('二维码已显示在音箱屏幕上') < 0, '旧的错误 toast 文案已删除');
-
-  /* 注释里允许保留 "不存在显示到音箱屏上这回事" 这类纠错留档，
-   * 那是有价值的说明，不是给用户看的。
-   *
-   * 这里只检查**会进入 toast() 的字符串** —— toast 是唯一会把文案直接
-   * 展示给用户的地方。用逐行扫描 + 去掉行注释，避免误伤注释里的引号。 */
   const lines = src.split('\n');
   const badToasts = [];
   for (const raw of lines) {
-    /* 去掉行内 // 注释（粗粒度，但对我们这几行足够） */
     const iLine = raw.indexOf('//');
     const line = iLine >= 0 ? raw.substring(0, iLine) : raw;
     if (line.indexOf('toast(') < 0) continue;
@@ -892,18 +880,19 @@ function caseNoWrongWording() {
 }
 
 function caseOrderLoad() {
-  console.log('\n[10] 顺序装载：按 music.order 重排 DOM');
-  const ctx = boot({ 'music.order': 'kuwo,netease,navidrome,qq' });
-  const body = openMusicPage(ctx);
-  const list = body.querySelector('#musicList');
+  console.log('\n[10] 顺序装载：按 music.order 重排在线音乐与 NAS 优先开关');
+  const ctx = boot({ 'music.order': 'navidrome,kuwo,netease,qq' });
+  openMusicPage(ctx);
+  const list = ctx.document.getElementById('musicList');
   const order = list.children.map(c => c.getAttribute('id'));
-  eq(order.join(','), 'item-kuwo,item-netease,item-navidrome,item-qq',
-    'DOM 顺序与 music.order 一致');
+  eq(order.join(','), 'item-kuwo,item-netease,item-qq', '在线列表顺序与 music.order 一致');
+  ok(ctx.document.getElementById('nasFirst').checked, 'navidrome 排首时自动勾选 NAS 优先');
 }
 
 function caseDockerPingAndAuthStatus() {
-  console.log('\n[13] 路径 B 测试连接 + 登录态/退出按钮渲染');
+  console.log('\n[13] Docker 多容器测试连接 + 登录态渲染');
   const ctx = boot({
+    'music.online.mode': 'docker_split',
     'music.netease.mode': 'docker',
     'music.netease.api': 'http://192.168.1.20:3000'
   }, {});
@@ -1150,6 +1139,41 @@ function caseUiFixesAndAdb() {
   ok((adbOut.textContent || '').indexOf('com.phicomm.speaker.player') >= 0, 'ADB 终端显示命令输出');
 }
 
+function caseAggregateModeAndQuickSources() {
+  console.log('\n[18] 聚合音乐 API 模式：扫码入口 + 分平台不适用提示（含播放页调整音乐源）');
+  const ctx = boot({
+    'music.online.mode': 'docker_agg',
+    'music.agg.api': 'http://192.168.1.20:3302'
+  });
+  drain(ctx);
+
+  // 1. 播放页更多抽屉 -> 调整音乐源：直接提示不适用且不发 music.sources.set
+  ctx.document.getElementById('btnMore').click();
+  ctx.sandbox.__flush();
+  ctx.document.getElementById('tile-sources').click();
+  ctx.sandbox.__flush();
+  const na = ctx.document.getElementById('quickSourcesNotApp');
+  ok(!!na && na.textContent.indexOf('不适用') >= 0, '聚合模式下点击播放页「调整音乐源」直接提示不适用');
+  ok((ctx.backend.ops || []).indexOf('music.sources.set') < 0, '聚合模式下不提交分平台切换请求');
+
+  // 2. 音源页聚合卡片：含不适用提示 + 多平台扫码按钮 + 测试连接 + 弹窗扫码
+  openMusicPage(ctx);
+  ctx.sandbox.__flush();
+  ok(ctx.document.getElementById('aggSourcesWrap').style.display !== 'none', '聚合模式下展示 #aggSourcesWrap');
+  eq(ctx.document.getElementById('splitSourcesWrap').style.display, 'none', '聚合模式下隐藏分平台排序区');
+  ok(!!ctx.document.getElementById('aggNotApplicableNotice'), '聚合模式下显示分平台不适用说明');
+
+  const grid = ctx.document.getElementById('aggQrGrid');
+  const qrBtns = grid ? grid.querySelectorAll('button') : [];
+  eq(qrBtns.length, 6, '聚合扫码区包含 6 个平台扫码入口（网易云/QQ/微信/酷狗/汽水/B站）');
+  const wxBtn = qrBtns.find(b => (b.textContent || '').indexOf('微信扫码') >= 0);
+  ok(!!wxBtn, '聚合扫码区提供「微信扫码」按钮');
+  wxBtn.click();
+  ctx.sandbox.__flush();
+  const mask = ctx.document.body.querySelector('.qrMask');
+  ok(!!mask && !!mask.querySelector('img'), '聚合模式下扫码同样弹出二维码 <img> 弹层');
+}
+
 /* ---------------------------------- 跑 ---------------------------------- */
 console.log('WebUI 结构断言（离线，不连设备）');
 console.log('源文件: ' + path.relative(ROOT, path.join(WEB, 'app.js')));
@@ -1159,7 +1183,7 @@ const CASES = [
   caseDockerQrRoute, caseDockerQrFail, caseDockerPingAndAuthStatus,
   caseModeToggleLive, caseSaveModes, caseQrLayerRenders, caseQrFallback,
   caseNoWrongWording, caseOrderLoad, caseSettingsEnhanced, caseMoreFeaturesSheet,
-  caseXiaofeiDeviceControls, caseUiFixesAndAdb
+  caseXiaofeiDeviceControls, caseUiFixesAndAdb, caseAggregateModeAndQuickSources
 ];
 
 for (const c of CASES) {

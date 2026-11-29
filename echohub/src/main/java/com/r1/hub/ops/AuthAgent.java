@@ -24,8 +24,12 @@ public final class AuthAgent {
     static String canonicalSrc(String app) {
         if (app == null) return "netease";
         String a = app.trim().toLowerCase();
-        if ("qqmusic".equals(a) || "qq".equals(a) || "wx".equals(a)) return "qq";
+        if (a.startsWith("agg:")) a = a.substring(4);
+        if ("qqmusic".equals(a) || "qq".equals(a) || "wx".equals(a) || "qq_wx".equals(a)) return "qq";
         if ("kuwo_qq".equals(a) || "kuwo".equals(a)) return "kuwo";
+        if ("kugou".equals(a)) return "kugou";
+        if ("soda".equals(a)) return "soda";
+        if ("bilibili".equals(a)) return "bilibili";
         return "netease";
     }
 
@@ -98,6 +102,13 @@ public final class AuthAgent {
                 J.put(d, "netease", platformStatus("netease", verify));
                 J.put(d, "qq", platformStatus("qq", verify));
                 J.put(d, "kuwo", platformStatus("kuwo", false));
+                String aggApi = args.optString("aggUrl", "").trim();
+                if (aggApi.length() == 0) aggApi = ConfigAgent.getStr("music.agg.api");
+                aggApi = DockerAuthAgent.normBase(aggApi);
+                if (aggApi.length() > 0 && ("docker_agg".equals(ConfigAgent.str("music.online.mode", "device"))
+                        || args.optBoolean("agg", false))) {
+                    J.put(d, "agg", DockerAuthAgent.fetchAggCookieStatus(aggApi));
+                }
                 return J.ok("", d);
             }
         });
@@ -106,16 +117,35 @@ public final class AuthAgent {
             @Override
             public JSONObject handle(String op, JSONObject args) {
                 String app = args.optString("app", "").trim();
+                String aggApi = DockerAuthAgent.normBase(args.optString("url", ConfigAgent.getStr("music.agg.api")));
+                boolean clearAgg = "gomusic".equalsIgnoreCase(args.optString("protocol", ""))
+                        || app.startsWith("agg:")
+                        || "docker_agg".equals(ConfigAgent.str("music.online.mode", "device"));
                 JSONObject vals = J.obj();
                 if (app.length() == 0) {
                     clearKeys(vals, "netease");
                     clearKeys(vals, "qq");
                     clearKeys(vals, "kuwo");
+                    clearExtraAuthKeys(vals);
+                    if (clearAgg && aggApi.length() > 0) {
+                        DockerAuthAgent.clearAggCookies(aggApi, "");
+                    }
                 } else {
-                    clearKeys(vals, canonicalSrc(app));
+                    String canon = canonicalSrc(app);
+                    if ("netease".equals(canon) || "qq".equals(canon) || "kuwo".equals(canon)) {
+                        clearKeys(vals, canon);
+                    } else {
+                        J.put(vals, "auth." + canon + ".nick", "");
+                        J.put(vals, "auth." + canon + ".uid", "");
+                    }
+                    if (clearAgg && aggApi.length() > 0) {
+                        DockerAuthAgent.clearAggCookies(aggApi, canon);
+                    }
                 }
-                String err = ConfigAgent.setAll(vals);
-                if (err != null) return J.err("", err, "退出登录保存失败");
+                if (vals.length() > 0) {
+                    String err = ConfigAgent.setAll(vals);
+                    if (err != null) return J.err("", err, "退出登录保存失败");
+                }
                 JSONObject d = J.obj();
                 J.put(d, "done", Boolean.TRUE);
                 J.put(d, "app", app.length() == 0 ? "all" : canonicalSrc(app));
@@ -169,6 +199,14 @@ public final class AuthAgent {
         J.put(vals, "music." + src + ".cookie", "");
         J.put(vals, "auth." + src + ".nick", "");
         J.put(vals, "auth." + src + ".uid", "");
+    }
+
+    private static void clearExtraAuthKeys(JSONObject vals) {
+        String[] extra = {"kugou", "soda", "bilibili"};
+        for (int i = 0; i < extra.length; i++) {
+            J.put(vals, "auth." + extra[i] + ".nick", "");
+            J.put(vals, "auth." + extra[i] + ".uid", "");
+        }
     }
 
     private static JSONObject platformStatus(String src, boolean verify) {

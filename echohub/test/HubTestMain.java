@@ -576,6 +576,108 @@ public final class HubTestMain {
         check("POST /op 回环调用 → 200", opConn.getResponseCode() == 200);
         check("POST /op hub.ping ok=true", new JSONObject(read(opConn.getInputStream())).optBoolean("ok"));
 
+        // ---- go-music-api 聚合音源全链路协议单测（本地 mock HTTP 服务） ----
+        com.sun.net.httpserver.HttpServer gmServer = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        final int gmPort = gmServer.getAddress().getPort();
+        gmServer.createContext("/api/v1/system/qr_login/sources", ex -> {
+            byte[] b = "{\"code\":200,\"data\":[\"netease\",\"qq\",\"qq_wx\",\"kugou\"]}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/api/v1/system/qr_login/netease", ex -> {
+            String gmResp = "POST".equals(ex.getRequestMethod())
+                    ? "{\"code\":200,\"data\":{\"source\":\"netease\",\"key\":\"GMKEY1\",\"url\":\"https://music.163.com/login?codekey=GMKEY1\"}}"
+                    : "{\"code\":200,\"data\":{\"source\":\"netease\",\"key\":\"GMKEY1\",\"status\":\"success\",\"cookie\":\"MUSIC_U=agg123\",\"extra\":{\"nick\":\"AggUser\",\"uid\":\"9988\"}}}";
+            byte[] b = gmResp.getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/api/v1/system/cookies", ex -> {
+            byte[] b = "{\"netease\":\"MUSIC_U=agg123\",\"qq\":\"\"}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/api/v1/music/search", ex -> {
+            byte[] b = "{\"code\":200,\"data\":{\"type\":\"song\",\"songs\":[{\"id\":\"240479\",\"name\":\"测试聚歌曲\",\"artist\":\"测试歌手\",\"album\":\"测试专辑\",\"duration\":210,\"source\":\"kugou\"}]}}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/api/v1/music/url", ex -> {
+            byte[] b = "{\"code\":200,\"data\":{\"url\":\"https://cdn.example/song.mp3\",\"quality\":\"high\",\"ext\":\"mp3\"}}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/api/v1/music/lyric", ex -> {
+            byte[] b = "{\"code\":200,\"data\":{\"lyric\":\"[00:01.00]聚合歌词测试\"}}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.start();
+        try {
+            String gmBase = "http://127.0.0.1:" + gmPort;
+            sendText(out, "{\"id\":\"gm1\",\"op\":\"auth.docker.ping\",\"args\":{\"app\":\"agg\",\"url\":\"" + gmBase + "\"}}");
+            JSONObject ogm1 = readReply(in, "gm1");
+            check("go-music-api ping 成功且识别 gomusic", ogm1.optBoolean("ok")
+                    && ogm1.getJSONObject("data").optBoolean("reachable")
+                    && "gomusic".equals(ogm1.getJSONObject("data").optString("protocol")));
+
+            sendText(out, "{\"id\":\"gm2\",\"op\":\"auth.docker.qr.get\",\"args\":{\"app\":\"agg:netease\",\"protocol\":\"gomusic\",\"url\":\"" + gmBase + "\"}}");
+            JSONObject ogm2 = readReply(in, "gm2");
+            check("go-music-api 生成二维码 data:image", ogm2.optBoolean("ok")
+                    && ogm2.getJSONObject("data").optString("image", "").startsWith("data:image/png;base64,"));
+
+            sendText(out, "{\"id\":\"gm3\",\"op\":\"auth.docker.qr.state\",\"args\":{\"app\":\"agg:netease\",\"protocol\":\"gomusic\",\"key\":\"GMKEY1\",\"url\":\"" + gmBase + "\"}}");
+            JSONObject ogm3 = readReply(in, "gm3");
+            check("go-music-api 轮询扫码成功并持久化", ogm3.optBoolean("ok")
+                    && "ok".equals(ogm3.getJSONObject("data").optString("state"))
+                    && "MUSIC_U=agg123".equals(com.r1.hub.ops.ConfigAgent.getStr("music.netease.cookie")));
+
+            sendText(out, "{\"id\":\"gm4\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"music.online.mode\":\"docker_agg\",\"music.agg.api\":\"" + gmBase + "\"}}}");
+            readReply(in, "gm4");
+
+            sendText(out, "{\"id\":\"gm5\",\"op\":\"music.sources.get\"}");
+            JSONObject ogm5 = readReply(in, "gm5");
+            check("聚合模式下 music.sources.get 标记 applicable=false",
+                    ogm5.optBoolean("ok")
+                            && !ogm5.getJSONObject("data").optBoolean("applicable", true)
+                            && "docker_agg".equals(ogm5.getJSONObject("data").optString("onlineMode")));
+
+            sendText(out, "{\"id\":\"gm6\",\"op\":\"music.search\",\"args\":{\"q\":\"测试\",\"limit\":5}}");
+            JSONObject ogm6 = readReply(in, "gm6");
+            check("聚合模式 music.search 命中 kugou 曲目",
+                    ogm6.optBoolean("ok")
+                            && ogm6.getJSONObject("data").getJSONArray("items").length() == 1
+                            && "kugou".equals(ogm6.getJSONObject("data").getJSONArray("items").optJSONObject(0).optString("source")));
+
+            String resolvedUrl = com.r1.hub.ops.MusicAgent.resolveTrackUrl(
+                    ogm6.getJSONObject("data").getJSONArray("items").optJSONObject(0));
+            check("聚合模式 resolveTrackUrl 指向 LAN HTTP stream 代理",
+                    resolvedUrl.startsWith(gmBase + "/api/v1/music/stream?id=240479"));
+
+            sendText(out, "{\"id\":\"gm7\",\"op\":\"music.lyrics\",\"args\":{\"id\":\"240479\",\"source\":\"kugou\",\"title\":\"测试聚歌曲\"}}");
+            JSONObject ogm7 = readReply(in, "gm7");
+            check("聚合模式 music.lyrics 拉取聚合歌词成功",
+                    ogm7.optBoolean("ok") && ogm7.getJSONObject("data").optInt("count") == 1);
+
+            sendText(out, "{\"id\":\"gm8\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"music.online.mode\":\"device\",\"music.agg.api\":\"\"}}}");
+            readReply(in, "gm8");
+        } finally {
+            gmServer.stop(0);
+        }
+
         s.close();
         System.out.println("[OK] WebSocket 测试完成");
     }

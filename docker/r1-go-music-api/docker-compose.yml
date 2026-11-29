@@ -1,0 +1,14 @@
+services:
+  go-music-api:
+    build: ./service
+    image: r1-go-music-api:local
+    container_name: r1-go-music-api
+    restart: unless-stopped
+    ports:
+      - "3302:8080"
+    volumes:
+      - ./data:/home/appuser/data
+    environment:
+      - TZ=Asia/Shanghai
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"

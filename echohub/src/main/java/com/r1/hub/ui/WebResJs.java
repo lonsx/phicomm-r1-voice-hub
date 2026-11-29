@@ -9,7 +9,7 @@ public final class WebResJs {
 
     /** \u5b8c\u6574\u5185\u5bb9 */
     public static String text() {
-        StringBuilder sb = new StringBuilder(174785);
+        StringBuilder sb = new StringBuilder(184105);
         sb.append(WebResJs0.TEXT);
         sb.append(WebResJs1.TEXT);
         sb.append(WebResJs2.TEXT);
@@ -22,6 +22,7 @@ public final class WebResJs {
         sb.append(WebResJs9.TEXT);
         sb.append(WebResJs10.TEXT);
         sb.append(WebResJs11.TEXT);
+        sb.append(WebResJs12.TEXT);
         return sb.toString();
     }
 }

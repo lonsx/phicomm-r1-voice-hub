@@ -104,6 +104,11 @@ public final class ConfigAgent {
         DEFAULTS.put("voice.chatRounds", Integer.valueOf(5));
 
         // ---- 音源 ----
+        /* 在线音乐总模式：device（扫码直登）| docker_split（分平台多容器）| docker_agg（go-music-api 聚合） */
+        DEFAULTS.put("music.online.mode", "device");
+        DEFAULTS.put("music.agg.api", "");
+        DEFAULTS.put("music.agg.sources", "");
+        DEFAULTS.put("music.agg.quality", "auto");
         DEFAULTS.put("music.local.enabled", Boolean.FALSE);
         DEFAULTS.put("music.netease.enabled", Boolean.FALSE);
         DEFAULTS.put("music.qq.enabled", Boolean.FALSE);
@@ -113,27 +118,26 @@ public final class ConfigAgent {
         DEFAULTS.put("music.local.pass", "");
         DEFAULTS.put("music.netease.api", "");
         DEFAULTS.put("music.qq.api", "");
-        /* ★ 按音源提供方各自选接入方式（交接文档 §0.3），不是全局开关：
-         *   device → 设备直登（扫码拿 cookie，设备侧自己解析播放地址）
-         *   docker → 在线音源服务（填地址即可，不需要登录）
-         *
-         * 为什么只有这两个键：酷我走的是内置 SDK（cn.kuwo.autosdk +
-         * xyz.yhsj.kmusic 274 类），不吃 docker 服务 —— 老汪 WebConfig 的
-         * 49 个字段里根本没有 kuwoUrl / kuwoCookie，这是实证。
-         * Navidrome 是本地库、喜马拉雅是服务地址，都只有一种方式，
-         * 同样不需要 mode 键。 */
+        DEFAULTS.put("music.kuwo.api", "");
         DEFAULTS.put("music.netease.mode", "device");
         DEFAULTS.put("music.qq.mode", "device");
+        DEFAULTS.put("music.kuwo.mode", "device");
         DEFAULTS.put("music.netease.cookie", "");
         DEFAULTS.put("music.qq.cookie", "");
         DEFAULTS.put("music.kuwo.cookie", "");
-        /* 登录态展示用（直登 / Docker 扫码成功后回填，供 UI 展示当前账号与退出登录） */
+        /* 登录态展示用（直登 / Docker 多容器 / 聚合 API 扫码成功后回填） */
         DEFAULTS.put("auth.netease.nick", "");
         DEFAULTS.put("auth.netease.uid", "");
         DEFAULTS.put("auth.qq.nick", "");
         DEFAULTS.put("auth.qq.uid", "");
         DEFAULTS.put("auth.kuwo.nick", "");
         DEFAULTS.put("auth.kuwo.uid", "");
+        DEFAULTS.put("auth.kugou.nick", "");
+        DEFAULTS.put("auth.kugou.uid", "");
+        DEFAULTS.put("auth.soda.nick", "");
+        DEFAULTS.put("auth.soda.uid", "");
+        DEFAULTS.put("auth.bilibili.nick", "");
+        DEFAULTS.put("auth.bilibili.uid", "");
         /* 转码码率：FLAC 等无损转 MP3 时生效（R1 不能直放 FLAC） */
         DEFAULTS.put("music.local.bitrate", "192");
         /* 音源优先级：逗号分隔的 id 列表，靠前优先。

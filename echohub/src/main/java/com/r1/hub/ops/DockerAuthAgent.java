@@ -3,14 +3,14 @@ package com.r1.hub.ops;
 import com.r1.hub.J;
 import com.r1.hub.L;
 import com.r1.hub.auth.QrGen;
+import com.r1.hub.net.B64;
+import com.r1.hub.net.TlsHttp;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
-import java.io.ByteArrayOutputStream;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
 import java.net.URI;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * 路径 B：Docker 在线音源服务（NeteaseCloudMusicApi / QQMusicApi）的扫码与连通性探测。
@@ -44,6 +44,28 @@ public final class DockerAuthAgent {
                 if (base.length() == 0) {
                     J.put(d, "note", "未填写在线音源服务地址");
                     return J.err("", "E_NO_SERVICE", "未填写在线音源服务地址", d);
+                }
+
+                if (isGoMusic(app, args)) {
+                    String gmSrc = goMusicQrSrc(app);
+                    JSONObject res = post(base, "/api/v1/system/qr_login/" + enc(gmSrc), "");
+                    JSONObject data = res == null ? null : res.optJSONObject("data");
+                    String key = pick(res, "key");
+                    String imgUrl = pick(res, "image_url", "img", "qrimg");
+                    String qrUrl = pick(res, "url", "qrurl");
+                    if (data != null && res.optInt("code", 0) == 200 && key.length() > 0) {
+                        J.put(d, "key", key);
+                        J.put(d, "qrsig", key);
+                        J.put(d, "protocol", "gomusic");
+                        String img = resolveGoMusicQrImage(imgUrl, qrUrl);
+                        if (img.length() > 0) {
+                            attachQrImage(d, img);
+                            J.put(d, "note", "聚合音源二维码已就绪，请用手机 App 扫码确认");
+                            return J.ok("", d);
+                        }
+                    }
+                    J.put(d, "note", res == null ? ("无法连接聚合服务 " + base) : res.optString("msg", "获取聚合扫码失败"));
+                    return J.err("", "E_UPSTREAM", d.optString("note", "取二维码失败"), d);
                 }
 
                 if (isQqApp(app)) {
@@ -102,6 +124,39 @@ public final class DockerAuthAgent {
                     J.put(d, "state", "error");
                     J.put(d, "msg", base.length() == 0 ? "未填写在线音源服务地址" : "缺少 key");
                     return J.err("", "E_BAD_ARG", d.optString("msg", ""), d);
+                }
+
+                if (isGoMusic(app, args)) {
+                    String gmSrc = goMusicQrSrc(app);
+                    JSONObject res = get(base, "/api/v1/system/qr_login/" + enc(gmSrc) + "?key=" + enc(key));
+                    if (res == null) {
+                        J.put(d, "state", "pending");
+                        J.put(d, "note", "服务暂时未应答，稍后重试");
+                        return J.ok("", d);
+                    }
+                    JSONObject data = res.optJSONObject("data");
+                    String st = data == null ? "" : data.optString("status", "").toLowerCase();
+                    String msg = data == null ? res.optString("msg", "") : data.optString("message", "");
+                    String state;
+                    if ("success".equals(st)) state = "ok";
+                    else if ("scanned".equals(st)) state = "scanned";
+                    else if ("waiting".equals(st) || "pending".equals(st) || st.length() == 0) state = "pending";
+                    else state = "expired";
+                    J.put(d, "state", state);
+                    if (msg.length() > 0) J.put(d, "msg", msg);
+                    if ("ok".equals(state) && data != null) {
+                        String cookie = data.optString("cookie", "");
+                        JSONObject extra = data.optJSONObject("extra");
+                        String nick = extra != null ? extra.optString("nick", extra.optString("nickname", "")) : "";
+                        String uid = extra != null ? extra.optString("uid", extra.optString("musicid", "")) : "";
+                        if (uid.length() == 0) uid = "已授权";
+                        String canon = AuthAgent.canonicalSrc(gmSrc);
+                        AuthAgent.persistLogin(canon, cookie, nick, uid, null);
+                        if (cookie.length() > 0) J.put(d, "cookie", cookie);
+                        if (nick.length() > 0) J.put(d, "nick", nick);
+                        J.put(d, "uid", uid);
+                    }
+                    return J.ok("", d);
                 }
 
                 if (isQqApp(app)) {
@@ -177,6 +232,31 @@ public final class DockerAuthAgent {
                 if (base.length() == 0) {
                     return J.err("", "E_NO_SERVICE", "未填写在线音源服务地址", d);
                 }
+                if ("agg".equalsIgnoreCase(app) || "gomusic".equalsIgnoreCase(app) || isGoMusic(app, args)) {
+                    JSONObject q = get(base, "/api/v1/system/qr_login/sources");
+                    JSONArray srcArr = q == null ? null : q.optJSONArray("data");
+                    boolean ok = q != null && q.optInt("code", 0) == 200 && srcArr != null;
+                    J.put(d, "reachable", Boolean.valueOf(ok));
+                    J.put(d, "qr_supported", Boolean.valueOf(ok && srcArr.length() > 0));
+                    J.put(d, "protocol", "gomusic");
+                    if (srcArr != null) J.put(d, "qr_sources", srcArr);
+                    if (!ok) {
+                        J.put(d, "note", "连不上聚合音乐 API：" + base);
+                        return J.err("", "E_UPSTREAM", "连不上 " + base, d);
+                    }
+                    return J.ok("", d);
+                }
+                if ("kuwo".equalsIgnoreCase(app)) {
+                    JSONObject h = get(base, "/health");
+                    boolean ok = h != null && h.optBoolean("ok", true);
+                    J.put(d, "reachable", Boolean.valueOf(ok));
+                    J.put(d, "qr_supported", Boolean.FALSE);
+                    if (!ok) {
+                        J.put(d, "note", "连不上酷我服务 " + base);
+                        return J.err("", "E_UPSTREAM", "连不上 " + base, d);
+                    }
+                    return J.ok("", d);
+                }
                 if (isQqApp(app)) {
                     JSONObject q = get(base, "/recommend/get_recommend_newsong");
                     if (q != null) {
@@ -197,6 +277,76 @@ public final class DockerAuthAgent {
 
     private static boolean isQqApp(String app) {
         return "qq".equalsIgnoreCase(app) || "qqmusic".equalsIgnoreCase(app) || "wx".equalsIgnoreCase(app);
+    }
+
+    private static boolean isGoMusic(String app, JSONObject args) {
+        if (args != null && "gomusic".equalsIgnoreCase(args.optString("protocol", ""))) return true;
+        if (app != null && app.toLowerCase().startsWith("agg:")) return true;
+        return "docker_agg".equals(ConfigAgent.str("music.online.mode", "device"))
+                && "agg".equalsIgnoreCase(app);
+    }
+
+    private static String goMusicQrSrc(String app) {
+        String a = app == null ? "" : app.trim().toLowerCase();
+        if (a.startsWith("agg:")) a = a.substring(4);
+        if ("wx".equals(a) || "qq_wx".equals(a)) return "qq_wx";
+        if ("qqmusic".equals(a) || "qq".equals(a)) return "qq";
+        if (a.length() == 0 || "agg".equals(a)) return "netease";
+        return a;
+    }
+
+    private static String resolveGoMusicQrImage(String imgUrl, String qrUrl) {
+        if (imgUrl != null && imgUrl.startsWith("data:image")) return imgUrl;
+        if (imgUrl != null && (imgUrl.startsWith("http://") || imgUrl.startsWith("https://"))) {
+            try {
+                TlsHttp.Resp r = TlsHttp.get(imgUrl, null, "", true);
+                if (r.code >= 200 && r.code < 300 && r.body != null && r.body.length > 32) {
+                    return "data:image/png;base64," + B64.encode(r.body);
+                }
+            } catch (Throwable t) {
+                L.w("拉取聚合扫码图失败，降级使用原 URL: " + t.getMessage());
+            }
+            if (qrUrl == null || qrUrl.length() == 0) return imgUrl;
+        }
+        if (qrUrl != null && qrUrl.length() > 0) {
+            return QrGen.toPngDataUri(qrUrl, 6, 4);
+        }
+        return imgUrl == null ? "" : imgUrl;
+    }
+
+    static JSONObject fetchAggCookieStatus(String base) {
+        JSONObject res = J.obj();
+        JSONObject platforms = J.obj();
+        JSONObject cookies = get(base, "/api/v1/system/cookies");
+        boolean reachable = cookies != null;
+        String[] keys = {"netease", "qq", "kugou", "kuwo", "soda", "bilibili", "migu"};
+        for (int i = 0; i < keys.length; i++) {
+            String k = keys[i];
+            boolean has = cookies != null && cookies.optString(k, "").trim().length() > 0;
+            JSONObject row = J.obj();
+            J.put(row, "logged", Boolean.valueOf(has));
+            J.put(row, "hasCookie", Boolean.valueOf(has));
+            J.put(platforms, k, row);
+        }
+        JSONObject qrs = get(base, "/api/v1/system/qr_login/sources");
+        if (qrs != null && qrs.optJSONArray("data") != null) {
+            J.put(res, "qrSources", qrs.optJSONArray("data"));
+            reachable = true;
+        }
+        J.put(res, "reachable", Boolean.valueOf(reachable));
+        J.put(res, "platforms", platforms);
+        return res;
+    }
+
+    static void clearAggCookies(String base, String onlySource) {
+        JSONObject payload = J.obj();
+        if (onlySource != null && onlySource.length() > 0) {
+            J.put(payload, onlySource, "");
+        } else {
+            String[] keys = {"netease", "qq", "kugou", "soda", "bilibili", "migu"};
+            for (int i = 0; i < keys.length; i++) J.put(payload, keys[i], "");
+        }
+        post(base, "/api/v1/system/cookies", payload.toString());
     }
 
     private static void attachQrImage(JSONObject d, String img) {
@@ -236,77 +386,37 @@ public final class DockerAuthAgent {
     }
 
     public static JSONObject get(String base, String path) {
+        return request("GET", base, path, null);
+    }
+
+    public static JSONObject post(String base, String path, String jsonBody) {
+        return request("POST", base, path, jsonBody == null ? "" : jsonBody);
+    }
+
+    private static JSONObject request(String method, String base, String path, String jsonBody) {
         try {
             URI u = new URI(base + path);
             String scheme = u.getScheme() == null ? "http" : u.getScheme();
             if (!"http".equalsIgnoreCase(scheme)) {
-                L.w("DockerAuthAgent GET 只支持内网 http: " + base);
+                L.w("DockerAuthAgent " + method + " 只支持内网 http: " + base);
                 return null;
             }
-            String host = u.getHost();
-            if (host == null) return null;
-            int port = u.getPort() > 0 ? u.getPort() : 80;
-            String reqPath = u.getRawPath() + (u.getRawQuery() == null ? "" : "?" + u.getRawQuery());
-
-            Socket s = new Socket();
-            try {
-                s.connect(new InetSocketAddress(host, port), TIMEOUT_MS);
-                s.setSoTimeout(TIMEOUT_MS);
-                String req = "GET " + reqPath + " HTTP/1.1\r\n"
-                        + "Host: " + host + (port == 80 ? "" : ":" + port) + "\r\n"
-                        + "Connection: close\r\n"
-                        + "Accept: application/json\r\n"
-                        + "Cookie: os=android; appver=1.0.0\r\n\r\n";
-                OutputStream os = s.getOutputStream();
-                os.write(req.getBytes("UTF-8"));
-                os.flush();
-
-                InputStream is = s.getInputStream();
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = is.read(buf)) > 0) {
-                    bos.write(buf, 0, n);
-                    if (bos.size() > 2 * 1024 * 1024) break;
-                }
-                String raw = new String(bos.toByteArray(), "UTF-8");
-                int sp = raw.indexOf("\r\n\r\n");
-                String head = sp >= 0 ? raw.substring(0, sp) : "";
-                String body = sp >= 0 ? raw.substring(sp + 4) : raw;
-                if (head.toLowerCase().indexOf("transfer-encoding: chunked") >= 0) {
-                    body = dechunk(body);
-                }
-                body = body.trim();
-                if (body.length() == 0) return null;
-                return new JSONObject(body);
-            } finally {
-                try { s.close(); } catch (Throwable ignore) { }
+            if (u.getHost() == null) return null;
+            byte[] payload = null;
+            if (jsonBody != null) {
+                payload = jsonBody.getBytes("UTF-8");
             }
+            Map<String, String> hdrs = new LinkedHashMap<String, String>();
+            hdrs.put("Accept", "application/json");
+            TlsHttp.Resp r = TlsHttp.request(method, base + path, payload,
+                    payload != null && payload.length > 0 ? "application/json; charset=UTF-8" : null,
+                    hdrs, "os=android; appver=1.0.0", true, TIMEOUT_MS);
+            String body = r.text().trim();
+            if (body.length() == 0) return null;
+            return new JSONObject(body);
         } catch (Throwable t) {
-            L.w("DockerAuthAgent GET 失败 " + base + path + " " + t);
+            L.w("DockerAuthAgent " + method + " 失败 " + base + path + " " + t);
             return null;
-        }
-    }
-
-    private static String dechunk(String s) {
-        try {
-            StringBuilder sb = new StringBuilder();
-            int i = 0;
-            while (i < s.length()) {
-                int eol = s.indexOf("\r\n", i);
-                if (eol < 0) break;
-                String lenHex = s.substring(i, eol).trim();
-                if (lenHex.length() == 0) { i = eol + 2; continue; }
-                int len = Integer.parseInt(lenHex, 16);
-                if (len == 0) break;
-                int start = eol + 2;
-                if (start + len > s.length()) break;
-                sb.append(s, start, start + len);
-                i = start + len + 2;
-            }
-            return sb.toString();
-        } catch (Throwable t) {
-            return s;
         }
     }
 }

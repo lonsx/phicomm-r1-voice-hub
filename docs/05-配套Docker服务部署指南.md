@@ -8,6 +8,7 @@
 | [docker/r1-ximalaya](../docker/r1-ximalaya/) | `r1-ximalaya` | `8091` | 喜马拉雅在线 + NAS 本地有声书服务（兼容小智 `/api/ab/*` & `/api/abl/*`） | **使用有声书时推荐** |
 | [docker/r1-qq-api](../docker/r1-qq-api/) | `r1-qq-api` | `3300` | QQ 音乐 REST 代理与 QQ/微信双通道扫码（源码构建，ARM64 友好） | **可选**（音箱支持设备直登 / 自建 Docker） |
 | [docker/r1-kuwo-api](../docker/r1-kuwo-api/) | `r1-kuwo-api` | `3301` | 酷我音乐 REST 代理与 HTTP Range 流服务（源码构建，ARM64 友好） | **可选**（音箱默认直连酷我接口） |
+| [docker/r1-go-music-api](../docker/r1-go-music-api/) | `r1-go-music-api` | `3302` | 多平台聚合音乐 API（基于 `guohuiyuan/go-music-api`，支持统一搜索/转流/多平台扫码） | **可选**（选「聚合音乐 API」模式时需要） |
 | [docker/r1-music-stack](../docker/r1-music-stack/) | `r1-navidrome` / `r1-netease-api` / `r1-qq-api` / `r1-kuwo-api` / `r1-ximalaya` | `4533` / `3000` / `3300` / `3301` / `8091` | 一站式音乐与有声书容器编排栈（统一 `r1-` 容器前缀） | **按需组合启用** |
 
 ---
@@ -102,9 +103,21 @@ curl "http://<宿主机IP>:8091/api/ab/search?q=%E4%B8%89%E4%BD%93&n=3"
   - `GET|HEAD /stream?id=<rid>&br=192kmp3`（HTTP `206` Range 音频流代理）
   - `GET /lyric?id=<rid>`、`GET /health`
 
-#### 多源聚合参考项目说明（`guohuiyuan/go-music-api` 等）
+#### `r1-go-music-api`（单容器聚合音乐 API · 默认端口 `3302`）
 
-- **`guohuiyuan/go-music-api`**：Go 语言多平台聚合 REST API（含网易云、QQ、酷我、酷狗、汽水等 13 平台，支持 `netease` / `qq` / `qq_wx` / `kugou` / `bilibili` / `soda` 扫码登录，不支持喜马拉雅及本地 Navidrome）。注意其路由规范为 `/api/v1/system/qr_login/:source`（`POST` 创建）与 `/api/v1/music/*`，**与当前 R1 音箱已接入的 `/login/qr/*`、`/login/qrcode/*`、`/cloudsearch` 等接口规范不同**，如需切换需在 `EchoHub` 中新增适配或前置协议转换层。
+如需使用单容器替代多平台容器（涵盖网易云、QQ、酷我、酷狗、咪咕、汽水音乐、B站等 13 个在线音乐源，不支持喜马拉雅及 Navidrome），可使用 [docker/r1-go-music-api](../docker/r1-go-music-api/) 一键从源码构建：
+
+```bash
+cd docker/r1-go-music-api
+docker compose up -d --build
+curl "http://<宿主机IP>:3302/api/v1/system/qr_login/sources"
+```
+
+- **原生音箱接入（`EchoService_MOD` `v1.3.44+`）**：打开 `http://<音箱IP>:8080/` → **设备 → 音源 → 在线音乐** → 选择 **「Docker API → 聚合音乐 API（go-music-api）」** → 填入 `http://<宿主机IP>:3302` → 点 **「测试聚合服务连通性」** 并保存；页面内同时提供 **网易云 / QQ / 微信 / 酷狗 / 汽水 / B 站** 六通道扫码登录，凭证自动持久化到 `./data/cookies.json`。
+- **与分平台容器配合**：即使选择聚合模式，**分类 2 NAS 音乐（`r1-navidrome :4533`）** 与 **分类 3 有声书（`r1-ximalaya :8091`）** 仍各自独立生效。
+
+#### 其他可参考的多源聚合项目
+
 - **`MoTeam-cn/Music-Api`**：Node.js + TypeScript 统一多平台只读 REST API（支持酷我、网易云、QQ、酷狗）。
 - **`cdyUuu/kuwo-music-relay`**：轻量 PHP 中转解密服务，侧重酷我 `.mflac` / `.mgg` 等加密音频实时解密流转。
 

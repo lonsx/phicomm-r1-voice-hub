@@ -1,7 +1,7 @@
 package com.r1.hub.ui;
 
 /**
- * app.js \u7247\u6bb5 2/12\uff08\u81ea\u52a8\u751f\u6210\uff0c\u52ff\u624b\u6539\uff09\u3002
+ * app.js \u7247\u6bb5 2/13\uff08\u81ea\u52a8\u751f\u6210\uff0c\u52ff\u624b\u6539\uff09\u3002
  */
 public final class WebResJs1 {
 

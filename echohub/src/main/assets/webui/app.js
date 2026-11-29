@@ -1201,13 +1201,39 @@
 
   // ---- 6. 快捷调整音乐源 ----
   function openQuickSources() {
+    if (CFG['music.online.mode'] === 'docker_agg') {
+      toast('当前为聚合音乐 API 模式，快速切换音源不适用');
+      openDlg('调整音乐源', function (box) {
+        var boxMsg = el('div', 'guideBox warn');
+        boxMsg.id = 'quickSourcesNotApp';
+        boxMsg.innerHTML = '<b>不适用：当前在线音乐处于「聚合音乐 API」模式</b><br>'
+          + '聚合音乐 API 由单容器统一调度网易云、QQ、酷狗、酷我、汽水等平台检索，分平台快速切换与优先级排序不适用。<br>'
+          + '如需按平台独立控制与排序，请在「音源设置 → 在线音乐」切换为「扫码直登」或「Docker · 分平台多容器」。';
+        box.appendChild(boxMsg);
+        var row = el('div', 'row2');
+        var goBtn = el('button', 'btn', '前往音源设置');
+        goBtn.onclick = function () { closeDlg(); openSub('music'); };
+        var clsBtn = el('button', 'btn ghost', '知道了');
+        clsBtn.onclick = closeDlg;
+        row.appendChild(goBtn);
+        row.appendChild(clsBtn);
+        box.appendChild(row);
+      });
+      return;
+    }
     openDlg('调整音乐源', function (box) {
       var list = el('div');
       list.appendChild(el('div', 'empty', '正在读取音源状态…'));
       box.appendChild(list);
 
-      function render(srcs) {
+      function render(srcs, meta) {
         list.innerHTML = '';
+        if (meta && meta.applicable === false) {
+          var na = el('div', 'guideBox warn');
+          na.id = 'quickSourcesNotApp';
+          na.textContent = meta.note || '当前为聚合音乐 API 模式，分平台开关与优先级排序不适用。';
+          list.appendChild(na);
+        }
         for (var i = 0; i < srcs.length; i++) {
           (function (s, idx) {
             var row = el('div', 'spkCard' + (idx === 0 && s.enabled ? ' on' : ''));
@@ -1262,7 +1288,7 @@
         payload.order = ord.join(',');
         send('music.sources.set', payload, function (ok, d) {
           if (ok && d && d.sources) {
-            render(d.sources);
+            render(d.sources, d);
             toast('音源优先级已更新');
             loadConfig();
           } else {
@@ -1277,7 +1303,7 @@
           list.appendChild(el('div', 'empty', '读取音源失败'));
           return;
         }
-        render(d.sources);
+        render(d.sources, d);
       });
     });
   }
@@ -2371,63 +2397,164 @@
   }
 
   /* ============================================================
-   * 音源设置 —— 照老汪「音乐源配置（拖动排序）」那张卡重做
-   * ------------------------------------------------------------
-   * 老汪的原始结构（一张卡里三块可拖动排序的项）：
-   *   item-netease   网易云音乐源地址  api-url    + 网易云扫码登录
-   *   item-qq        QQ音乐源地址     qq-api-url + QQ扫码登录 / 微信扫码登录
-   *   item-navidrome Navidrome 本地库  nd-url + nd-user/nd-pass
-   *                  + 转码码率 128/192/320
-   *                  + 「无需扫码，账密即用；地址或密码留空则跳过本源」
-   *   保存 → /save_config?music_order=按DOM顺序取id
-   *
-   * 拖动用 HTML5 draggable（老汪就是这个），拖完把顺序写进
-   * music.order（逗号分隔），后端按它决定语音点歌时先搜哪个源。
+   * 音源设置 —— 三大分类架构：
+   *   1. 在线音乐：扫码直登 vs Docker API（分平台多容器 / 聚合音乐 API）
+   *   2. NAS 音乐：Navidrome 本地曲库（独立卡片，不影响在线模式）
+   *   3. 有声书：在线喜马拉雅（独立卡片，含续播与选集）
    * ============================================================ */
-  /* 音源定义表。
-   * ★ placeholder 里别写 "ip" —— 实测在 Android 5.1 的旧 Chromium 上
-   *   占位符 "http://ip:3000" 会被渲染成 "http://:3000"，
-   *   两个字母莫名消失（截图核对发现）。换成具体数字示例更清楚，
-   *   也不会被旧内核吃掉。
-   *
-   * ★ mode 字段含义（交接文档 §0.3）：
-   *   网易云 / QQ 音乐有两种取音源的方式，**按源各自选择**，不是全局开关：
-   *     'device' 设备直登 —— 扫码拿 cookie，设备侧直接解析播放地址
-   *     'docker' 在线音源服务 —— 填地址即可，不需要登录
-   *   酷我只有设备直登（内置 SDK，不吃 docker 服务，老汪 WebConfig 里
-   *   根本没有 kuwoUrl/kuwoCookie 字段，这是实证不是推测）。
-   *   Navidrome 是本地库，只有填地址一种。喜马拉雅只有地址一种。 */
-  var MUSIC_SOURCES = [
-    { id: 'netease', t: '网易云音乐', ph: 'http://192.168.1.20:3000',
-      mode: true, qr: 'netease' },
-    { id: 'qq', t: 'QQ 音乐', ph: 'http://192.168.1.20:3300',
-      mode: true, qr: 'qqmusic' },
-    { id: 'kuwo', t: '酷我音乐', ph: '', mode: false, qr: 'kuwo' },
-    { id: 'navidrome', t: 'Navidrome 本地音乐库', ph: 'http://192.168.1.20:4533',
-      mode: false }
+  var ONLINE_SOURCES = [
+    { id: 'netease', t: '网易云音乐', ph: 'http://192.168.1.20:3000', qr: 'netease',
+      hint: '多容器对应 r1-netease-api（:3000）' },
+    { id: 'qq', t: 'QQ 音乐', ph: 'http://192.168.1.20:3300', qr: 'qqmusic',
+      hint: '多容器对应 r1-qq-api（:3300），支持 QQ / 微信双码' },
+    { id: 'kuwo', t: '酷我音乐', ph: 'http://192.168.1.20:3301', qr: 'kuwo',
+      hint: '可留空直连；填写 r1-kuwo-api（:3301）可走 NAS 音频流代理' }
   ];
+
+  var AGG_QR_PLATFORMS = [
+    { id: 'netease', app: 'agg:netease', label: '网易云扫码', title: '网易云音乐' },
+    { id: 'qq', app: 'agg:qq', label: 'QQ 扫码', title: 'QQ 音乐' },
+    { id: 'qq_wx', app: 'agg:qq_wx', label: '微信扫码', title: 'QQ 音乐（微信）' },
+    { id: 'kugou', app: 'agg:kugou', label: '酷狗扫码', title: '酷狗音乐' },
+    { id: 'soda', app: 'agg:soda', label: '汽水扫码', title: '汽水音乐' },
+    { id: 'bilibili', app: 'agg:bilibili', label: 'B站扫码', title: '哔哩哔哩' }
+  ];
+
+  function resolveInitOnlineMode() {
+    var m = CFG['music.online.mode'];
+    if (m === 'docker_agg' || m === 'docker_split') return m;
+    if (m === 'device') {
+      if (CFG['music.netease.mode'] === 'docker' || CFG['music.qq.mode'] === 'docker' || CFG['music.kuwo.mode'] === 'docker') {
+        return 'docker_split';
+      }
+      return 'device';
+    }
+    if (CFG['music.netease.mode'] === 'docker' || CFG['music.qq.mode'] === 'docker' || CFG['music.kuwo.mode'] === 'docker') {
+      return 'docker_split';
+    }
+    return 'device';
+  }
 
   function pageMusic(box) {
     box.appendChild(mkGuide(
-      '<b>音源接入方式说明：</b><br>'
-      + '· <b>设备直登</b>（推荐免折腾）：直接点击「扫码登录」获取官方凭证，无需额外部署 Docker。<br>'
-      + '· <b>在线音源服务</b>：局域网 NAS 运行 <code>NeteaseCloudMusicApi(:3000)</code> / <code>QQMusicApi(:3300)</code>，填写地址后可点「测试连接」与「服务授权二维码」。<br>'
-      + '· <b>Navidrome</b>：自建无损曲库（默认 <code>:4533</code>），填好地址与账密即用。'
+      '<b>音源分为三大独立类别：</b><br>'
+      + '· <b>1. 在线音乐</b>：可选「扫码直登」（免部署），或「Docker API」（分平台多容器各自提供 API / <code>go-music-api</code> 聚合音乐 API）。<br>'
+      + '· <b>2. NAS 音乐</b>：自建 <code>Navidrome</code> 本地曲库（:4533），无论在线采用哪种模式均可单独开启并叠加搜歌。<br>'
+      + '· <b>3. 有声书</b>：对接 <code>r1-ximalaya</code>（:8091）在线专辑检索、选集与断点续播。'
     ));
-    /* ---------- 1. 音源（拖动排序） ---------- */
-    var card = el('div', 'card');
-    card.appendChild(el('div', 'hd', '音乐源配置（拖动排序）'));
-    card.appendChild(el('div', 'hint',
-      '按住右侧 ⠿ 图标上下拖动可调整搜索优先级；越靠前越优先。改完点底部保存。'));
+
+    var initOnlineMode = resolveInitOnlineMode();
+    var initIsDocker = (initOnlineMode !== 'device');
+    var initDockerArch = (initOnlineMode === 'docker_agg') ? 'docker_agg' : 'docker_split';
+
+    /* ==================== 第一类：在线音乐 ==================== */
+    var catOnline = el('div', 'card');
+    catOnline.id = 'catOnlineCard';
+    var olHd = el('div', 'hd');
+    olHd.appendChild(el('span', 'srcCatTag', '分类 1'));
+    olHd.appendChild(document.createTextNode('在线音乐'));
+    catOnline.appendChild(olHd);
+
+    catOnline.appendChild(el('div', 'hint', '选择在线音乐接入模式：'));
+    var onlineMainSw = mkSegSwitch('online-main', [
+      { v: 'device', t: '扫码直登（免 Docker）' },
+      { v: 'docker', t: 'Docker API' }
+    ], initIsDocker ? 'docker' : 'device');
+    onlineMainSw.wrap.id = 'onlineModeSwitch';
+    catOnline.appendChild(onlineMainSw.wrap);
+
+    var dockerArchWrap = el('div');
+    dockerArchWrap.id = 'dockerArchWrap';
+    dockerArchWrap.appendChild(el('div', 'hint', '选择 Docker 服务架构：'));
+    var dockerArchSw = mkSegSwitch('docker-arch', [
+      { v: 'docker_split', t: '分平台多容器（各自提供 API）' },
+      { v: 'docker_agg', t: '聚合音乐 API（go-music-api）' }
+    ], initDockerArch);
+    dockerArchSw.wrap.id = 'dockerArchSwitch';
+    dockerArchWrap.appendChild(dockerArchSw.wrap);
+    catOnline.appendChild(dockerArchWrap);
+
+    function currentOnlineMode() {
+      if (onlineMainSw.val() !== 'docker') return 'device';
+      return dockerArchSw.val() === 'docker_agg' ? 'docker_agg' : 'docker_split';
+    }
+
+    /* ---------- 分平台列表（扫码直登 & 分平台多容器共用排序） ---------- */
+    var splitWrap = el('div');
+    splitWrap.id = 'splitSourcesWrap';
+    var splitHint = el('div', 'hint',
+      '按住右侧 ⠿ 或点 ↑↓ 调整在线音源优先级；越靠前点歌时越先匹配。');
+    splitHint.style.marginTop = '8px';
+    splitWrap.appendChild(splitHint);
 
     var list = el('div', 'musicList');
     list.id = 'musicList';
-    card.appendChild(list);
+    splitWrap.appendChild(list);
 
-    var INPUTS = {};   /* id → {url, user, pass, bitrate, mode} */
+    var INPUTS = {};   /* id → {url, urlField, btns, authTxt, logoutBtn, pingHint} */
     var dragging = null;
 
-    for (var i = 0; i < MUSIC_SOURCES.length; i++) {
+    function runDockerPing(pingApp, urlVal, pingBtn, pingHint) {
+      if (!urlVal) {
+        pingHint.textContent = '请先填写服务地址';
+        pingHint.className = 'hint eff warn';
+        pingHint.style.display = '';
+        return;
+      }
+      pingBtn.disabled = true;
+      pingHint.textContent = '探测中…';
+      pingHint.className = 'hint';
+      pingHint.style.display = '';
+      send('auth.docker.ping', { app: pingApp, url: urlVal }, function (ok, d, err) {
+        pingBtn.disabled = false;
+        if (ok && d && d.reachable) {
+          var qrMsg = d.qr_supported ? '（支持在线扫码）' : '（服务可达）';
+          if (d.qr_sources && d.qr_sources.length) {
+            var qrLabels = [];
+            for (var si = 0; si < d.qr_sources.length; si++) {
+              var it = d.qr_sources[si];
+              if (it && typeof it === 'object') qrLabels.push(it.name || it.source || '');
+              else if (it) qrLabels.push(String(it));
+            }
+            if (qrLabels.length) qrMsg = '（支持扫码：' + qrLabels.join(', ') + '）';
+          }
+          pingHint.textContent = '连接正常' + qrMsg;
+          pingHint.className = 'hint eff';
+        } else {
+          pingHint.textContent = '连接失败：' + ((d && d.note) || errText(err, 'auth.docker.ping'));
+          pingHint.className = 'hint eff warn';
+        }
+      });
+    }
+
+    function startDockerQr(qrApp, urlGetter, triggerBtn, hintEl, protocol) {
+      var u = urlGetter();
+      if (!u) {
+        if (hintEl) {
+          hintEl.textContent = '请先填写在线音源服务地址';
+          hintEl.className = 'hint eff warn';
+          hintEl.style.display = '';
+        } else {
+          toast('请先填写服务地址');
+        }
+        return;
+      }
+      triggerBtn.disabled = true;
+      var args = { app: qrApp, url: u };
+      if (protocol) args.protocol = protocol;
+      send('auth.docker.qr.get', args, function (ok, d, err) {
+        triggerBtn.disabled = false;
+        if (!ok) {
+          showQrFallback(appNameOf(qrApp),
+            (d && d.note) || (d && d.msg) || errText(err, 'auth.docker.qr.get'), false, protocol);
+          return;
+        }
+        showQrLayer(qrApp, d, function () { startDockerQr(qrApp, urlGetter, triggerBtn, hintEl, protocol); });
+        waitLogin(qrApp, d && (d.qrsig || d.key), 'auth.docker.qr.state', u, protocol);
+      });
+    }
+
+    for (var i = 0; i < ONLINE_SOURCES.length; i++) {
       (function (src) {
         var item = el('div', 'musicItem');
         item.id = 'item-' + src.id;
@@ -2438,176 +2565,73 @@
         head.appendChild(el('span', 'miGrip', '⠿'));
         item.appendChild(head);
 
-        if (src.id === 'navidrome') {
-          var urlIn = mkInput('text', 'nd-url', src.ph);
-          item.appendChild(urlIn);
-          var cred = el('div', 'field2');
-          cred.style.marginTop = '8px';
-          var uf = el('div', 'field');
-          uf.style.marginBottom = '0';
-          var un = mkInput('text', 'nd-user', '用户名');
-          uf.appendChild(un);
-          var pf = el('div', 'field');
-          pf.style.marginBottom = '0';
-          var pw = mkInput('password', 'nd-pass', '密码');
-          pf.appendChild(pw);
-          cred.appendChild(uf);
-          cred.appendChild(pf);
-          item.appendChild(cred);
+        var inUrl = mkInput('text', 'api-' + src.id, src.ph);
+        var urlField = el('div', 'field');
+        urlField.style.marginBottom = '0';
+        urlField.appendChild(inUrl);
+        urlField.appendChild(el('div', 'hint', src.hint));
+        var getUrl = function () { return inUrl.value; };
 
-          var brF = el('div', 'field');
-          brF.style.marginTop = '10px';
-          brF.appendChild(el('label', null, '转码码率（FLAC 等无损自动转 MP3 时生效）'));
-          var br = mkSelect('nd-bitrate', [
-            { v: '128', t: '128 kbps' },
-            { v: '192', t: '192 kbps' },
-            { v: '320', t: '320 kbps' }
-          ]);
-          br.value = '192';
-          brF.appendChild(br);
-          item.appendChild(brF);
-          item.appendChild(el('div', 'hint', '无需扫码，账密即用；地址或密码留空则跳过本源'));
+        var dockBar = el('div', 'row2');
+        dockBar.style.marginTop = '8px';
+        var pingBtn = el('button', 'btn ghost mini', '测试连接');
+        var pingHint = el('div', 'hint', '');
+        pingHint.style.display = 'none';
+        pingBtn.onclick = function () {
+          runDockerPing(src.id === 'kuwo' ? 'kuwo' : (src.qr || src.id), getUrl(), pingBtn, pingHint);
+        };
+        dockBar.appendChild(pingBtn);
 
-          INPUTS.navidrome = { url: urlIn, user: un, pass: pw, bitrate: br };
+        if (src.id === 'qq') {
+          var dockQqBtn = el('button', 'btn ghost mini', 'QQ 扫码');
+          dockQqBtn.onclick = function () { startDockerQr('qq', getUrl, dockQqBtn, pingHint); };
+          var dockWxBtn = el('button', 'btn ghost mini', '微信扫码');
+          dockWxBtn.onclick = function () { startDockerQr('wx', getUrl, dockWxBtn, pingHint); };
+          dockBar.appendChild(dockQqBtn);
+          dockBar.appendChild(dockWxBtn);
+        } else if (src.id === 'netease') {
+          var dockQrBtn = el('button', 'btn ghost mini', '服务授权二维码');
+          dockQrBtn.onclick = function () { startDockerQr('netease', getUrl, dockQrBtn, pingHint); };
+          dockBar.appendChild(dockQrBtn);
         } else {
-          /* ★ 按源选择「设备直登」还是「在线音源服务」（交接文档 §0.3）
-           *
-           * 网易云 / QQ 音乐：两者都有，给选择器
-           * 酷我：只有设备直登（内置 SDK，不吃 docker 服务）→ 不给选择器
-           *
-           * 选 docker 时显示「服务地址」输入框并隐藏扫码按钮；
-           * 选 device 时相反。这样用户永远只看到当下有意义的那一项。 */
-          /* ★ 传的是**配置值**而不是 src.mode（2026-11-24 修）
-           *
-           * src.mode 只是「这个源是否支持切换」的开关位（true/false），
-           * 真正的当前选择在 CFG['music.<id>.mode'] 里（'device' | 'docker'）。
-           * 之前误传 src.mode，结果是：支持切换的源永远默认选中 docker，
-           * 用户上次选的 device 会被吞掉 —— 保存后再进来又变回 docker。 */
-          var wantDocker = CFG['music.' + src.id + '.mode'] === 'docker';
-          var srcMode = src.mode ? mkModeSwitch(src.id, wantDocker) : null;
-          if (srcMode) item.appendChild(srcMode.wrap);
-
-          var inUrl = mkInput('text', 'api-' + src.id, src.ph);
-          var urlField = el('div', 'field');
-          urlField.style.marginBottom = '0';
-          urlField.appendChild(inUrl);
-          var getUrl = function () { return inUrl.value; };
-          if (src.mode) {
-            var dockBar = el('div', 'row2');
-            dockBar.style.marginTop = '8px';
-            var pingBtn = el('button', 'btn ghost mini', '测试连接');
-            var pingHint = el('div', 'hint', '');
-            pingHint.style.display = 'none';
-            pingBtn.onclick = function () {
-              var u = getUrl();
-              if (!u) {
-                pingHint.textContent = '请先填写在线音源服务地址';
-                pingHint.style.display = '';
-                return;
-              }
-              pingBtn.disabled = true;
-              pingHint.textContent = '探测中…';
-              pingHint.style.display = '';
-              send('auth.docker.ping', { app: src.qr || src.id, url: u }, function (ok, d, err) {
-                pingBtn.disabled = false;
-                if (ok && d && d.reachable) {
-                  pingHint.textContent = '连接正常' + (d.qr_supported ? '（支持在线扫码）' : '');
-                } else {
-                  pingHint.textContent = '连接失败：' + ((d && d.note) || errText(err, 'auth.docker.ping'));
-                }
-              });
-            };
-            function startDockerQr(qrApp, triggerBtn) {
-              var u = getUrl();
-              if (!u) {
-                pingHint.textContent = '请先填写在线音源服务地址';
-                pingHint.style.display = '';
-                return;
-              }
-              triggerBtn.disabled = true;
-              send('auth.docker.qr.get', { app: qrApp, url: u }, function (ok, d, err) {
-                triggerBtn.disabled = false;
-                if (!ok) {
-                  showQrFallback(appNameOf(qrApp),
-                    (d && d.note) || (d && d.msg) || errText(err, 'auth.docker.qr.get'), false);
-                  return;
-                }
-                showQrLayer(qrApp, d, function () { startDockerQr(qrApp, triggerBtn); });
-                waitLogin(qrApp, d && (d.qrsig || d.key), 'auth.docker.qr.state', u);
-              });
-            }
-            dockBar.appendChild(pingBtn);
-            if (src.id === 'qq') {
-              var dockQqBtn = el('button', 'btn ghost mini', 'QQ 扫码');
-              dockQqBtn.onclick = function () { startDockerQr('qq', dockQqBtn); };
-              var dockWxBtn = el('button', 'btn ghost mini', '微信扫码');
-              dockWxBtn.onclick = function () { startDockerQr('wx', dockWxBtn); };
-              dockBar.appendChild(dockQqBtn);
-              dockBar.appendChild(dockWxBtn);
-            } else {
-              var dockQrBtn = el('button', 'btn ghost mini', '服务授权二维码');
-              dockQrBtn.onclick = function () { startDockerQr(src.qr || src.id, dockQrBtn); };
-              dockBar.appendChild(dockQrBtn);
-            }
-            urlField.appendChild(dockBar);
-            urlField.appendChild(pingHint);
-          }
-          item.appendChild(urlField);
-
-          var btns = el('div', 'row2');
-          /* apiUrl 传函数：用户可能刚改完地址就点扫码，
-           * 取最新值才能判对「走设备直登还是 docker」。 */
-          var qb = qrBtn((src.id === 'netease' ? '网易云' : src.t) + '扫码登录',
-                         src.qr || src.id, getUrl);
-          btns.appendChild(qb);
-          item.appendChild(btns);
-
-          var authBar = el('div', 'row2');
-          authBar.style.marginTop = '6px';
-          var authTxt = el('span', 'hint', '');
-          authTxt.id = 'auth-st-' + src.id;
-          var logoutBtn = el('button', 'btn ghost mini', '退出登录');
-          logoutBtn.style.display = 'none';
-          logoutBtn.onclick = function () {
-            logoutBtn.disabled = true;
-            send('auth.logout', { app: src.id }, function (ok) {
-              logoutBtn.disabled = false;
-              if (ok) {
-                toast('已清除 ' + src.t + ' 登录态');
-                refreshAuthStatus();
-              }
-            });
+          /* 酷我多容器模式仍提供直登 QQ 扫码按钮，确保界面随时可扫码 */
+          var dockKwQr = el('button', 'btn ghost mini', '酷我扫码登录');
+          dockKwQr.onclick = function () {
+            var tmp = qrBtn('酷我扫码登录', 'kuwo', function () { return ''; });
+            tmp.click();
           };
-          authBar.appendChild(authTxt);
-          authBar.appendChild(logoutBtn);
-          item.appendChild(authBar);
-
-          /* 显隐联动：mode 变了立刻切换，不用等保存 */
-          function applyMode() {
-            var isDocker = !src.mode || srcMode.isDocker();
-            urlField.style.display = isDocker ? '' : 'none';
-            btns.style.display = isDocker ? 'none' : '';
-            if (!src.mode) {          /* 酷我：永远设备直登，没有 URL */
-              urlField.style.display = 'none';
-              btns.style.display = '';
-            }
-          }
-          if (srcMode) {
-            /* 两个 radio 都绑：只绑第一个的话，从「在线音源服务」点回
-             * 「设备直登」不会触发 onchange，输入框与扫码按钮就不切换了。 */
-            var radios = srcMode.wrap.querySelectorAll('input');
-            for (var ri = 0; ri < radios.length; ri++) {
-              radios[ri].onchange = applyMode;
-            }
-          }
-          applyMode();
-
-          INPUTS[src.id] = { url: inUrl, mode: srcMode, authTxt: authTxt, logoutBtn: logoutBtn };
+          dockBar.appendChild(dockKwQr);
         }
+        urlField.appendChild(dockBar);
+        urlField.appendChild(pingHint);
+        item.appendChild(urlField);
 
-        /* 拖动排序：与老汪同一套 HTML 拖拽 API。
-         * 老内核（Android 5.1 Chromium）对 draggable 支持不完整，
-         * 所以再补一组上下按钮做兜底 —— 用户不必依赖拖拽也能调顺序。 */
+        var btns = el('div', 'row2');
+        var qb = qrBtn((src.id === 'netease' ? '网易云' : src.t) + '扫码登录',
+          src.qr || src.id, function () { return ''; });
+        btns.appendChild(qb);
+        item.appendChild(btns);
+
+        var authBar = el('div', 'row2');
+        authBar.style.marginTop = '6px';
+        var authTxt = el('span', 'hint', '');
+        authTxt.id = 'auth-st-' + src.id;
+        var logoutBtn = el('button', 'btn ghost mini', '退出登录');
+        logoutBtn.style.display = 'none';
+        logoutBtn.onclick = function () {
+          logoutBtn.disabled = true;
+          send('auth.logout', { app: src.id }, function (ok) {
+            logoutBtn.disabled = false;
+            if (ok) {
+              toast('已清除 ' + src.t + ' 登录态');
+              refreshAuthStatus();
+            }
+          });
+        };
+        authBar.appendChild(authTxt);
+        authBar.appendChild(logoutBtn);
+        item.appendChild(authBar);
+
         item.ondragstart = function (e) {
           dragging = item;
           item.className = 'musicItem dragging';
@@ -2651,16 +2675,162 @@
         mv.appendChild(dn);
         item.appendChild(mv);
 
+        INPUTS[src.id] = {
+          url: inUrl,
+          urlField: urlField,
+          btns: btns,
+          authTxt: authTxt,
+          logoutBtn: logoutBtn
+        };
         list.appendChild(item);
-      })(MUSIC_SOURCES[i]);
+      })(ONLINE_SOURCES[i]);
     }
-    box.appendChild(card);
+    catOnline.appendChild(splitWrap);
 
-    /* ---------- 2. 有声书（仅在线喜马拉雅） ---------- */
+    /* ---------- 聚合音乐 API 面板（go-music-api） ---------- */
+    var aggWrap = el('div');
+    aggWrap.id = 'aggSourcesWrap';
+    var aggNotApp = mkGuide(
+      '<b>当前为聚合音乐 API 模式（单容器统一聚合）：</b><br>'
+      + '· 分平台多容器地址配置、分平台优先级排序以及播放页「调整音乐源」操作均<b>不适用</b>，已自动隐藏。<br>'
+      + '· 如需给 VIP 账号授权，可在下方直接点击对应平台「扫码登录」（凭证自动写入聚合容器 <code>cookies.json</code>）。',
+      true
+    );
+    aggNotApp.id = 'aggNotApplicableNotice';
+    aggWrap.appendChild(aggNotApp);
+
+    var aggUrlIn = mkInput('text', 'api-agg', 'http://192.168.1.20:3302');
+    var aggField = labelWithInput('聚合音乐 API 服务地址（go-music-api）', aggUrlIn);
+    aggWrap.appendChild(aggField);
+
+    var aggBar = el('div', 'row2');
+    var aggPingBtn = el('button', 'btn ghost mini', '测试聚合服务连通性');
+    var aggRefreshBtn = el('button', 'btn ghost mini', '刷新平台授权状态');
+    var aggPingHint = el('div', 'hint', '');
+    aggPingHint.style.display = 'none';
+    aggPingBtn.onclick = function () {
+      runDockerPing('agg', aggUrlIn.value, aggPingBtn, aggPingHint);
+    };
+    aggRefreshBtn.onclick = function () {
+      refreshAuthStatus();
+      toast('已刷新聚合平台授权状态');
+    };
+    aggBar.appendChild(aggPingBtn);
+    aggBar.appendChild(aggRefreshBtn);
+    aggWrap.appendChild(aggBar);
+    aggWrap.appendChild(aggPingHint);
+
+    var qF = el('div', 'field');
+    qF.style.marginTop = '8px';
+    qF.appendChild(el('label', null, '默认音质档位'));
+    var aggQual = mkSelect('agg-quality', [
+      { v: 'auto', t: 'auto · 自动最高可用（推荐）' },
+      { v: 'high', t: 'high · 高品质 320k' },
+      { v: 'lossless', t: 'lossless · 无损（由网关转流）' },
+      { v: 'hires', t: 'hires · Hi-Res' }
+    ]);
+    qF.appendChild(aggQual);
+    aggWrap.appendChild(qF);
+
+    var sF = el('div', 'field');
+    sF.appendChild(el('label', null, '限定检索平台（可留空）'));
+    var aggSrcs = mkInput('text', 'agg-sources', '留空=默认全平台，或填 netease,qq,kuwo,kugou,soda');
+    sF.appendChild(aggSrcs);
+    aggWrap.appendChild(sF);
+
+    var qrSecTitle = el('div', 'hint', '聚合容器平台扫码登录（直接把 Cookie 写入聚合服务）：');
+    qrSecTitle.style.marginTop = '10px';
+    qrSecTitle.style.fontWeight = '600';
+    aggWrap.appendChild(qrSecTitle);
+
+    var aggQrGrid = el('div', 'aggQrGrid');
+    aggQrGrid.id = 'aggQrGrid';
+    for (var qi = 0; qi < AGG_QR_PLATFORMS.length; qi++) {
+      (function (qp) {
+        var qb2 = el('button', 'btn ghost mini', qp.label);
+        qb2.onclick = function () {
+          startDockerQr(qp.app, function () { return aggUrlIn.value; }, qb2, aggPingHint, 'gomusic');
+        };
+        aggQrGrid.appendChild(qb2);
+      })(AGG_QR_PLATFORMS[qi]);
+    }
+    aggWrap.appendChild(aggQrGrid);
+
+    var aggAuthList = el('div', 'aggAuthList');
+    aggAuthList.id = 'aggAuthList';
+    aggWrap.appendChild(aggAuthList);
+
+    catOnline.appendChild(aggWrap);
+    box.appendChild(catOnline);
+
+    /* ==================== 第二类：NAS 音乐（Navidrome） ==================== */
+    var catNas = el('div', 'card');
+    catNas.id = 'catNasCard';
+    var nasHd = el('div', 'hd');
+    nasHd.appendChild(el('span', 'srcCatTag', '分类 2'));
+    nasHd.appendChild(document.createTextNode('NAS 音乐（Navidrome 本地曲库）'));
+    catNas.appendChild(nasHd);
+    catNas.appendChild(el('div', 'hint',
+      '独立管理 NAS 私有无损曲库（如 r1-navidrome :4533），与上方在线音乐模式完全解耦。'));
+
+    var nasItem = el('div', 'musicItem');
+    nasItem.id = 'item-navidrome';
+    var nasEnSw = mkSwitch('nasEnabled', CFG['music.local.enabled'] === true || CFG['music.local.enabled'] === 'true');
+    var nasEnRow = el('div', 'kv');
+    nasEnRow.appendChild(el('span', null, '启用 Navidrome 本地音乐库'));
+    nasEnRow.appendChild(nasEnSw.wrap);
+    nasItem.appendChild(nasEnRow);
+
+    var initOrdStr = String(CFG['music.order'] || 'netease,qq,kuwo,navidrome');
+    var nasIsFirst = initOrdStr.replace(/\s/g, '').indexOf('navidrome') === 0;
+    var nasPriSw = mkSwitch('nasFirst', nasIsFirst);
+    var nasPriRow = el('div', 'kv');
+    nasPriRow.appendChild(el('span', null, '点歌时优先搜 NAS 本地曲库'));
+    nasPriRow.appendChild(nasPriSw.wrap);
+    nasItem.appendChild(nasPriRow);
+
+    var urlIn = mkInput('text', 'nd-url', 'http://192.168.1.20:4533');
+    nasItem.appendChild(labelWithInput('Navidrome 地址', urlIn));
+    var cred = el('div', 'field2');
+    cred.style.marginTop = '8px';
+    var uf = el('div', 'field');
+    uf.style.marginBottom = '0';
+    var un = mkInput('text', 'nd-user', '用户名');
+    uf.appendChild(un);
+    var pf = el('div', 'field');
+    pf.style.marginBottom = '0';
+    var pw = mkInput('password', 'nd-pass', '密码');
+    pf.appendChild(pw);
+    cred.appendChild(uf);
+    cred.appendChild(pf);
+    nasItem.appendChild(cred);
+
+    var brF = el('div', 'field');
+    brF.style.marginTop = '10px';
+    brF.appendChild(el('label', null, '转码码率（FLAC 等无损自动转 MP3 时生效）'));
+    var br = mkSelect('nd-bitrate', [
+      { v: '128', t: '128 kbps' },
+      { v: '192', t: '192 kbps' },
+      { v: '320', t: '320 kbps' }
+    ]);
+    br.value = '192';
+    brF.appendChild(br);
+    nasItem.appendChild(brF);
+    nasItem.appendChild(el('div', 'hint', '无需扫码，账密即用；地址或密码留空则自动跳过本地库'));
+
+    INPUTS.navidrome = { url: urlIn, user: un, pass: pw, bitrate: br, enabled: nasEnSw, first: nasPriSw };
+    catNas.appendChild(nasItem);
+    box.appendChild(catNas);
+
+    /* ==================== 第三类：有声书（在线喜马拉雅） ==================== */
     var ab = el('div', 'card');
-    ab.appendChild(el('div', 'hd', '有声书（在线喜马拉雅）'));
+    ab.id = 'catBookCard';
+    var abHd = el('div', 'hd');
+    abHd.appendChild(el('span', 'srcCatTag', '分类 3'));
+    abHd.appendChild(document.createTextNode('有声书（在线喜马拉雅）'));
+    ab.appendChild(abHd);
     ab.appendChild(el('div', 'hint',
-      '只需要在线喜马拉雅：填写喜马拉雅转发/开放服务地址后即可搜索专辑、选集并推送到音箱播放（无需本地 NAS 书库）。'));
+      '对接 r1-ximalaya（:8091）在线喜马拉雅与 NAS 有声书服务，支持搜专辑、选集并推送音箱续播。'));
     var abOn = mkSwitch('abOn', CFG['book.enabled'] === true);
     var abRow = el('div', 'kv');
     abRow.appendChild(el('span', null, '启用在线喜马拉雅有声书'));
@@ -2832,82 +3002,131 @@
     /* ---------- 保存 ---------- */
     var bSave = el('button', 'btn', '保存配置');
     bSave.onclick = function () {
-      /* 顺序按 DOM 实际顺序取，这才是用户拖完看到的顺序 */
-      var order = [];
+      var modeNow = currentOnlineMode();
+      var onlineOrd = [];
       var kids = list.children;
       for (var k = 0; k < kids.length; k++) {
         var id = (kids[k].id || '').replace('item-', '');
-        if (id) order.push(id);
+        if (id) onlineOrd.push(id);
       }
-      /* ★ 每个源单独存接入方式（交接文档 §0.3）。
-       * 酷我没有 docker 版，所以不写 mode 键 —— 后端见到缺省即按 device 处理。 */
-      var modeNetease = (INPUTS.netease.mode && INPUTS.netease.mode.isDocker())
-        ? 'docker' : 'device';
-      var modeQq = (INPUTS.qq.mode && INPUTS.qq.mode.isDocker())
-        ? 'docker' : 'device';
+      var fullOrd = INPUTS.navidrome.first.isOn()
+        ? ['navidrome'].concat(onlineOrd)
+        : onlineOrd.concat(['navidrome']);
+
+      var isSplit = (modeNow === 'docker_split');
+      var isDev = (modeNow === 'device');
+      var neMode = isSplit ? 'docker' : (isDev ? 'device' : (CFG['music.netease.mode'] || 'device'));
+      var qqMode = isSplit ? 'docker' : (isDev ? 'device' : (CFG['music.qq.mode'] || 'device'));
+      var kwMode = isSplit ? (INPUTS.kuwo.url.value ? 'docker' : 'device') : (isDev ? 'device' : (CFG['music.kuwo.mode'] || 'device'));
+
       var vals = {
-        'music.order': order.join(','),
-        'music.netease.mode': modeNetease,
-        'music.qq.mode': modeQq,
+        'music.online.mode': modeNow,
+        'music.agg.api': aggUrlIn.value,
+        'music.agg.quality': aggQual.value,
+        'music.agg.sources': aggSrcs.value,
+        'music.order': fullOrd.join(','),
+        'music.netease.mode': neMode,
+        'music.qq.mode': qqMode,
+        'music.kuwo.mode': kwMode,
         'music.netease.api': INPUTS.netease.url.value,
         'music.qq.api': INPUTS.qq.url.value,
+        'music.kuwo.api': INPUTS.kuwo.url.value,
         'music.local.url': INPUTS.navidrome.url.value,
         'music.local.user': INPUTS.navidrome.user.value,
         'music.local.pass': INPUTS.navidrome.pass.value,
         'music.local.bitrate': INPUTS.navidrome.bitrate.value,
-        /* 「启用」的判据随接入方式变：
-         *   docker → 填了地址就算启用
-         *   device → 用 device 模式即算启用（登录态由扫码决定，不由开关决定） */
-        'music.netease.enabled': modeNetease === 'docker'
-          ? !!INPUTS.netease.url.value : true,
-        'music.qq.enabled': modeQq === 'docker'
-          ? !!INPUTS.qq.url.value : true,
+        'music.netease.enabled': isSplit ? !!INPUTS.netease.url.value : true,
+        'music.qq.enabled': isSplit ? !!INPUTS.qq.url.value : true,
         'music.kuwo.enabled': true,
-        'music.local.enabled': !!(INPUTS.navidrome.url.value && INPUTS.navidrome.pass.value),
+        'music.local.enabled': !!(INPUTS.navidrome.enabled.isOn() && INPUTS.navidrome.url.value && INPUTS.navidrome.pass.value),
         'book.enabled': abOn.isOn(),
         'book.url': abUrl.value,
         'book.autoplayNext': abAuto.isOn(),
         'book.resume': abResume.isOn()
       };
-      /* docker 模式下清掉旧 cookie 没意义；device 模式下清掉地址没意义 —— 都不动，
-       * 保留让用户来回切换时不用重填。 */
       saveCfg(vals, '音源配置已保存');
     };
     box.appendChild(bSave);
 
-    /* ---------- 装载 ---------- */
+    /* ---------- 装载与显隐联动 ---------- */
     INPUTS.netease.url.value = CFG['music.netease.api'] || '';
     INPUTS.qq.url.value = CFG['music.qq.api'] || '';
+    INPUTS.kuwo.url.value = CFG['music.kuwo.api'] || '';
+    aggUrlIn.value = CFG['music.agg.api'] || '';
+    aggQual.value = CFG['music.agg.quality'] || 'auto';
+    aggSrcs.value = CFG['music.agg.sources'] || '';
     INPUTS.navidrome.url.value = CFG['music.local.url'] || '';
     INPUTS.navidrome.user.value = CFG['music.local.user'] || '';
     INPUTS.navidrome.pass.value = CFG['music.local.pass'] || '';
     if (CFG['music.local.bitrate']) INPUTS.navidrome.bitrate.value = String(CFG['music.local.bitrate']);
     abUrl.value = CFG['book.url'] || '';
-    /* 接入方式回填（缺省 device），然后立刻按它刷新显隐。
-     * 用 for 而不是 forEach：本项目通篇 ES5 风格，保持一致便于老内核审阅。 */
-    var MODE_IDS = ['netease', 'qq'];
-    for (var mi = 0; mi < MODE_IDS.length; mi++) {
-      var sid = MODE_IDS[mi];
-      if (!INPUTS[sid] || !INPUTS[sid].mode) continue;
-      var want = CFG['music.' + sid + '.mode'] === 'docker';
-      var radios = INPUTS[sid].mode.wrap.querySelectorAll('input');
-      for (var rj = 0; rj < radios.length; rj++) {
-        if (radios[rj].value === (want ? 'docker' : 'device')) {
-          radios[rj].checked = true;
-          radios[rj].onchange();
-        }
+
+    function syncOnlineView() {
+      var isDock = (onlineMainSw.val() === 'docker');
+      dockerArchWrap.style.display = isDock ? '' : 'none';
+      var modeNow = currentOnlineMode();
+      var isAgg = (modeNow === 'docker_agg');
+      var isSplit = (modeNow === 'docker_split');
+      splitWrap.style.display = isAgg ? 'none' : '';
+      aggWrap.style.display = isAgg ? '' : 'none';
+      var splitIds = ['netease', 'qq', 'kuwo'];
+      for (var si = 0; si < splitIds.length; si++) {
+        var slot = INPUTS[splitIds[si]];
+        if (!slot) continue;
+        slot.urlField.style.display = isSplit ? '' : 'none';
+        slot.btns.style.display = isSplit ? 'none' : '';
+      }
+    }
+    onlineMainSw.bind(syncOnlineView);
+    dockerArchSw.bind(syncOnlineView);
+    syncOnlineView();
+
+    /* 按 music.order 重排在线音乐 DOM */
+    var ord = String(CFG['music.order'] || 'netease,qq,kuwo,navidrome').split(',');
+    for (var oi = 0; oi < ord.length; oi++) {
+      var sid = ord[oi].replace(/\s/g, '');
+      if (sid === 'navidrome') continue;
+      var el2 = $('item-' + sid);
+      if (el2) list.appendChild(el2);
+    }
+
+    function renderAggAuthList(aggData) {
+      aggAuthList.innerHTML = '';
+      var plats = (aggData && aggData.platforms) || {};
+      var defs = [
+        { k: 'netease', t: '网易云音乐' },
+        { k: 'qq', t: 'QQ 音乐' },
+        { k: 'kugou', t: '酷狗音乐' },
+        { k: 'soda', t: '汽水音乐' },
+        { k: 'bilibili', t: '哔哩哔哩' }
+      ];
+      for (var ai = 0; ai < defs.length; ai++) {
+        (function (df) {
+          var row = el('div', 'aggAuthRow');
+          var info = plats[df.k];
+          var okLogin = !!(info && (info.logged || info.hasCookie));
+          row.appendChild(el('span', null, df.t + '：' + (okLogin ? '已授权（Cookie 有效）' : '未授权')));
+          if (okLogin) {
+            var cBtn = el('button', 'btn ghost mini', '清除');
+            cBtn.onclick = function () {
+              cBtn.disabled = true;
+              send('auth.logout', { app: 'agg:' + df.k, protocol: 'gomusic', url: aggUrlIn.value }, function () {
+                cBtn.disabled = false;
+                refreshAuthStatus();
+                toast('已清除 ' + df.t + ' 授权');
+              });
+            };
+            row.appendChild(cBtn);
+          }
+          aggAuthList.appendChild(row);
+        })(defs[ai]);
       }
     }
 
-    /* 按 music.order 重排：把 DOM 里对应项按顺序依次追加 */
-    var ord = String(CFG['music.order'] || 'netease,qq,navidrome').split(',');
-    for (var oi = 0; oi < ord.length; oi++) {
-      var el2 = $('item-' + ord[oi].replace(/\s/g, ''));
-      if (el2) list.appendChild(el2);   // appendChild 对已存在节点等于「移到末尾」
-    }
-
     function refreshAuthStatus() {
-      send('auth.status', {}, function (ok, d) {
+      var stArgs = { agg: currentOnlineMode() === 'docker_agg' || !!aggUrlIn.value };
+      if (aggUrlIn.value) stArgs.aggUrl = aggUrlIn.value;
+      send('auth.status', stArgs, function (ok, d) {
         if (!ok || !d) return;
         var keys = ['netease', 'qq', 'kuwo'];
         for (var ki = 0; ki < keys.length; ki++) {
@@ -2923,6 +3142,7 @@
             if (slot.logoutBtn) slot.logoutBtn.style.display = 'none';
           }
         }
+        renderAggAuthList(d.agg || null);
       });
     }
     refreshAuthStatus();
@@ -3007,9 +3227,13 @@
     }
 
     function appNameOf(app) {
-      if (app === 'netease') return '网易云音乐';
-      if (app === 'kw' || app === 'kuwo') return '酷我音乐';
-      if (app === 'wx') return 'QQ 音乐（微信）';
+      var a = String(app || '').replace(/^agg:/, '').toLowerCase();
+      if (a === 'netease') return '网易云音乐';
+      if (a === 'kw' || a === 'kuwo') return '酷我音乐';
+      if (a === 'wx' || a === 'qq_wx') return 'QQ 音乐（微信）';
+      if (a === 'kugou') return '酷狗音乐';
+      if (a === 'soda') return '汽水音乐';
+      if (a === 'bilibili') return '哔哩哔哩';
       return 'QQ 音乐';
     }
 
@@ -3071,22 +3295,26 @@
      * @param suggestDocker true 时建议改用 docker 在线音源（因为当前还没填地址）；
      *                      false 时说明 docker 侧也失败了，给出排查方向。
      */
-    function showQrFallback(appName, errMsg, suggestDocker) {
+    function showQrFallback(appName, errMsg, suggestDocker, protocol) {
       var ui = buildQrBox(appName);
       ui.wrap.className = 'qrImgWrap';
       ui.wrap.innerHTML = '';
       var fb = el('div', 'qrFallback');
       if (suggestDocker === false) {
         ui.tip.textContent = appName + ' · 在线音源服务未响应';
-        fb.innerHTML = '已按「在线音源服务」方式去取二维码，但服务没有返回。<br>' +
-          '请检查：① 服务地址是否可达；② 该 docker 版是否支持扫码接口<br>' +
-          '（<code>/login/qr/key</code>、<code>/login/qr/create</code>）。<br><br>' +
-          '也可以清空地址，改用<b>设备直登</b>扫码。';
+        fb.innerHTML = protocol === 'gomusic'
+          ? ('已向聚合音乐服务请求扫码，但未返回二维码。<br>'
+            + '请检查：① <code>go-music-api</code> 地址是否可达；② 服务版本是否支持该平台扫码。<br><br>'
+            + '也可在顶部切回<b>扫码直登</b>模式。')
+          : ('已按「在线音源服务」方式去取二维码，但服务没有返回。<br>' +
+            '请检查：① 服务地址是否可达；② 该 docker 版是否支持扫码接口<br>' +
+            '（<code>/login/qr/key</code>、<code>/login/qrcode/qq</code>）。<br><br>' +
+            '也可以在顶部切换为<b>扫码直登</b>模式。');
       } else {
         ui.tip.textContent = '直连扫码暂不可用';
         fb.innerHTML = '音箱已尝试直连官方接口获取二维码，但未能成功。<br><br>'
-          + '请检查音箱网络是否正常，或切换为<b>在线音源服务</b>（docker 版）：<br>'
-          + '在上面「音源地址」里填好自建服务地址即可搜索播放。<br><br>'
+          + '请检查音箱网络是否正常，或在顶部切换为 <b>Docker API</b>（多容器或聚合 API）：<br>'
+          + '填好自建服务地址即可搜索播放与在线扫码。<br><br>'
           + '原因：' + (errMsg || '未知');
       }
       /* 说明块不需要白底方框，直接铺满弹层 */
@@ -3101,15 +3329,7 @@
       ui.acts.appendChild(close);
     }
 
-    /**
-     * 轮询登录结果，最多约 2 分钟（2 秒一次，60 次）。
-     *
-     * @param token   设备直登时是 qrsig；docker 版是 key。
-     *                两者语义相同（都是「这一次扫码的标识」），
-     *                所以统一按 token 传，同时发给后端两个字段名。
-     * @param opState 轮询用的 op，由 qrBtn 决定走哪条路。
-     */
-    function waitLogin(app, token, opState, dockerUrl) {
+    function waitLogin(app, token, opState, dockerUrl, protocol) {
       if (!token) return;
       if (!opState) opState = 'auth.qrcode.state';
       var tries = 0;
@@ -3124,6 +3344,7 @@
         }
         var pArgs = { app: app, qrsig: token, key: token };
         if (dockerUrl) pArgs.url = dockerUrl;
+        if (protocol) pArgs.protocol = protocol;
         send(opState, pArgs, function (ok, d) {
           if (!ok || !d) return;
           if (d.state === 'ok') {
@@ -3172,43 +3393,67 @@
    * 返回 {wrap, input（第一个 radio，便于绑 onchange）, isDocker()}。
    * 注意两个 radio 都要绑 onchange，否则从 B 点回 A 不触发。
    */
-  function mkModeSwitch(srcId, defDocker) {
+  function mkSegSwitch(nameKey, options, initVal) {
     var wrap = el('div', 'modeSwitch');
-    var name = 'mm-' + srcId;
+    var name = 'mm-' + nameKey;
     var labels = [];
+    var radios = [];
+    var cbs = [];
     function opt(val, text) {
       var lb = el('label', 'modeOpt');
       var rd = document.createElement('input');
       rd.type = 'radio';
       rd.name = name;
       rd.value = val;
-      if (val === 'docker') rd.checked = !!defDocker;
-      if (val === 'device') rd.checked = !defDocker;
+      if (String(val) === String(initVal)) rd.checked = true;
       lb.appendChild(rd);
       lb.appendChild(el('span', null, text));
       wrap.appendChild(lb);
       labels.push(lb);
+      radios.push(rd);
       return rd;
     }
-    var rdDev = opt('device', '设备直登（扫码）');
-    var rdDock = opt('docker', '在线音源服务');
-
-    /* 高亮选中项：老内核没有 :has()，用 JS 给 label 挂 .on 类最稳。
-     * ★ 必须让**两个** radio 都绑，否则从 docker 点回 device 不刷新高亮。 */
+    for (var i = 0; i < options.length; i++) {
+      opt(options[i].v, options[i].t);
+    }
     function sync() {
       for (var k = 0; k < labels.length; k++) {
-        var r = labels[k].querySelector('input');
-        labels[k].className = 'modeOpt' + (r.checked ? ' on' : '');
+        labels[k].className = 'modeOpt' + (radios[k].checked ? ' on' : '');
       }
     }
-    rdDev.onchange = sync;
-    rdDock.onchange = sync;
+    function handleChange() {
+      sync();
+      for (var c = 0; c < cbs.length; c++) {
+        try { cbs[c](); } catch (e) { }
+      }
+    }
+    for (var j = 0; j < radios.length; j++) {
+      radios[j].onchange = handleChange;
+    }
     sync();
 
     return {
       wrap: wrap,
-      input: rdDev,
-      isDocker: function () { return !!rdDock.checked; }
+      input: radios[0],
+      val: function () {
+        for (var r = 0; r < radios.length; r++) {
+          if (radios[r].checked) return radios[r].value;
+        }
+        return options.length ? options[0].v : '';
+      },
+      bind: function (fn) { if (typeof fn === 'function') cbs.push(fn); }
+    };
+  }
+
+  function mkModeSwitch(srcId, defDocker) {
+    var sw = mkSegSwitch(srcId, [
+      { v: 'device', t: '设备直登（扫码）' },
+      { v: 'docker', t: '在线音源服务' }
+    ], defDocker ? 'docker' : 'device');
+    return {
+      wrap: sw.wrap,
+      input: sw.input,
+      isDocker: function () { return sw.val() === 'docker'; }
     };
   }
 

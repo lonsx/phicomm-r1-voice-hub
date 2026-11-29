@@ -7,13 +7,17 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v43.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.43`（`hubCode=43`） | `6,928,843 B` | `a4d27acabd3bf5f4259da0fd1bfc0913` |
+| `EchoService_MOD_v44.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.44`（`hubCode=44`） | `6,959,731 B` | `76620b3970d51840d615a658c92b59c5` |
 | `Unisound_MOD_v12.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v12` | `31,216,563 B` | `0dd69a959ccf1b78dadc360edb7e476d` |
 | `R1Console_1.5.9.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.9`（`appCode=9`） | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
-## 更新内容摘要（截至 `v1.3.43` / `v12` / `v1.5.9`）
+## 更新内容摘要（截至 `v1.3.44` / `v12` / `v1.5.9`）
 
-- **语音架构重构（`Unisound_MOD_v12` + `EchoService_MOD_v43`）**：
+- **三分类音源架构 + 原生 `go-music-api` 聚合模式（`EchoService_MOD_v44`）**：
+  - WebUI「设备 → 音源」重排为 **分类 1 在线音乐**（`扫码直登` / `Docker API：分平台多容器` / `Docker API：聚合音乐 API`）、**分类 2 NAS 音乐（Navidrome）**、**分类 3 有声书（在线喜马拉雅）**。
+  - 原生对接 `go-music-api`（`/api/v1/system/qr_login/:source`、`cookies`、`/api/v1/music/search`、`/url`、`/stream`、`/lyric`、`/ranking/hot`、`/playlist/*`）；无论分平台多容器还是聚合 API 模式均保留扫码登录入口，聚合模式下自动对播放页「调整音乐源」与分平台排序提示「不适用」。
+  - `DockerAuthAgent` 改用 `TlsHttp.request` 统一 HTTP/1.1 `POST/GET` 处理，消除 `Go net/http` 短连接下的 `ECONNRESET` 误报。
+- **语音架构重构（`Unisound_MOD_v12` + `EchoService_MOD_v43+`）**：
   - 在非小爱模式下，即使关闭自建语音网关，原厂云知声 ASR 识别结果同样直连 `IntentRouter` 意图决策器执行本地全量技能；未命中技能时，若已配置 AI 大模型则由大模型兜底回答，未配置则放行回原厂链路。
   - 将「小爱同学 Lite 集成」从「AI 大模型」页面移至「语音设置」页面作为独立开关，彻底解除与 AI 大模型 API 的互斥关系。
 - **连接稳定性修复（`EchoService_MOD_v43`）**：
