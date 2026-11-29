@@ -1,119 +1,109 @@
 # 05 - 配套 Docker 服务部署指南
 
-本项目在核心音箱端 APK 之外，同步提供**无暗桩、可独立源码构建**的配套 Docker 服务栈（位于仓库 [docker/](../docker/) 目录），按需部署在局域网 NAS、Linux 服务器或 PC 上：
+本项目在核心音箱端 APK 之外，同步提供**无暗桩、可独立源码构建**的配套 Docker 服务栈（位于仓库 [docker/](../docker/) 目录），所有宿主机挂载与构建上下文均使用**相对路径**，可按需单独或整栈部署在局域网 NAS（ARM64 / x86_64 通用）、Linux 服务器或 PC 上：
 
 | 目录 | 容器名称 | 默认端口 | 作用 | 是否必选 |
 | :--- | :--- | :--- | :--- | :--- |
-| [docker/r1-gateway](../docker/r1-gateway/) | `r1-gateway` | `8090` | 自建语音网关（`/asr`、`/nlu`、`/tts`、`/tts_stream`、`/ack`） | **可选**（仅 WebUI 选择「自建语音网关 · 容器模式」时需要） |
-| [docker/r1-music-stack](../docker/r1-music-stack/) | `navidrome` / `netease-api` | `4533` / `3000` | 私有音乐库 & Docker 版网易云接口 | **可选**（网易云/QQ 均支持音箱内置直登，用本地曲库时才需 Navidrome） |
+| [docker/r1-gateway](../docker/r1-gateway/) | `r1-gateway` | `8090` | 自建语音网关（`/asr`、`/nlu`、`/tts`、`/tts_stream`、`/ack`） | **可选**（仅选「自建语音网关容器」时需要） |
+| [docker/r1-ximalaya](../docker/r1-ximalaya/) | `r1-ximalaya` | `8091` | 喜马拉雅在线 + NAS 本地有声书服务（兼容小智 `/api/ab/*` & `/api/abl/*`） | **使用有声书时推荐** |
+| [docker/r1-kuwo-api](../docker/r1-kuwo-api/) | `r1-kuwo-api` | `3301` | 酷我音乐 REST 代理与 HTTP Range 流服务（源码构建，ARM64 友好） | **可选**（音箱默认直连酷我接口） |
+| [docker/r1-music-stack](../docker/r1-music-stack/) | `navidrome` / `netease-api` 等 | `4533` / `3000` / `3301` / `8091` | 一站式音乐与有声书容器编排栈 | **按需组合启用** |
 
 ---
 
 ## 一、`r1-gateway` 自建语音网关（去暗桩版源码）
 
-### 1.1 去暗桩与安全设计说明
+### 1.1 去暗桩与安全设计
 
 [docker/r1-gateway/gateway/app.py](../docker/r1-gateway/gateway/app.py) 为纯 FastAPI 开源实现，**不含任何激活码校验、设备序列号限制或外部授权服务器心跳**：
-- **配置零落盘、请求头动态透传**：网关本身默认不保存任何密钥，所有硅基流动 Key、讯飞三件套、AI 大模型参数和 Home Assistant Token 均由你在 R1 `8080` WebUI 填写，再由音箱通过 `X-SF-ApiKey`、`X-XF-*`、`X-AI-*`、`X-HA-*` 请求头按次透传（仅当请求头未提供时才回退读取容器环境变量）。
-- **语音链路特性**：
-  - **ASR**：硅基流动 `SenseVoiceSmall`（主力）与讯飞语音听写（备用）双引擎竞速；内置无声/纯外文误识别过滤与 RIFF/WAVE 扩展头剥离；
-  - **TTS**：内置离线 `edge_tts-7.2.8` wheel 包，支持 **Edge-TTS 主力（含 300 条句级 LRU 缓存与流式 `/tts_request` + `/tts_stream`）** 与 **讯飞在线语音合成（失败自动降级）**；
-  - **NLU**：规则快速匹配 + AI 大模型对话代理 + Home Assistant Conversation 兜底；
-  - **提示音**：启动时自动用 Edge-TTS 预生成 `/data/ack` 唤醒应答声与兜底提示音。
+- **配置零落盘、请求头动态透传**：所有硅基流动 Key、讯飞三件套、AI 大模型参数和 Home Assistant Token 均由你在 R1 `8080` WebUI 填写，再由音箱通过 `X-SF-ApiKey`、`X-XF-*`、`X-AI-*`、`X-HA-*` 请求头按次透传（请求头未提供时才回退容器环境变量）。
+- **语音链路特性**：硅基流动 `SenseVoiceSmall` + 讯飞语音听写双引擎竞速 ASR；内置离线 `edge_tts-7.2.8` wheel 包支持 Edge-TTS 主力（含 300 条句级 LRU 缓存与流式 `/tts_request` + `/tts_stream`）与讯飞降级；启动自动缓存 `/data/ack` 应答声。
+
+### 1.2 构建与验证
+
+```bash
+cd docker/r1-gateway
+docker compose up -d --build
+curl http://<宿主机IP>:8090/health
+python gateway/test_asr.py http://<宿主机IP>:8090 --tts "语音网关测试正常"
+```
+
+接入 R1：打开 `http://<音箱IP>:8080/` → **设备 → 语音设置 → 自建语音网关** → 模式选「自建语音网关容器」→ 填入 `http://<宿主机IP>:8090` → 点击 **「测试网关连通」** 并保存。
 
 ---
 
-### 1.2 从源码构建与启动
+## 二、`r1-ximalaya` 喜马拉雅有声书服务（参考小智协议）
 
-1. 进入目录：
-   ```bash
-   cd docker/r1-gateway
-   ```
-2. 检查 [docker-compose.yml](../docker/r1-gateway/docker-compose.yml)（已去除个人 NAS 路径，默认挂载当前目录下 `./data:/data`）：
-   ```yaml
-   services:
-     gateway:
-       build: ./gateway
-       image: r1-gateway:local
-       container_name: r1-gateway
-       restart: unless-stopped
-       ports:
-         - "8090:8090"
-       volumes:
-         - ./data:/data
-       environment:
-         - TZ=Asia/Shanghai
-         - HA_TIMEOUT_MS=12000
-         - ASR_TIMEOUT_S=3
-         - TTS_TIMEOUT_S=5
-         - EDGE_VOICE=zh-CN-XiaoxiaoNeural
-   ```
-3. 执行源码构建并后台启动（[Dockerfile](../docker/r1-gateway/gateway/Dockerfile) 基于 `python:3.11-slim`，已配置国内 PyPI 镜像及内置 `gateway/wheels/edge_tts-7.2.8-py3-none-any.whl`）：
-   ```bash
-   docker compose up -d --build
-   ```
-4. 如需确认构建与运行日志：
-   ```bash
-   docker compose logs -f gateway
-   ```
+音箱端 [BookAgent.java](../echohub/src/main/java/com/r1/hub/ops/BookAgent.java) 对接了与「小智」项目同构的 `/api/ab/*`（在线专辑与分集）与 `/api/abl/*`（NAS 本地书库与进度记忆）协议，[docker/r1-ximalaya](../docker/r1-ximalaya/) 提供了完整可构建实现。
+
+### 2.1 核心特性与端点清单
+
+- **纯源码轻量构建**：基于 `python:3.11-slim` + FastAPI，内置阿里云 PyPI 镜像，兼容 x86_64 与 ARM64（飞牛/N1 等 NAS）。
+- **在线搜索与选集**：
+  - `GET /api/ab/search?q=<关键词>&n=20`：检索喜马拉雅在线专辑；
+  - `GET /api/ab/episodes?albumId=<id>&page=1&size=30`：获取分集列表并生成本机代理播放地址；
+  - `GET|HEAD /api/ab/stream?trackId=<id>`：**HTTP Range 流式代理（206 Partial Content）**，把上游 `.xmcdn.com` HTTPS 音频流转为局域网 HTTP，避免 R1 Android 5.1 底层 `MediaPlayer` 因 TLS 套件或防盗链失败，同时附带 30 分钟解析缓存。
+- **NAS 本地有声书与进度保存（小智 `/api/abl/*`）**：
+  - 挂载 `./audiobooks:/audiobooks:ro`，按子目录自动扫描 `.mp3` / `.m4a` / `.aac` / `.wav` / `.flac` / `.opus`：
+  - `GET /api/abl/books?q=<关键词>`、`GET /api/abl/eps?id=<id>&page=1&size=100`、`GET|HEAD /api/abl/stream?file=<相对路径>`；
+  - `GET /api/abl/pos?id=<id>&ep=<idx>&pos=<sec>&title=<title>` 与 `GET /api/ab/resume`：持久化记录收听进度到 `./data/progress.json`。
+
+### 2.2 构建与音箱接入
+
+```bash
+cd docker/r1-ximalaya
+docker compose up -d --build
+```
+
+验证接口：
+```bash
+curl "http://<宿主机IP>:8091/health"
+curl "http://<宿主机IP>:8091/api/ab/search?q=%E4%B8%89%E4%BD%93&n=3"
+```
+
+音箱端启用：**WebUI → 音乐 → 音源设置 → 有声书（喜马拉雅）** → 打开开关，地址填入 `http://<宿主机IP>:8091`，点击 **「测试有声书服务」** 并保存；之后即可在网页选集播放，或直接语音说「听有声书三体」「播放喜马拉雅郭德纲」。
 
 ---
 
-### 1.3 常用环境变量说明
+## 三、音乐源 Docker 服务与酷我音乐方案
 
-| 环境变量 | 默认值 | 说明 |
-| :--- | :--- | :--- |
-| `TZ` | `Asia/Shanghai` | 容器时区（用于提醒、日期相关上下文） |
-| `EDGE_VOICE` | `zh-CN-XiaoxiaoNeural` | 默认 Edge-TTS 发音人（会被 8080 面板请求头覆盖） |
-| `TTS_TIMEOUT_S` | `5` | Edge-TTS 单次合成超时秒数，超时自动切备用引擎 |
-| `ASR_TIMEOUT_S` | `3` | 硅基流动 ASR 请求超时秒数 |
-| `HA_TIMEOUT_MS` | `12000` | Home Assistant 对话代理兜底超时毫秒数 |
-| `XF_IAT_PACE_S` | `0.005` | 讯飞 IAT 帧发送间隔秒数（若遇到讯飞限速报错可调为 `0.02`） |
-| `XF_VCN` | `xiaoyan` | 默认讯飞备用发音人 |
-| `SF_BASE` / `SF_ASR_MODEL` / `SF_API_KEY` | `https://api.siliconflow.cn` / `FunAudioLLM/SenseVoiceSmall` / 空 | 可选：容器级硅基流动 ASR 兜底配置 |
-| `HA_URL` / `HA_TOKEN` | 空 | 可选：容器级 Home Assistant 兜底配置 |
-| `ACK_DIR` | `/data/ack` | 预生成应答提示音缓存目录 |
+### 3.1 `r1-kuwo-api`（自研源码构建酷我服务 · 默认端口 `3301`）
 
----
+音箱内置 `MusicAgent` 已可直接请求酷我搜索与解析；针对需要统一在 NAS 侧集中代理、解决 Android 5.1 HTTPS 播放兼容性或与第三方播放器共用的场景，项目新增 [docker/r1-kuwo-api](../docker/r1-kuwo-api/)：
 
-### 1.4 网关独立验证与音箱联调
+- **构建启动**：
+  ```bash
+  cd docker/r1-kuwo-api
+  docker compose up -d --build
+  ```
+- **提供端点**：
+  - `GET /search?q=<关键字>&limit=20`（兼容 `/cloudsearch`、`/kuwo/search`）
+  - `GET /url?id=<rid>&br=192kmp3`（支持 `320kmp3` / `192kmp3` / `128kmp3` 降级）
+  - `GET|HEAD /stream?id=<rid>&br=192kmp3`（HTTP `206` Range 音频流代理）
+  - `GET /lyric?id=<rid>`、 `GET /health`
 
-1. **接口健康检查**：
-   ```bash
-   curl http://<宿主机IP>:8090/health
-   ```
-   正常应返回 JSON，包含 `ack_cached`、`fallback_cached` 等状态字段。
-2. **使用内置测试脚本验证 TTS / ASR**：
-   ```bash
-   python docker/r1-gateway/gateway/test_asr.py http://<宿主机IP>:8090 --tts "语音网关测试正常"
-   ```
-   当前目录生成 `tts_out.wav` 且能正常播放即说明 Edge-TTS 通路正常。
-3. **接入 R1 音箱**：
-   打开 `http://<音箱IP>:8080/` → **设备 → 语音设置 → 自建语音网关** → 模式选「自建语音网关容器」→ 填入 `http://<宿主机IP>:8090` → 点击 **「测试网关连通」** 并保存，最后打开「自建语音模式」开关。
+#### 其他开源酷我 / 聚合音乐 Docker 参考项目
 
----
+如果希望在一个容器内同时聚合多平台或使用现成开源生态，社区中也有以下代表性项目可供选型：
+- **`guohuiyuan/go-music-api`**：Go 语言多平台聚合 REST API（含酷我、网易云、QQ、酷狗，自带 Swagger UI 文档与音频流代理，适合源码 `docker build` 构建）。
+- **`MoTeam-cn/Music-Api`**：Node.js + TypeScript 统一多平台只读 REST API（支持酷我、网易云、QQ、酷狗）。
+- **`cdyUuu/kuwo-music-relay`**：轻量 PHP 中转解密服务，侧重酷我 `.mflac` / `.mgg` 等加密音频实时解密流转。
 
-## 二、配套音乐服务 Docker 栈（`r1-music-stack`）
+### 3.2 `r1-music-stack` 一站式编排（Navidrome / 网易云 / 酷我 / 喜马拉雅）
 
-目录 [docker/r1-music-stack](../docker/r1-music-stack/) 提供了 [docker-compose.yml](../docker/r1-music-stack/docker-compose.yml)，包含两个常用音乐容器：
+[docker/r1-music-stack/docker-compose.yml](../docker/r1-music-stack/docker-compose.yml) 使用相对路径把 **Navidrome（`:4533`）**、**NeteaseCloudMusicApi（`:3000`）**、**r1-kuwo-api（`:3301`）** 与 **r1-ximalaya（`:8091`）** 整合在一起，可按服务名按需启动或一次全栈拉起：
 
-1. **Navidrome（私有本地音乐库，端口 `4533`）**：
-   - 将你的无损/MP3 曲库目录放到 `docker/r1-music-stack/music`（或将 `./music:/music:ro` 改为你 NAS 上的实际音乐文件夹路径）；
-   - 启动：
-     ```bash
-     cd docker/r1-music-stack
-     docker compose up -d navidrome
-     ```
-   - 浏览器打开 `http://<宿主机IP>:4533` 创建管理员账号后，在 R1 WebUI **「音乐 → 音源设置 → Navidrome 本地库」** 填入地址、用户名与密码。
+```bash
+cd docker/r1-music-stack
 
-2. **NeteaseCloudMusicApi（网易云 Docker 代理，端口 `3000`）**：
-   - 仅当你在 WebUI 「音源设置 → 网易云音乐」选择 **「自建 Docker API」** 接入方式时才需要部署（若使用默认「设备直登」模式，音箱内置 EchoHub 已直接代理，无需启动此容器）。
-   - 启动：
-     ```bash
-     cd docker/r1-music-stack
-     docker compose up -d netease-api
-     ```
-   - 随后在 R1 WebUI 填写 `http://<宿主机IP>:3000` 并通过扫码绑定账号。
+# 全栈构建并启动
+docker compose up -d --build
 
-3. **QQ 音乐容器（可选）**：
-   - 本项目已内置免容器 **「设备直登」** 扫码与解析代理；如需自建容器接口，可自行部署兼容 `QQMusicApi` 协议的 Docker 服务监听 `3300` 端口，并在 WebUI 选择「自建 Docker API」填入 `http://<宿主机IP>:3300`。
+# 或仅启动部分所需服务（例如仅启动本地曲库与喜马拉雅）
+docker compose up -d --build navidrome ximalaya
+```
+
+- **Navidrome（`4533`）**：将本地 MP3/FLAC 曲库放入 `docker/r1-music-stack/music/`，打开 `http://<宿主机IP>:4533` 创建账号后填入 WebUI「Navidrome 本地音乐库」。
+- **网易云音乐 Docker（`3000`） & QQ 音乐 Docker（`3300`）**：
+  - 仅在 WebUI「音源设置」选择 **「自建 Docker API」** 时才需要填写对应容器地址（QQ 可自行部署开源 `jsososo/QQMusicApi` 对外暴露 `3300` 端口）；
+  - 若使用 R1 内置的 **「设备直登」** 模式，直接网页弹窗扫码即可，无需部署这两个 Docker 容器。

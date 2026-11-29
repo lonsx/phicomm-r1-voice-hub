@@ -28,3 +28,32 @@ services:
       - "3000:3000"
     environment:
       NODE_ENV: production
+
+  kuwo-api:
+    build: ../r1-kuwo-api/service
+    image: r1-kuwo-api:local
+    container_name: r1-kuwo-api
+    restart: unless-stopped
+    ports:
+      - "3301:3301"
+    environment:
+      - TZ=Asia/Shanghai
+      - KUWO_DEFAULT_BR=192kmp3
+      - PROXY_AUDIO=1
+
+  ximalaya:
+    build: ../r1-ximalaya/service
+    image: r1-ximalaya:local
+    container_name: r1-ximalaya
+    restart: unless-stopped
+    ports:
+      - "8091:8091"
+    volumes:
+      - ./ximalaya-data:/data
+      - ./audiobooks:/audiobooks:ro
+    environment:
+      - TZ=Asia/Shanghai
+      - AUDIOBOOKS_DIR=/audiobooks
+      - DATA_DIR=/data
+      - PROXY_AUDIO=1
+      - XIMALAYA_COOKIE=

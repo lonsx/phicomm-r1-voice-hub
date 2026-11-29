@@ -53,7 +53,7 @@ r1-voice-hub/
 ├── app/                     # Android 伴侣应用 R1Console 源码（含移动 ADB 文件与应用管理）
 ├── devcfg/                  # 音箱 device 进程模块：DeviceCfgServer、IntentRouter、VoiceGateway、GatewayGuard
 ├── echohub/                 # 音箱 player 进程模块：EchoHub (:8080)、WebUI (ES5)、音源代理与系统控制
-├── docker/                  # 配套 Docker 源码与编排（去暗桩 r1-gateway 语音网关 + r1-music-stack 音乐栈）
+├── docker/                  # 配套 Docker 源码与编排（r1-gateway + r1-ximalaya + r1-kuwo-api + r1-music-stack）
 ├── tools/                   # 构建、DEX 合并与 Janus 打包脚本、WebUI 断言及调试工具
 ├── docs/                    # 部署、语音链路原理、使用手册、二次开发与 Docker 构建指南
 ├── releases/                # 最新编译验证产物与校验信息（二进制 APK 请见 GitHub Releases）
@@ -84,7 +84,7 @@ r1-voice-hub/
 - [02 - 语音链路与意图决策原理](docs/02-语音链路与意图决策原理.md)：小爱独立接管、原厂 ASR / 自建网关共用意图决策器与兜底流转全解。
 - [03 - 配置与功能使用手册](docs/03-配置与功能使用手册.md)：AI 大模型、和风天气、Home Assistant、四大音源及手机 APP ADB 应用管理操作说明。
 - [04 - 二次开发与构建指南](docs/04-二次开发与构建指南.md)：环境准备、单测/WebUI 门禁与从源码重新构建 Janus 拼包流程。
-- [05 - 配套 Docker 服务部署指南](docs/05-配套Docker服务部署指南.md)：去暗桩 `r1-gateway` 自建语音网关源码构建与 Navidrome / 网易云 Docker 服务部署。
+- [05 - 配套 Docker 服务部署指南](docs/05-配套Docker服务部署指南.md)：去暗桩 `r1-gateway` 语音网关、`r1-ximalaya` 喜马拉雅有声书、`r1-kuwo-api` 酷我音乐与 Navidrome/网易云/QQ Docker 部署。
 
 ---
 

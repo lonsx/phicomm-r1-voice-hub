@@ -1,0 +1,437 @@
+"""R1 喜马拉雅有声书 & NAS 本地有声书服务（兼容小智 /api/ab/* 与 /api/abl/* 协议）。
+
+端侧（BookAgent / 小智 WebSrv）依赖端点：
+  GET  /api/ab/search?q=<kw>&n=20
+  GET  /api/ab/episodes?albumId=<id>&page=1&size=30
+  GET  /api/ab/stream?trackId=<id>        (Range 代理，解决老设备 TLS 与防盗链问题)
+  GET  /api/abl/books?q=<kw>
+  GET  /api/abl/eps?id=<id>&page=1&size=100
+  GET  /api/abl/stream?file=<relpath>
+  GET  /api/abl/pos?id=<id>&ep=<idx>&pos=<sec>&title=<title>
+  GET  /api/ab/resume
+  GET  /health
+"""
+import hashlib
+import html
+import json
+import logging
+import os
+import re
+import time
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+from urllib.parse import quote, unquote
+
+import httpx
+from fastapi import FastAPI, Query, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+log = logging.getLogger("r1-ximalaya")
+
+AUDIOBOOKS_DIR = Path(os.environ.get("AUDIOBOOKS_DIR", "/audiobooks"))
+DATA_DIR = Path(os.environ.get("DATA_DIR", "/data"))
+PROXY_AUDIO = os.environ.get("PROXY_AUDIO", "1") == "1"
+XMLY_COOKIE = os.environ.get("XIMALAYA_COOKIE", "").strip()
+
+AUDIO_EXTS = {".mp3", ".m4a", ".aac", ".ogg", ".wav", ".flac", ".opus"}
+UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+      "(KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+
+DATA_DIR.mkdir(parents=True, exist_ok=True)
+PROGRESS_FILE = DATA_DIR / "progress.json"
+
+# trackId -> (expire_monotonic, {"url": str, "title": str, "duration": int})
+_TRACK_CACHE: Dict[str, tuple] = {}
+_TRACK_CACHE_TTL = 1800.0
+_TRACK_CACHE_MAX = 500
+
+app = FastAPI(title="R1 Ximalaya Audiobook Service")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+def _clean_text(s: Any) -> str:
+    if s is None:
+        return ""
+    txt = html.unescape(str(s))
+    return re.sub(r"<[^>]+>", "", txt).strip()
+
+
+def _xmly_headers(referer: str = "https://www.ximalaya.com/") -> Dict[str, str]:
+    h = {"User-Agent": UA, "Referer": referer}
+    if XMLY_COOKIE:
+        h["Cookie"] = XMLY_COOKIE
+    return h
+
+
+def _public_base(request: Request) -> str:
+    scheme = request.headers.get("x-forwarded-proto") or request.url.scheme or "http"
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or request.url.netloc
+    return f"{scheme}://{host}".rstrip("/")
+
+
+def _load_progress() -> Dict[str, Any]:
+    if not PROGRESS_FILE.exists():
+        return {}
+    try:
+        return json.loads(PROGRESS_FILE.read_text("utf-8"))
+    except Exception:
+        return {}
+
+
+def _save_progress(data: Dict[str, Any]) -> None:
+    tmp = DATA_DIR / "progress.json.tmp"
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), "utf-8")
+    tmp.replace(PROGRESS_FILE)
+
+
+def _natural_key(s: str):
+    return [int(c) if c.isdigit() else c.lower() for c in re.split(r"(\d+)", s)]
+
+
+def _local_book_id(rel_path: str) -> str:
+    return "local_" + hashlib.sha1(rel_path.encode("utf-8")).hexdigest()[:12]
+
+
+def _scan_local_books() -> List[Dict[str, Any]]:
+    if not AUDIOBOOKS_DIR.exists() or not AUDIOBOOKS_DIR.is_dir():
+        return []
+    out = []
+    for entry in sorted(AUDIOBOOKS_DIR.iterdir(), key=lambda p: _natural_key(p.name)):
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        tracks = [
+            f for f in entry.rglob("*")
+            if f.is_file() and f.suffix.lower() in AUDIO_EXTS and not f.name.startswith(".")
+        ]
+        if not tracks:
+            continue
+        rel = entry.relative_to(AUDIOBOOKS_DIR).as_posix()
+        out.append({
+            "id": _local_book_id(rel),
+            "albumId": _local_book_id(rel),
+            "rel": rel,
+            "title": entry.name,
+            "name": entry.name,
+            "author": "本地有声书库",
+            "narrator": "NAS",
+            "tracks": len(tracks),
+            "kind": "local",
+        })
+    return out
+
+
+async def _resolve_track_url(track_id: str) -> Optional[str]:
+    now = time.monotonic()
+    cached = _TRACK_CACHE.get(track_id)
+    if cached and now < cached[0]:
+        return cached[1]
+
+    url = f"https://m.ximalaya.com/tracks/{track_id}.json"
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        resp = await client.get(url, headers=_xmly_headers("https://m.ximalaya.com/"))
+        if resp.status_code == 200:
+            data = resp.json()
+            play = (
+                data.get("play_path_64")
+                or data.get("play_path")
+                or data.get("play_path_aacv224")
+                or data.get("play_path_aacv164")
+                or data.get("play_path_32")
+                or ""
+            ).strip()
+            if play:
+                if len(_TRACK_CACHE) >= _TRACK_CACHE_MAX:
+                    _TRACK_CACHE.pop(next(iter(_TRACK_CACHE)), None)
+                _TRACK_CACHE[track_id] = (now + _TRACK_CACHE_TTL, play)
+                return play
+
+        # 带 Cookie 时尝试新版音频接口作为备胎
+        if XMLY_COOKIE:
+            r2 = await client.get(
+                f"https://www.ximalaya.com/revision/play/v1/audio?id={track_id}&ptype=1",
+                headers=_xmly_headers(),
+            )
+            if r2.status_code == 200:
+                d2 = (r2.json().get("data") or {})
+                play2 = (d2.get("src") or "").strip()
+                if play2:
+                    _TRACK_CACHE[track_id] = (now + _TRACK_CACHE_TTL, play2)
+                    return play2
+    return None
+
+
+@app.get("/api/ab/search")
+async def ab_search(q: str = Query(..., min_length=1), n: int = Query(20, ge=1, le=50)):
+    kw = q.strip()
+    url = "https://searchwsa.ximalaya.com/front/v1"
+    params = {
+        "appid": "0",
+        "core": "album",
+        "device": "android",
+        "kw": kw,
+        "live": "true",
+        "page": "1",
+        "rows": str(n),
+    }
+    try:
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+            resp = await client.get(url, params=params, headers=_xmly_headers())
+            resp.raise_for_status()
+            raw = resp.json()
+    except Exception as e:
+        log.warning("ab/search failed kw=%r: %s", kw, e)
+        return JSONResponse({"books": [], "error": str(e)}, status_code=502)
+
+    docs = ((raw.get("response") or {}).get("docs")) or []
+    books = []
+    for d in docs[:n]:
+        aid = str(d.get("id") or d.get("albumId") or "").strip()
+        if not aid:
+            continue
+        title = _clean_text(d.get("title"))
+        author = _clean_text(d.get("nickname") or d.get("anchorName") or "喜马拉雅")
+        cover = str(d.get("cover_path") or d.get("coverPath") or "").strip()
+        if cover.startswith("//"):
+            cover = "https:" + cover
+        books.append({
+            "id": aid,
+            "albumId": aid,
+            "title": title,
+            "name": title,
+            "author": author,
+            "narrator": author,
+            "cover": cover,
+            "tracks": int(d.get("tracks") or 0),
+            "isPaid": bool(d.get("is_paid") or d.get("isPaid")),
+        })
+    return {"books": books, "count": len(books)}
+
+
+@app.get("/api/ab/episodes")
+async def ab_episodes(
+    request: Request,
+    albumId: str = Query(..., min_length=1),
+    page: int = Query(1, ge=1),
+    size: int = Query(30, ge=1, le=200),
+):
+    aid = albumId.strip()
+    ts = int(time.time() * 1000)
+    url = f"https://mobile.ximalaya.com/mobile/v1/album/track/ts-{ts}"
+    params = {
+        "albumId": aid,
+        "device": "android",
+        "pageId": str(page),
+        "pageSize": str(size),
+        "isAsc": "true",
+    }
+    try:
+        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+            resp = await client.get(url, params=params, headers=_xmly_headers("https://m.ximalaya.com/"))
+            resp.raise_for_status()
+            raw = resp.json()
+    except Exception as e:
+        log.warning("ab/episodes failed albumId=%s: %s", aid, e)
+        return JSONResponse({"episodes": [], "error": str(e)}, status_code=502)
+
+    data = raw.get("data") or {}
+    items = data.get("list") or []
+    total = int(data.get("totalCount") or len(items))
+    max_page = int(data.get("maxPageId") or page)
+    base = _public_base(request)
+
+    episodes = []
+    book_name = ""
+    narrator = ""
+    for idx, it in enumerate(items):
+        tid = str(it.get("trackId") or it.get("id") or "").strip()
+        if not tid:
+            continue
+        if not book_name:
+            book_name = _clean_text(it.get("albumTitle"))
+        if not narrator:
+            narrator = _clean_text(it.get("nickname"))
+        play_url = ""
+        if PROXY_AUDIO:
+            play_url = f"{base}/api/ab/stream?trackId={quote(tid)}"
+        else:
+            play_url = await _resolve_track_url(tid) or f"{base}/api/ab/stream?trackId={quote(tid)}"
+        episodes.append({
+            "id": tid,
+            "trackId": tid,
+            "title": _clean_text(it.get("title") or f"第 {idx + 1} 集"),
+            "url": play_url,
+            "playUrl": play_url,
+            "duration": int(it.get("duration") or 0),
+            "dur": int(it.get("duration") or 0),
+            "index": (page - 1) * size + idx,
+            "isPaid": bool(it.get("isPaid")),
+        })
+
+    return {
+        "albumId": aid,
+        "book": book_name,
+        "narrator": narrator,
+        "total": total,
+        "page": page,
+        "size": size,
+        "hasMore": page < max_page,
+        "episodes": episodes,
+    }
+
+
+@app.api_route("/api/ab/stream", methods=["GET", "HEAD"])
+async def ab_stream(request: Request, trackId: str = Query(..., min_length=1)):
+    tid = trackId.strip()
+    upstream = await _resolve_track_url(tid)
+    if not upstream:
+        return JSONResponse({"error": f"track {tid} unavailable"}, status_code=404)
+
+    req_headers = {"User-Agent": UA}
+    rng = request.headers.get("range")
+    if rng:
+        req_headers["Range"] = rng
+
+    client = httpx.AsyncClient(timeout=httpx.Timeout(30.0, connect=8.0), follow_redirects=True)
+    req = client.build_request(request.method, upstream, headers=req_headers)
+    try:
+        resp = await client.send(req, stream=True)
+    except Exception as e:
+        await client.aclose()
+        return JSONResponse({"error": str(e)}, status_code=502)
+
+    out_headers = {}
+    for hk in ("content-type", "content-length", "content-range", "accept-ranges"):
+        if hk in resp.headers:
+            out_headers[hk] = resp.headers[hk]
+    out_headers.setdefault("accept-ranges", "bytes")
+
+    if request.method == "HEAD":
+        await resp.aclose()
+        await client.aclose()
+        return Response(status_code=resp.status_code, headers=out_headers)
+
+    async def body_iter():
+        try:
+            async for chunk in resp.aiter_bytes(65536):
+                yield chunk
+        finally:
+            await resp.aclose()
+            await client.aclose()
+
+    return StreamingResponse(
+        body_iter(),
+        status_code=resp.status_code,
+        headers=out_headers,
+        media_type=resp.headers.get("content-type", "audio/mp4"),
+    )
+
+
+@app.get("/api/abl/books")
+async def abl_books(q: str = Query("")):
+    off = not AUDIOBOOKS_DIR.exists()
+    books = _scan_local_books()
+    kw = q.strip().lower()
+    if kw:
+        books = [b for b in books if kw in b["title"].lower()]
+    return {
+        "off": off,
+        "dir": str(AUDIOBOOKS_DIR),
+        "at": int(time.time()),
+        "books": books,
+    }
+
+
+@app.get("/api/abl/eps")
+async def abl_eps(
+    request: Request,
+    id: str = Query(..., min_length=1),
+    page: int = Query(1, ge=1),
+    size: int = Query(100, ge=1, le=500),
+):
+    target = None
+    for b in _scan_local_books():
+        if b["id"] == id or b["rel"] == id or b["title"] == id:
+            target = b
+            break
+    if target is None:
+        return JSONResponse({"episodes": [], "error": "book not found"}, status_code=404)
+
+    book_dir = AUDIOBOOKS_DIR / target["rel"]
+    files = sorted(
+        [f for f in book_dir.rglob("*") if f.is_file() and f.suffix.lower() in AUDIO_EXTS and not f.name.startswith(".")],
+        key=lambda p: _natural_key(p.relative_to(book_dir).as_posix()),
+    )
+    total = len(files)
+    start = (page - 1) * size
+    slice_files = files[start:start + size]
+    base = _public_base(request)
+
+    episodes = []
+    for i, fp in enumerate(slice_files):
+        rel_file = fp.relative_to(AUDIOBOOKS_DIR).as_posix()
+        u = f"{base}/api/abl/stream?file={quote(rel_file)}"
+        episodes.append({
+            "id": str(start + i + 1),
+            "title": fp.stem,
+            "url": u,
+            "playUrl": u,
+            "index": start + i,
+        })
+
+    prog = _load_progress().get(target["id"], {})
+    return {
+        "id": target["id"],
+        "name": target["title"],
+        "title": target["title"],
+        "kind": "local",
+        "total": total,
+        "page": page,
+        "hasMore": start + size < total,
+        "lastEp": int(prog.get("ep", 0)),
+        "lastPos": int(prog.get("pos", 0)),
+        "lastTitle": str(prog.get("title", "")),
+        "episodes": episodes,
+        "subs": [],
+    }
+
+
+@app.api_route("/api/abl/stream", methods=["GET", "HEAD"])
+async def abl_stream(file: str = Query(..., min_length=1)):
+    rel = unquote(file).lstrip("/")
+    target = (AUDIOBOOKS_DIR / rel).resolve()
+    root = AUDIOBOOKS_DIR.resolve()
+    if root not in target.parents or not target.is_file():
+        return JSONResponse({"error": "file not found"}, status_code=404)
+    return FileResponse(path=str(target))
+
+
+@app.get("/api/abl/pos")
+async def abl_pos(id: str = Query(...), ep: int = Query(0), pos: int = Query(0), title: str = Query("")):
+    prog = _load_progress()
+    prog[id] = {"id": id, "ep": ep, "pos": pos, "title": title, "ts": int(time.time())}
+    prog["_latest"] = prog[id]
+    _save_progress(prog)
+    return {"ok": True, "saved": prog[id]}
+
+
+@app.get("/api/ab/resume")
+async def ab_resume():
+    prog = _load_progress()
+    return {"ok": True, "latest": prog.get("_latest")}
+
+
+@app.get("/health")
+async def health():
+    return {
+        "ok": True,
+        "service": "r1-ximalaya",
+        "proxy_audio": PROXY_AUDIO,
+        "local_books": len(_scan_local_books()),
+    }

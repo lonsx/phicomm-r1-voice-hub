@@ -1,0 +1,19 @@
+services:
+  ximalaya:
+    build: ./service
+    image: r1-ximalaya:local
+    container_name: r1-ximalaya
+    restart: unless-stopped
+    ports:
+      - "8091:8091"
+    volumes:
+      - ./data:/data
+      - ./audiobooks:/audiobooks:ro
+    environment:
+      - TZ=Asia/Shanghai
+      - AUDIOBOOKS_DIR=/audiobooks
+      - DATA_DIR=/data
+      - PROXY_AUDIO=1
+      - XIMALAYA_COOKIE=
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"
