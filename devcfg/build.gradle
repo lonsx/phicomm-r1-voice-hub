@@ -1,0 +1,171 @@
+plugins {
+    id 'java-library'
+}
+
+// ============================================================
+// DeviceCfg —— device 进程（com.phicomm.speaker.device）的配置 API
+//
+// 与 echohub 完全独立：两个 dex 会出现在两个不同的 APK 里，
+// 绝不能互相引用（否则 D8 会把对方类也拖进来，或者两边同名类打架）。
+// 共享代码（HttpRequest/HttpResp/J/L/Ref）是复制而非继承，见文件头注释。
+//
+// 产物：一个 classes.dex，由 tools/make_front_dex.py 的 device 参数化路径
+//       合入 Unisound_Pandora.apk 的 classes.dex，再 janus 拼包。
+// ============================================================
+
+def findSdkRoot() {
+    def envSdk = System.getenv('ANDROID_SDK_ROOT') ?: System.getenv('ANDROID_HOME')
+    if (envSdk && new File(envSdk).isDirectory()) return new File(envSdk)
+    def lp = new File(rootDir, 'local.properties')
+    if (lp.isFile()) {
+        def p = new Properties()
+        lp.withInputStream { p.load(it) }
+        def d = p.getProperty('sdk.dir')
+        if (d && new File(d).isDirectory()) return new File(d)
+    }
+    throw new GradleException('Android SDK not found. Set ANDROID_SDK_ROOT/ANDROID_HOME or local.properties sdk.dir')
+}
+def sdkRoot = findSdkRoot()
+def androidJar = new File(sdkRoot, 'platforms/android-34/android.jar')
+def d8Jar = new File(sdkRoot, 'build-tools/34.0.0/lib/d8.jar')
+def outDir = layout.buildDirectory.dir('devcfg').get().asFile
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+}
+
+sourceSets {
+    stubs {
+        java {
+            srcDir 'stubs'
+        }
+    }
+}
+
+dependencies {
+    stubsCompileOnly files(androidJar)
+    compileOnly files(androidJar)
+    compileOnly sourceSets.stubs.output
+    testImplementation sourceSets.stubs.output
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xlint:-options', '-nowarn']
+}
+
+// ---------- 生成类名映射表（device 包升级后只需重跑这一步）----------
+//
+// 原厂类名、字段名在 OTA 后可能变。硬编码在 Java 里改一次就要重新走拼包流程，
+// 所以把「类名 / 方法名 / sp 文件名」全部抽到一份 JSON，编进 dex 常量。
+// 生成器直接读原厂 APK 的 classes.dex 字符串池，不依赖外部反编译工具。
+tasks.register('genAppClasses', Exec) {
+    workingDir = projectDir
+    def origApk = (System.getenv('R1_ORIG_DIR') ?: new File(rootDir, 'orig_apks').absolutePath) + '/Unisound_Pandora.apk'
+    onlyIf {
+        new File(origApk).isFile() || !file('src/main/java/com/r1/devcfg/AppClassesData.java').isFile()
+    }
+    def pyCmd = System.getProperty('os.name').toLowerCase().contains('windows') ? 'python' : 'python3'
+    commandLine = [pyCmd, 'tools/gen_app_classes.py']
+    if (new File(origApk).isFile()) inputs.file origApk
+    outputs.file 'src/main/java/com/r1/devcfg/AppClassesData.java'
+    // 主要产物是 Java 常量（AppClassesData.java），它才是编进 dex 的那份
+}
+
+tasks.named('compileJava') {
+    dependsOn 'genAppClasses'
+}
+
+// ---------- 收集 class + D8 ----------
+def classFiles = []
+tasks.register('collectClasses') {
+    dependsOn 'classes'
+    doLast {
+        classFiles = []
+        def dir = new File(project.buildDir, 'classes/java/main')
+        dir.eachFileRecurse { f ->
+            if (f.name.endsWith('.class') && f.absolutePath.contains('com' + File.separator + 'r1' + File.separator + 'devcfg')) {
+                classFiles << f.absolutePath
+            }
+        }
+        if (classFiles.isEmpty()) throw new GradleException("无 class 产物: ${dir}")
+    }
+}
+
+tasks.register('buildDevCfgDex', Exec) {
+    dependsOn 'collectClasses'
+    workingDir = outDir
+    environment 'JAVA_HOME', System.getProperty('java.home')
+
+    doFirst {
+        outDir.mkdirs()
+        new File(outDir, 'classes.dex').delete()
+
+        def argFile = new File(outDir, 'd8args.txt')
+        // ★ 必须 UTF-8：工作区路径含中文，ASCII 会把路径变成 ?，
+        //   D8 找不到输入 → 静默失败、无 dex 产物（与 echohub 同一坑）。
+        argFile.withWriter('UTF-8') { w ->
+            classFiles.each { w.writeLine(it.replace('\\', '/')) }
+        }
+        if (!d8Jar.exists()) throw new GradleException("找不到 d8.jar: ${d8Jar}")
+        def javaBin = new File(System.getProperty('java.home'), 'bin/java')
+
+        def stubsDir = new File(project.buildDir, 'classes/java/stubs')
+        def stubJars = []
+        if (stubsDir.exists()) {
+            stubJars << '--classpath'
+            stubJars << stubsDir.absolutePath.replace('\\', '/')
+        }
+        commandLine = [
+                javaBin.absolutePath,
+                '-cp', d8Jar.absolutePath,
+                'com.android.tools.r8.D8',
+                '--min-api', '21',
+                '--release',
+                '--lib', androidJar.absolutePath.replace('\\', '/'),
+        ] + stubJars + [
+                '--output', outDir.absolutePath.replace('\\', '/'),
+                '@' + argFile.absolutePath.replace('\\', '/')
+        ]
+        println "D8：${classFiles.size()} 个 class → ${outDir}/classes.dex"
+    }
+
+    doLast {
+        def dex = new File(outDir, 'classes.dex')
+        if (!dex.exists()) throw new GradleException('D8 未产出 classes.dex')
+        println "devcfg dex = ${dex.length()} 字节"
+    }
+}
+
+// ---------- 桌面测试 ----------
+tasks.register('testDevCfg', JavaExec) {
+    dependsOn 'compileStubsJava', 'compileJava'
+    group = 'verification'
+    classpath = files(
+            layout.buildDirectory.dir('test/classes'),
+            new File(project.buildDir, 'classes/java/main'),
+            new File(project.buildDir, 'classes/java/stubs')
+    )
+    // 测试类与产品类同在 com.r1.devcfg 包：EngineBridge/DevCfgBootstrap/Sp
+    // 都是包内可见（private/final class），换包名就编译不过。
+    mainClass = 'com.r1.devcfg.DevCfgTestMain'
+    jvmArgs = ['-Dfile.encoding=UTF-8']
+    doFirst {
+        def out = layout.buildDirectory.dir('test/classes').get().asFile
+        out.mkdirs()
+        def srcs = []
+        file('test/stubs').with { if (exists()) eachFileRecurse { if (it.name.endsWith('.java')) srcs << it.absolutePath } }
+        file('test').eachFileRecurse { if (it.name.endsWith('.java')) srcs << it.absolutePath }
+        file('src/main/java').eachFileRecurse { if (it.name.endsWith('.java')) srcs << it.absolutePath }
+        def javac = new File(System.getProperty('java.home'), 'bin/javac')
+        def stubsDir = new File(project.buildDir, 'classes/java/stubs')
+        def cp = androidJar.absolutePath + File.pathSeparator + stubsDir.absolutePath
+        def args = ['-encoding', 'UTF-8', '-nowarn',
+                    '-cp', cp,
+                    '-d', out.absolutePath] + srcs
+        def p = new ProcessBuilder([javac.absolutePath] + args).redirectErrorStream(true).start()
+        p.inputStream.eachLine { println it }
+        if (p.waitFor() != 0) throw new GradleException('测试源码编译失败')
+    }
+}

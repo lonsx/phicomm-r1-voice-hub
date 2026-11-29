@@ -1,0 +1,716 @@
+package com.r1.devcfg;
+
+import org.json.JSONObject;
+
+import java.util.Calendar;
+import java.util.LinkedHashMap;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+/**
+ * 端侧统一意图决策器（Intent Router）。
+ *
+ * <p>在 ASR 得到文本后、送往云端大模型或外部网关前，按确定性优先级做本地分流：
+ *   1. 退出连续对话 / 停止响铃闹钟
+ *   2. 本机快指令：播放控制（暂停/继续/上一首/下一首/停止）、音量调节（大/小/百分比）
+ *   3. 查时间、睡眠定时、本地闹钟/提醒
+ *   4. 在线有声书（喜马拉雅）
+ *   5. 音箱氛围灯（规避含房间名/家居设备的智能家居指令）
+ *   6. 智能家居（仅在已配置 HA 且命中家居词汇时优先直连 HA）
+ *   7. 点歌（随机播放 / 歌手歌名解析，排除故事/笑话/诗词等非音乐文本）
+ *   8. 兜底交给容器网关 /nlu 或免网关直连 AI 大模型（并支持解析模型返回的 [CMD:...] 动作标签）</p>
+ */
+final class IntentRouter {
+
+    enum Route {
+        LOCAL_ACTION,
+        HUB_OP,
+        FAV_CURRENT,
+        XIAOAI,
+        LIGHT,
+        MUSIC,
+        BOOK,
+        WEATHER,
+        SLEEP_TIMER,
+        ALARM_ADD,
+        REPLY,
+        HOME_ASSISTANT,
+        FALLBACK
+    }
+
+    static final class Decision {
+        final Route route;
+        final String action;
+        final String query;
+        final String reply;
+        final JSONObject args;
+        final boolean continueChat;
+
+        Decision(Route route, String action, String query, String reply,
+                 JSONObject args, boolean continueChat) {
+            this.route = route;
+            this.action = action == null ? "" : action;
+            this.query = query == null ? "" : query;
+            this.reply = reply == null ? "" : reply;
+            this.args = args == null ? new JSONObject() : args;
+            this.continueChat = continueChat;
+        }
+    }
+
+    static final class LlmCommandResult {
+        final Decision command;
+        final String cleanReply;
+
+        LlmCommandResult(Decision command, String cleanReply) {
+            this.command = command;
+            this.cleanReply = cleanReply == null ? "" : cleanReply;
+        }
+    }
+
+    private static final String NUM_CHARS = "\\d一二两三四五六七八九十百半";
+
+    private static final Pattern P_EXIT_1 = Pattern.compile("(?:退出|退下)(?!(?:播放|音乐|歌)).{0,4}$");
+    private static final Pattern P_EXIT_2 = Pattern.compile("(?:结束|退出)(?:对话|聊天)|^(?:再见|拜拜|闭嘴)$|^没(?:有)?叫你.{0,3}$");
+
+    private static final Pattern P_ALARM_DISMISS = Pattern.compile("(?:关闭|停止|取消|关掉)闹钟|^别响了$");
+    private static final Pattern P_STOP = Pattern.compile("(?:退出|停止|关闭|结束)播放|^停止$|^别唱了$|^闭声$");
+    private static final Pattern P_PAUSE = Pattern.compile("暂停");
+    private static final Pattern P_RESUME = Pattern.compile("(?:继续|恢复).{0,2}(?:播放|播)");
+    private static final Pattern P_NEXT = Pattern.compile("(?:下一首|换一首|下一曲|切歌)");
+    private static final Pattern P_PREV = Pattern.compile("(?:上一首|前一首|上一曲)");
+
+    private static final Pattern P_SET_VOL = Pattern.compile("(?:音量|声音)(?:调[到成至]|设[为定到]?|[到成至])(\\d{1,3}|[一二两三四五六七八九十百]{1,4})%?$|^(?:把)?(?:音量|声音)(\\d{1,3})%?$");
+    private static final Pattern P_VOL_UP = Pattern.compile("(?:声音大一点|增大音量|调大音量|大声点|大点声|大声|调大|大一点|放大音量|放大点|音量.{0,3}(?:放大|调大|大点|大))");
+    private static final Pattern P_VOL_DOWN = Pattern.compile("(?:声音小一点|减小音量|调小音量|小声点|小点声|小声|调小|小一点|调低|放小|音量.{0,3}(?:放小|调小|调低|小点|小|低))");
+
+    private static final Pattern P_TIME = Pattern.compile("(?:几点了|现在几点|现在时间|几点钟)");
+
+    private static final Pattern P_SLEEP_CANCEL = Pattern.compile("(?:取消|关闭|清除)(?:睡眠)?定时");
+    private static final Pattern P_SLEEP_SET = Pattern.compile(
+            "([" + NUM_CHARS + "]{1,3})(?:个)?(分钟|小时)(?:之|以)?后(?:关闭|停止|停播|关机|睡眠|休息|定时)|"
+                    + "定时([" + NUM_CHARS + "]{1,3})(?:个)?(分钟|小时)");
+
+    private static final Pattern P_REMIND_REL_MIN = Pattern.compile(
+            "(?:([" + NUM_CHARS + "]{1,3})分钟|半(?:个)?小时)(?:之|以)?后提醒我?(.*)");
+    private static final Pattern P_REMIND_REL_HR = Pattern.compile(
+            "([" + NUM_CHARS + "]{1,3})(?:个)?小时(?:之|以)?后提醒我?(.*)");
+    private static final Pattern P_REMIND_TIME_FIRST = Pattern.compile(
+            "(上午|中午|下午|晚上)?([" + NUM_CHARS + "]{1,2})[点:：](半|[" + NUM_CHARS + "]{1,2})?分?(?:钟)?(?:的)?(?:闹钟|提醒我?)(.*)");
+    private static final Pattern P_REMIND_VERB_FIRST = Pattern.compile(
+            "(?:提醒我?|定一个闹钟|设一个闹钟|设置闹钟|设闹钟)\\s*(上午|中午|下午|晚上)?([" + NUM_CHARS + "]{1,2})[点:：](半|[" + NUM_CHARS + "]{1,2})?分?(?:钟)?(.*)");
+
+    private static final Pattern P_SMART_HOME_HINT = Pattern.compile(
+            "客厅|卧室|主卧|次卧|儿童房|厨房|卫生间|厕所|浴室|阳台|书房|餐厅|玄关|走廊|"
+                    + "空调|风扇|窗帘|电视|插座|开关|台灯|吸顶灯|吊灯|扫地|加湿|净化");
+    private static final Pattern P_SMART_HOME_VERB = Pattern.compile("打开|开启|关闭|关掉|调|设|温度|湿度|状态");
+
+    private static final Pattern P_SPEAKER_LIGHT = Pattern.compile(
+            "氛围灯|音箱灯|灯效|灯光|彩灯|呼吸灯|彩虹灯|流光|跑马灯|极光|律动|"
+                    + "^(?:打开|开启|关闭|关掉|熄灭)?(?:开|关)灯$");
+    private static final Pattern P_LIGHT_BRIGHTNESS = Pattern.compile("(?:灯光|氛围灯|灯)?亮度.{0,4}?([" + NUM_CHARS + "]{1,4})%?");
+    private static final Pattern P_WEATHER = Pattern.compile("(?:天气|气温|温度|预报|下雨|下雪|带伞|几度)");
+
+    private static final Pattern P_MUSIC_RANDOM = Pattern.compile(
+            "^(?:随机|随便|随).{0,4}(?:播|放|听|来)|^唱[个首]歌|^来(?:点|首|一首)?(?:音乐|歌曲)|"
+                    + "^播放(?:音乐|歌曲)|^(?:来|放)首?[个]?歌(?:曲)?$|^点歌$|^放歌$");
+    private static final Pattern P_MUSIC_QUERY = Pattern.compile(
+            "^(?:我想听|我想|给我放|帮我放|放一下|播放|放首|放|来首|来|听|唱首|唱个|唱)(.{1,25}?)(?:这首歌|的歌|的歌声|的歌曲|的音乐|歌曲|音乐|专辑)?$");
+    private static final Pattern P_MUSIC_NOUN = Pattern.compile(
+            "^([\\u4e00-\\u9fa5A-Za-z0-9 ]{2,12}?)(?:的)?(?:歌|歌曲|音乐)$");
+    private static final Pattern P_NON_MUSIC = Pattern.compile("故事|笑话|段子|新闻|天气|古诗|诗歌|百科|怎么|为什么|什么意思");
+
+    private static final Pattern P_LLM_CMD = Pattern.compile("\\[CMD:([a-zA-Z_]+)(?:\\|([^\\]]*))?\\]");
+
+    private static final Map<String, String> COLOR_HEX = new LinkedHashMap<String, String>();
+    static {
+        COLOR_HEX.put("红", "#FF3B30");
+        COLOR_HEX.put("橙", "#FF9500");
+        COLOR_HEX.put("黄", "#FFCC00");
+        COLOR_HEX.put("绿", "#34C759");
+        COLOR_HEX.put("青", "#32ADE6");
+        COLOR_HEX.put("蓝", "#007AFF");
+        COLOR_HEX.put("紫", "#AF52DE");
+        COLOR_HEX.put("粉", "#FF2D55");
+        COLOR_HEX.put("暖", "#FFB74D");
+        COLOR_HEX.put("白", "#FFFFFF");
+    }
+
+    private IntentRouter() { }
+
+    static Decision decide(String rawText, boolean hasHaConfig) {
+        return decideAt(rawText, hasHaConfig, false, Calendar.getInstance());
+    }
+
+    static Decision decide(String rawText, boolean hasHaConfig, boolean hasWeatherConfig) {
+        return decideAt(rawText, hasHaConfig, hasWeatherConfig, Calendar.getInstance());
+    }
+
+    static Decision decideAt(String rawText, boolean hasHaConfig, Calendar now) {
+        return decideAt(rawText, hasHaConfig, false, now);
+    }
+
+    static Decision decideAt(String rawText, boolean hasHaConfig, boolean hasWeatherConfig, Calendar now) {
+        String t = normalize(rawText);
+        if (t.isEmpty()) {
+            return new Decision(Route.FALLBACK, "", "", "", null, true);
+        }
+
+        // 1. 退出对话
+        if (P_EXIT_1.matcher(t).find() || P_EXIT_2.matcher(t).find()) {
+            return new Decision(Route.LOCAL_ACTION, "exit_chat", "", "好的，有需要随时叫我", null, false);
+        }
+
+        // 2. 睡眠定时 / 闹钟提醒 / 查时间（优先于“停止播放”，避免“30分钟后停止播放”被立即停播拦截）
+        Decision sleep = matchSleepTimer(t);
+        if (sleep != null) return sleep;
+
+        Decision alarm = matchAlarm(t, now);
+        if (alarm != null) return alarm;
+
+        if (P_TIME.matcher(t).find()) {
+            int h = now.get(Calendar.HOUR_OF_DAY);
+            int m = now.get(Calendar.MINUTE);
+            String minStr = m < 10 ? ("0" + m) : String.valueOf(m);
+            return new Decision(Route.REPLY, "", "", "现在是" + h + "点" + minStr + "分", null, false);
+        }
+
+        // 3. 闹钟关闭 / 播控 / 音量
+        if (P_ALARM_DISMISS.matcher(t).find()) {
+            return new Decision(Route.LOCAL_ACTION, "alarm_dismiss", "", "闹钟已关闭", null, false);
+        }
+        if (P_STOP.matcher(t).find()) {
+            return new Decision(Route.LOCAL_ACTION, "stop", "", "已停止播放", null, false);
+        }
+        if (P_PAUSE.matcher(t).find()) {
+            return new Decision(Route.LOCAL_ACTION, "pause", "", "已暂停播放", null, false);
+        }
+        if (P_RESUME.matcher(t).find()) {
+            return new Decision(Route.LOCAL_ACTION, "resume", "", "已恢复播放", null, false);
+        }
+        if (P_NEXT.matcher(t).find()) {
+            return new Decision(Route.LOCAL_ACTION, "next", "", "已切换到下一首", null, false);
+        }
+        if (P_PREV.matcher(t).find()) {
+            return new Decision(Route.LOCAL_ACTION, "prev", "", "已切换到上一首", null, false);
+        }
+
+        if (P_VOL_UP.matcher(t).find()) {
+            return new Decision(Route.LOCAL_ACTION, "volume_up", "", "音量已调大", null, false);
+        }
+        if (P_VOL_DOWN.matcher(t).find()) {
+            return new Decision(Route.LOCAL_ACTION, "volume_down", "", "音量已调小", null, false);
+        }
+        Matcher mv = P_SET_VOL.matcher(t);
+        if (mv.find()) {
+            String rawVol = mv.group(1) != null ? mv.group(1) : mv.group(2);
+            int pct = parseCnOrInt(rawVol, -1);
+            if (pct >= 0 && pct <= 100) {
+                JSONObject args = new JSONObject();
+                J.put(args, "volume", Integer.valueOf(pct));
+                return new Decision(Route.LOCAL_ACTION, "set_volume", "", "好的，音量已调到" + pct + "%", args, false);
+            }
+        }
+
+        // 4. 在线有声书
+        if (t.contains("有声书") || t.contains("喜马拉雅") || t.startsWith("听书")) {
+            return new Decision(Route.BOOK, "", rawText.trim(), "正在为你查找喜马拉雅有声书", null, false);
+        }
+
+        // 5. 收藏 / 播放模式 / 音效 / 蓝牙 / 投屏 / 休眠 / 音色 / 召唤小爱
+        Decision sys = matchSystemAndMedia(t);
+        if (sys != null) return sys;
+
+        // 6. 智能家居优先避让 vs 音箱本机氛围灯
+        boolean hasRoomOrAppliance = P_SMART_HOME_HINT.matcher(t).find();
+        if (!hasRoomOrAppliance && P_SPEAKER_LIGHT.matcher(t).find()) {
+            Decision light = matchLight(t);
+            if (light != null) return light;
+        }
+        if (hasHaConfig && hasRoomOrAppliance && P_SMART_HOME_VERB.matcher(t).find()) {
+            return new Decision(Route.HOME_ASSISTANT, "", rawText.trim(), "", null, true);
+        }
+        if (hasWeatherConfig && !hasRoomOrAppliance && P_WEATHER.matcher(t).find()) {
+            Decision w = matchWeather(t);
+            if (w != null) return w;
+        }
+
+        // 7. 点歌（避免故事/笑话/天气/诗词被“听/来”误吸）
+        Decision music = matchMusic(t);
+        if (music != null) return music;
+
+        // 8. 兜底交给容器 /nlu 或免网关大模型
+        return new Decision(Route.FALLBACK, "", rawText.trim(), "", null, true);
+    }
+
+    static String directAiRouterPromptSuffix() {
+        return " 如果用户明确要求执行设备动作，可在回复最前面附带一个指令标签后再用简短口语确认："
+                + "点歌用 [CMD:music|歌名或歌手]，听书用 [CMD:book|书名]，"
+                + "收藏当前歌曲用 [CMD:fav|add] 或播收藏 [CMD:fav|play]，"
+                + "播放模式用 [CMD:playmode|1随机/2顺序/3单曲]，"
+                + "音效用 [CMD:sound|bass_on/bass_off/eq_on/eq_off/loud_on/loud_off/流行/摇滚/爵士/古典]，"
+                + "蓝牙用 [CMD:bt|on/off]，投屏用 [CMD:cast|dlna_on/dlna_off/airplay_on/airplay_off/miplay_on/miplay_off]，"
+                + "播控用 [CMD:pause]、[CMD:resume]、[CMD:next]、[CMD:prev]、[CMD:stop]，"
+                + "调音量用 [CMD:volume|0到100]，睡眠定时用 [CMD:sleep|分钟数]，"
+                + "音箱灯光用 [CMD:light|off/on/rainbow/breath/aurora/marquee/spectrum]。"
+                + "普通问答与聊天不要输出任何 [CMD:...] 标签。";
+    }
+
+    static LlmCommandResult parseLlmCommand(String reply) {
+        if (reply == null) return new LlmCommandResult(null, "");
+        String cleaned = reply.replaceAll("[*#`>\\[\\]]+", "").trim();
+        Matcher m = P_LLM_CMD.matcher(reply);
+        if (!m.find()) {
+            return new LlmCommandResult(null, cleaned);
+        }
+        String cmd = m.group(1) == null ? "" : m.group(1).trim().toLowerCase();
+        String arg = m.group(2) == null ? "" : m.group(2).trim();
+        String spoken = (reply.substring(0, m.start()) + reply.substring(m.end()))
+                .replaceAll("[*#`>\\[\\]]+", "").trim();
+
+        if ("music".equals(cmd)) {
+            return new LlmCommandResult(new Decision(Route.MUSIC, "", arg, spoken, null, false), spoken);
+        }
+        if ("book".equals(cmd) && !arg.isEmpty()) {
+            return new LlmCommandResult(new Decision(Route.BOOK, "", arg, spoken, null, false), spoken);
+        }
+        if ("pause".equals(cmd) || "resume".equals(cmd) || "next".equals(cmd)
+                || "prev".equals(cmd) || "stop".equals(cmd)) {
+            return new LlmCommandResult(new Decision(Route.LOCAL_ACTION, cmd, "", spoken, null, false), spoken);
+        }
+        if ("volume".equals(cmd)) {
+            int v = parseCnOrInt(arg, -1);
+            if (v >= 0 && v <= 100) {
+                JSONObject a = new JSONObject();
+                J.put(a, "volume", Integer.valueOf(v));
+                return new LlmCommandResult(new Decision(Route.LOCAL_ACTION, "set_volume", "", spoken, a, false), spoken);
+            }
+        }
+        if ("sleep".equals(cmd)) {
+            int mins = parseCnOrInt(arg, -1);
+            if (mins >= 0 && mins <= 480) {
+                JSONObject a = new JSONObject();
+                J.put(a, "minutes", Integer.valueOf(mins));
+                return new LlmCommandResult(new Decision(Route.SLEEP_TIMER, "sleep.timer.set", "", spoken, a, false), spoken);
+            }
+        }
+        if ("light".equals(cmd)) {
+            JSONObject a = new JSONObject();
+            String op;
+            if ("off".equals(arg) || "on".equals(arg)) {
+                op = "light.power";
+                J.put(a, "on", Boolean.valueOf("on".equals(arg)));
+            } else {
+                op = "light.effect";
+                J.put(a, "effect", arg.isEmpty() ? "rainbow" : arg);
+            }
+            return new LlmCommandResult(new Decision(Route.LIGHT, op, "", spoken, a, false), spoken);
+        }
+        if ("fav".equals(cmd)) {
+            if ("play".equals(arg)) return new LlmCommandResult(hubOp("fav.play", null, spoken), spoken);
+            if ("remove".equals(arg)) return new LlmCommandResult(new Decision(Route.FAV_CURRENT, "remove", "", spoken, null, false), spoken);
+            return new LlmCommandResult(new Decision(Route.FAV_CURRENT, "add", "", spoken, null, false), spoken);
+        }
+        if ("playmode".equals(cmd)) {
+            int mode = parseCnOrInt(arg, 0);
+            if (mode >= 1 && mode <= 3) {
+                JSONObject a = new JSONObject();
+                J.put(a, "mode", Integer.valueOf(mode));
+                return new LlmCommandResult(hubOp("player.mode.set", a, spoken), spoken);
+            }
+        }
+        if ("bt".equals(cmd)) {
+            JSONObject a = new JSONObject();
+            J.put(a, "on", Boolean.valueOf(!"off".equalsIgnoreCase(arg)));
+            return new LlmCommandResult(hubOp("bt.enable", a, spoken), spoken);
+        }
+        if ("sound".equals(cmd)) {
+            Decision sd = soundCmdDecision(arg, spoken);
+            if (sd != null) return new LlmCommandResult(sd, spoken);
+        }
+        if ("cast".equals(cmd)) {
+            Decision cd = castCmdDecision(arg, spoken);
+            if (cd != null) return new LlmCommandResult(cd, spoken);
+        }
+        return new LlmCommandResult(null, spoken.isEmpty() ? cleaned : spoken);
+    }
+
+    private static Decision hubOp(String op, JSONObject args, String reply) {
+        return new Decision(Route.HUB_OP, op, "", reply, args, false);
+    }
+
+    private static Decision boolOp(String op, boolean on, String reply) {
+        JSONObject a = new JSONObject();
+        J.put(a, "on", Boolean.valueOf(on));
+        return hubOp(op, a, reply);
+    }
+
+    private static Decision matchSystemAndMedia(String t) {
+        boolean wantOff = t.contains("关") || t.contains("停") || t.contains("取消") || t.contains("禁用") || t.contains("退出");
+        boolean wantOn = t.contains("开") || t.contains("启") || t.contains("打开") || t.contains("启用");
+
+        // 1. 收藏与播放收藏
+        if (t.contains("取消收藏") || t.contains("移出收藏") || t.contains("移除收藏")) {
+            return new Decision(Route.FAV_CURRENT, "remove", "", "已从收藏中移除", null, false);
+        }
+        if (t.contains("播放我的收藏") || t.contains("播放收藏") || t.contains("放收藏") || t.contains("听收藏") || t.contains("我喜欢的歌")) {
+            return hubOp("fav.play", null, "正在播放你的收藏歌单");
+        }
+        if (t.contains("收藏这首歌") || t.contains("收藏当前") || t.contains("喜欢这首歌") || "收藏".equals(t) || "加收藏".equals(t)) {
+            return new Decision(Route.FAV_CURRENT, "add", "", "已收藏当前歌曲", null, false);
+        }
+
+        // 2. 播放模式（1=随机 2=顺序 3=单曲）
+        if (t.contains("单曲循环")) {
+            JSONObject a = new JSONObject(); J.put(a, "mode", Integer.valueOf(3));
+            return hubOp("player.mode.set", a, "已切换为单曲循环");
+        }
+        if (t.contains("顺序播放") || t.contains("列表循环")) {
+            JSONObject a = new JSONObject(); J.put(a, "mode", Integer.valueOf(2));
+            return hubOp("player.mode.set", a, "已切换为顺序播放");
+        }
+        if (t.contains("随机模式") || t.contains("随机循环") || t.contains("切换随机")) {
+            JSONObject a = new JSONObject(); J.put(a, "mode", Integer.valueOf(1));
+            return hubOp("player.mode.set", a, "已切换为随机播放模式");
+        }
+
+        // 3. 音效（低音 / 响度 / 均衡器 / 预设）
+        if (t.contains("低音增强") || t.contains("重低音")) {
+            return boolOp("sound.bass.enable", !wantOff, wantOff ? "已关闭低音增强" : "已开启低音增强");
+        }
+        if (t.contains("响度增强") || t.contains("响度")) {
+            return boolOp("sound.loudness.enable", !wantOff, wantOff ? "已关闭响度增强" : "已开启响度增强");
+        }
+        if (t.contains("均衡器")) {
+            return boolOp("sound.eq.enable", !wantOff, wantOff ? "已关闭均衡器" : "已开启均衡器");
+        }
+        if (t.contains("音效")) {
+            String[] presets = {"流行", "摇滚", "爵士", "古典", "民谣", "舞曲", "重金属", "人声", "正常", "默认"};
+            for (int i = 0; i < presets.length; i++) {
+                if (t.contains(presets[i])) {
+                    JSONObject a = new JSONObject();
+                    J.put(a, "preset", presets[i]);
+                    return hubOp("sound.eq.preset", a, "已切换为" + presets[i] + "音效");
+                }
+            }
+        }
+
+        // 4. 蓝牙 / 投屏（DLNA / AirPlay / 小米妙播）
+        if (t.contains("蓝牙") && (wantOn || wantOff)) {
+            return boolOp("bt.enable", !wantOff, wantOff ? "已关闭蓝牙" : "已开启蓝牙");
+        }
+        if (t.contains("妙播") || t.toLowerCase().contains("miplay")) {
+            return boolOp("cast.miplay.open", !wantOff, wantOff ? "已关闭小米妙播" : "已开启小米妙播");
+        }
+        if (t.toLowerCase().contains("dlna")) {
+            return boolOp("cast.dlna", !wantOff, wantOff ? "已关闭 DLNA 投屏" : "已开启 DLNA 投屏");
+        }
+        if (t.toLowerCase().contains("airplay") || t.contains("隔空播放")) {
+            return boolOp("cast.airplay", !wantOff, wantOff ? "已关闭 AirPlay 投屏" : "已开启 AirPlay 投屏");
+        }
+
+        // 5. 休眠 / 麦克风 / 音色 / 小爱同学
+        if ((t.contains("进入休眠") || t.contains("开启休眠") || "休眠".equals(t)) && !t.contains("定时")) {
+            return boolOp("voice.dormant.toggle", true, "好的，音箱即将进入休眠");
+        }
+        if (t.contains("退出休眠") || t.contains("关闭休眠")) {
+            return boolOp("voice.dormant.toggle", false, "已退出休眠模式");
+        }
+        if ((t.contains("关闭麦克风") || t.contains("禁用麦克风") || t.contains("关掉麦克风"))) {
+            JSONObject a = new JSONObject(); J.put(a, "enabled", Boolean.FALSE);
+            return hubOp("voice.mic.set", a, "已关闭麦克风拾音");
+        }
+        if (t.contains("音色") || t.contains("发音人") || t.contains("声音")) {
+            String sp = null; String label = "";
+            if (t.contains("萱萱") || t.contains("甜美")) { sp = "SWEET"; label = "萱萱"; }
+            else if (t.contains("小雯") || t.contains("女声")) { sp = "FEMALE"; label = "小雯"; }
+            else if (t.contains("糖糖") || t.contains("童声")) { sp = "CHILDREN"; label = "糖糖"; }
+            else if (t.contains("玲玲")) { sp = "LZL"; label = "玲玲"; }
+            else if (t.contains("小峰") || t.contains("男声")) { sp = "MALE"; label = "小峰"; }
+            else if (t.contains("天天")) { sp = "TIANTIAN"; label = "天天"; }
+            if (sp != null && (t.contains("切") || t.contains("换") || t.contains("用") || t.contains("设"))) {
+                JSONObject a = new JSONObject(); J.put(a, "speaker", sp);
+                return hubOp("voice.speaker.set", a, "已切换到" + label + "音色");
+            }
+        }
+        if (t.contains("召唤小爱") || t.contains("打开小爱") || t.contains("唤醒小爱") || "小爱同学".equals(t)) {
+            return new Decision(Route.XIAOAI, "wake", "", "", null, false);
+        }
+        return null;
+    }
+
+    private static Decision soundCmdDecision(String arg, String spoken) {
+        if ("bass_on".equals(arg)) return boolOp("sound.bass.enable", true, spoken);
+        if ("bass_off".equals(arg)) return boolOp("sound.bass.enable", false, spoken);
+        if ("loud_on".equals(arg)) return boolOp("sound.loudness.enable", true, spoken);
+        if ("loud_off".equals(arg)) return boolOp("sound.loudness.enable", false, spoken);
+        if ("eq_on".equals(arg)) return boolOp("sound.eq.enable", true, spoken);
+        if ("eq_off".equals(arg)) return boolOp("sound.eq.enable", false, spoken);
+        if (!arg.isEmpty()) {
+            JSONObject a = new JSONObject(); J.put(a, "preset", arg);
+            return hubOp("sound.eq.preset", a, spoken);
+        }
+        return null;
+    }
+
+    private static Decision castCmdDecision(String arg, String spoken) {
+        if ("dlna_on".equals(arg)) return boolOp("cast.dlna", true, spoken);
+        if ("dlna_off".equals(arg)) return boolOp("cast.dlna", false, spoken);
+        if ("airplay_on".equals(arg)) return boolOp("cast.airplay", true, spoken);
+        if ("airplay_off".equals(arg)) return boolOp("cast.airplay", false, spoken);
+        if ("miplay_on".equals(arg)) return boolOp("cast.miplay.open", true, spoken);
+        if ("miplay_off".equals(arg)) return boolOp("cast.miplay.open", false, spoken);
+        return null;
+    }
+
+    private static Decision matchSleepTimer(String t) {
+        if (P_SLEEP_CANCEL.matcher(t).find()) {
+            JSONObject args = new JSONObject();
+            J.put(args, "minutes", Integer.valueOf(0));
+            return new Decision(Route.SLEEP_TIMER, "sleep.timer.set", "", "已取消睡眠定时", args, false);
+        }
+        Matcher m = P_SLEEP_SET.matcher(t);
+        if (!m.find()) return null;
+        String numStr = m.group(1) != null ? m.group(1) : m.group(3);
+        String unit = m.group(2) != null ? m.group(2) : m.group(4);
+        int val = "半".equals(numStr) ? 30 : parseCnOrInt(numStr, -1);
+        if (val <= 0) return null;
+        int minutes = ("小时".equals(unit) && !"半".equals(numStr)) ? val * 60 : val;
+        if (minutes > 480) minutes = 480;
+        JSONObject args = new JSONObject();
+        J.put(args, "minutes", Integer.valueOf(minutes));
+        return new Decision(Route.SLEEP_TIMER, "sleep.timer.set", "",
+                "好的，" + minutes + "分钟后停止播放", args, false);
+    }
+
+    private static Decision matchAlarm(String t, Calendar now) {
+        Matcher m1 = P_REMIND_REL_MIN.matcher(t);
+        if (m1.find()) {
+            String raw = m1.group(1);
+            int mins = (raw == null || "半".equals(raw)) ? 30 : parseCnOrInt(raw, -1);
+            if (mins > 0 && mins <= 1440) {
+                Calendar target = (Calendar) now.clone();
+                target.add(Calendar.MINUTE, mins);
+                String label = cleanLabel(m1.group(2));
+                return buildAlarmDecision(target.get(Calendar.HOUR_OF_DAY), target.get(Calendar.MINUTE), label);
+            }
+        }
+        Matcher m2 = P_REMIND_REL_HR.matcher(t);
+        if (m2.find()) {
+            int hrs = parseCnOrInt(m2.group(1), -1);
+            if (hrs > 0 && hrs <= 24) {
+                Calendar target = (Calendar) now.clone();
+                target.add(Calendar.HOUR_OF_DAY, hrs);
+                String label = cleanLabel(m2.group(2));
+                return buildAlarmDecision(target.get(Calendar.HOUR_OF_DAY), target.get(Calendar.MINUTE), label);
+            }
+        }
+        Matcher m3 = P_REMIND_TIME_FIRST.matcher(t);
+        if (m3.find()) {
+            return parseClockAlarm(m3.group(1), m3.group(2), m3.group(3), cleanLabel(m3.group(4)), now);
+        }
+        Matcher m4 = P_REMIND_VERB_FIRST.matcher(t);
+        if (m4.find()) {
+            return parseClockAlarm(m4.group(1), m4.group(2), m4.group(3), cleanLabel(m4.group(4)), now);
+        }
+        return null;
+    }
+
+    private static Decision parseClockAlarm(String ampm, String hRaw, String mRaw, String label, Calendar now) {
+        int h = parseCnOrInt(hRaw, -1);
+        int mm = 0;
+        if ("半".equals(mRaw)) mm = 30;
+        else if (mRaw != null && !mRaw.isEmpty()) mm = parseCnOrInt(mRaw, -1);
+        if (h < 0 || h > 23 || mm < 0 || mm > 59) return null;
+
+        if (("下午".equals(ampm) || "晚上".equals(ampm)) && h < 12) {
+            h += 12;
+        } else if (ampm == null || ampm.isEmpty()) {
+            int curMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE);
+            if (h <= 12 && (h * 60 + mm) <= curMin + 1 && ((h + 12) < 24)) {
+                h += 12;
+            }
+        }
+        return buildAlarmDecision(h, mm, label);
+    }
+
+    private static Decision buildAlarmDecision(int h, int mm, String label) {
+        String mmStr = mm < 10 ? ("0" + mm) : String.valueOf(mm);
+        JSONObject args = new JSONObject();
+        J.put(args, "hour", Integer.valueOf(h));
+        J.put(args, "minute", Integer.valueOf(mm));
+        J.put(args, "repeat", "once");
+        J.put(args, "label", label.isEmpty() ? "语音提醒" : label);
+        String msg = "好的，" + h + "点" + mmStr + "分" + (label.isEmpty() ? "提醒你" : ("提醒你" + label));
+        return new Decision(Route.ALARM_ADD, "add", "", msg, args, false);
+    }
+
+    private static Decision matchLight(String t) {
+        if (t.contains("关灯") || t.contains("关闭") || t.contains("关掉") || t.contains("熄灭")) {
+            JSONObject args = new JSONObject();
+            J.put(args, "on", Boolean.FALSE);
+            return new Decision(Route.LIGHT, "light.power", "", "好的，已关闭氛围灯", args, false);
+        }
+        Matcher mb = P_LIGHT_BRIGHTNESS.matcher(t);
+        if (mb.find()) {
+            int val = parseCnOrInt(mb.group(1), -1);
+            if (val >= 0 && val <= 100) {
+                JSONObject args = new JSONObject();
+                J.put(args, "value", Integer.valueOf(val));
+                return new Decision(Route.LIGHT, "light.brightness", "", "已将灯光亮度调到" + val + "%", args, false);
+            }
+        }
+        if (t.contains("调亮") || t.contains("亮一点")) {
+            JSONObject args = new JSONObject();
+            J.put(args, "value", Integer.valueOf(90));
+            return new Decision(Route.LIGHT, "light.brightness", "", "已调亮灯光", args, false);
+        }
+        if (t.contains("调暗") || t.contains("暗一点")) {
+            JSONObject args = new JSONObject();
+            J.put(args, "value", Integer.valueOf(25));
+            return new Decision(Route.LIGHT, "light.brightness", "", "已调暗灯光", args, false);
+        }
+        if (t.contains("快一点") || t.contains("加速")) {
+            JSONObject args = new JSONObject();
+            J.put(args, "value", Integer.valueOf(85));
+            return new Decision(Route.LIGHT, "light.speed", "", "已调快灯效速度", args, false);
+        }
+        if (t.contains("慢一点") || t.contains("减速")) {
+            JSONObject args = new JSONObject();
+            J.put(args, "value", Integer.valueOf(20));
+            return new Decision(Route.LIGHT, "light.speed", "", "已调慢灯效速度", args, false);
+        }
+        String eff = null;
+        String effName = "";
+        if (t.contains("彩虹")) { eff = "rainbow"; effName = "彩虹流光"; }
+        else if (t.contains("呼吸")) { eff = "breath"; effName = "呼吸灯"; }
+        else if (t.contains("跑马") || t.contains("流光")) { eff = "marquee"; effName = "流光效果"; }
+        else if (t.contains("极光")) { eff = "aurora"; effName = "极光效果"; }
+        else if (t.contains("律动")) { eff = "spectrum"; effName = "音乐律动"; }
+
+        if (eff != null) {
+            JSONObject args = new JSONObject();
+            J.put(args, "effect", eff);
+            return new Decision(Route.LIGHT, "light.effect", "", "好的，已切换为" + effName, args, false);
+        }
+
+        for (Map.Entry<String, String> e : COLOR_HEX.entrySet()) {
+            if (t.contains(e.getKey())) {
+                JSONObject args = new JSONObject();
+                J.put(args, "effect", "solid");
+                J.put(args, "color", e.getValue());
+                return new Decision(Route.LIGHT, "light.effect", "", "好的，氛围灯已切换为" + e.getKey() + "色", args, false);
+            }
+        }
+
+        if (t.contains("开灯") || t.contains("打开") || t.contains("开启")) {
+            JSONObject args = new JSONObject();
+            J.put(args, "on", Boolean.TRUE);
+            return new Decision(Route.LIGHT, "light.power", "", "好的，已开启氛围灯", args, false);
+        }
+        return null;
+    }
+
+    private static Decision matchWeather(String t) {
+        int dayOffset = 0;
+        if (t.contains("后天")) dayOffset = 2;
+        else if (t.contains("明天") || t.contains("明日")) dayOffset = 1;
+
+        String city = t
+                .replaceAll("^(?:请问|帮我|给我|查一下|查询|查看|看看|我想知道|想问|今天|今日|明天|明日|后天|现在|最近|这几天)+", "")
+                .replaceAll("(?:今天|今日|明天|明日|后天|现在|最近|这几天)?(?:的)?(?:天气|气温|温度|预报|下雨|下雪|带伞|几度).*$", "")
+                .replaceAll("(?:怎么样|如何|好不好|会吗|吗|呢|啊|呀|吧|市|省|县|区)+$", "")
+                .trim();
+        if (city.length() > 8) city = "";
+        JSONObject args = new JSONObject();
+        J.put(args, "city", city);
+        J.put(args, "dayOffset", Integer.valueOf(dayOffset));
+        return new Decision(Route.WEATHER, "weather", city, "", args, false);
+    }
+
+    private static Decision matchMusic(String t) {
+        if (P_NON_MUSIC.matcher(t).find()) return null;
+        if (P_MUSIC_RANDOM.matcher(t).find()) {
+            return new Decision(Route.MUSIC, "", "", "", null, false);
+        }
+        Matcher m = P_MUSIC_QUERY.matcher(t);
+        if (m.find()) {
+            String q = cleanMusicQuery(m.group(1));
+            if (isGenericMusicWord(q)) q = "";
+            return new Decision(Route.MUSIC, "", q, "", null, false);
+        }
+        Matcher mn = P_MUSIC_NOUN.matcher(t);
+        if (mn.find()) {
+            String q = cleanMusicQuery(mn.group(1));
+            if (!q.isEmpty() && !isGenericMusicWord(q)) {
+                return new Decision(Route.MUSIC, "", q, "", null, false);
+            }
+        }
+        return null;
+    }
+
+    private static String cleanMusicQuery(String raw) {
+        if (raw == null) return "";
+        String q = raw.trim()
+                .replaceAll("^(?:个|首|一首|点|一下|个歌|歌)+", "")
+                .replaceAll("(?:吧|啊|呀|嘛|哦|呗|听听|一下)+$", "")
+                .trim();
+        return q;
+    }
+
+    private static boolean isGenericMusicWord(String q) {
+        return q.isEmpty() || "音乐".equals(q) || "歌曲".equals(q) || "歌".equals(q)
+                || "歌声".equals(q) || "个歌".equals(q) || "首歌".equals(q)
+                || "点歌".equals(q) || "音乐吧".equals(q);
+    }
+
+    private static String cleanLabel(String s) {
+        if (s == null) return "";
+        return s.replaceAll("^[的去来要]+", "").trim();
+    }
+
+    private static String normalize(String raw) {
+        if (raw == null) return "";
+        return raw.trim().replaceAll("[\\s，。！？；,.!?~]+", "");
+    }
+
+    static int parseCnOrInt(String s, int defVal) {
+        if (s == null) return defVal;
+        String t = s.trim();
+        if (t.isEmpty()) return defVal;
+        if (t.matches("\\d+")) {
+            try { return Integer.parseInt(t); } catch (Throwable ignore) { return defVal; }
+        }
+        if ("半".equals(t)) return 30;
+        if ("一百".equals(t)) return 100;
+        int tenIdx = t.indexOf('十');
+        if (tenIdx >= 0) {
+            int tens = tenIdx == 0 ? 1 : cnDigit(t.charAt(tenIdx - 1));
+            int ones = (tenIdx + 1 < t.length()) ? cnDigit(t.charAt(tenIdx + 1)) : 0;
+            if (tens < 0 || ones < 0) return defVal;
+            return tens * 10 + ones;
+        }
+        if (t.length() == 1) {
+            int d = cnDigit(t.charAt(0));
+            return d >= 0 ? d : defVal;
+        }
+        return defVal;
+    }
+
+    private static int cnDigit(char c) {
+        switch (c) {
+            case '零': return 0;
+            case '一': return 1;
+            case '二':
+            case '两': return 2;
+            case '三': return 3;
+            case '四': return 4;
+            case '五': return 5;
+            case '六': return 6;
+            case '七': return 7;
+            case '八': return 8;
+            case '九': return 9;
+            default: return -1;
+        }
+    }
+}

@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 主题色：与 WebUI (#0F1115 / #14171D) 完全统一 -->
+    <color name="bg">#0F1115</color>
+    <color name="bgElev">#14171D</color>
+    <color name="card">#181C24</color>
+    <color name="card2">#212630</color>
+    <color name="line">#1E232B</color>
+
+    <color name="tx">#E8EAED</color>
+    <color name="tx2">#9AA0A6</color>
+    <color name="tx3">#6B7280</color>
+
+    <color name="pri">#4C8DFF</color>
+    <color name="priDim">#2E5FA8</color>
+    <color name="ok">#34C759</color>
+    <color name="warn">#FFB020</color>
+    <color name="err">#FF453A</color>
+
+    <color name="transparent">#00000000</color>
+</resources>

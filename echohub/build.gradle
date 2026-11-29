@@ -1,0 +1,173 @@
+plugins {
+    id 'java-library'
+}
+
+// ============================================================
+// EchoHub —— 音箱端前置 DEX 自研包
+//
+// 不用 com.android.application：产物只要一个 classes.dex，
+// 最后靠 janus 拼到原厂 APK 前面。所以用 java-library + 手工 D8。
+//
+// 任务：
+//   genWebAssets  webui 资源 → WebAssets.java（避开 assets 签名破坏）
+//   es5Check      WebUI 语法门禁（目标设备 Android 5.1 老内核）
+//   protoTest     桌面 JVM 跑真服务，协议断言
+//   buildHubDex   javac → D8 → classes.dex
+// ============================================================
+
+def findSdkRoot() {
+    def envSdk = System.getenv('ANDROID_SDK_ROOT') ?: System.getenv('ANDROID_HOME')
+    if (envSdk && new File(envSdk).isDirectory()) return new File(envSdk)
+    def lp = new File(rootDir, 'local.properties')
+    if (lp.isFile()) {
+        def p = new Properties()
+        lp.withInputStream { p.load(it) }
+        def d = p.getProperty('sdk.dir')
+        if (d && new File(d).isDirectory()) return new File(d)
+    }
+    throw new GradleException('Android SDK not found. Set ANDROID_SDK_ROOT/ANDROID_HOME or local.properties sdk.dir')
+}
+def sdkRoot = findSdkRoot()
+def androidJar = new File(sdkRoot, 'platforms/android-34/android.jar')
+def d8Jar = new File(sdkRoot, 'build-tools/34.0.0/lib/d8.jar')
+def outDir = layout.buildDirectory.dir('hub').get().asFile
+
+java {
+    sourceCompatibility = JavaVersion.VERSION_1_8
+    targetCompatibility = JavaVersion.VERSION_1_8
+}
+
+dependencies {
+    // compileOnly：只借 android.* 的类型，不进 dex（设备 framework 自带）
+    compileOnly files(androidJar)
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.encoding = 'UTF-8'
+    options.compilerArgs += ['-Xlint:-options', '-nowarn']
+}
+
+// ---------- webui 资源 → WebAssets.java ----------
+def pyCmd = System.getProperty('os.name').toLowerCase().contains('windows') ? 'python' : 'python3'
+
+tasks.register('genWebAssets', Exec) {
+    workingDir = projectDir
+    commandLine = [pyCmd, 'tools/gen_webassets.py']
+    inputs.dir 'src/main/assets/webui'
+    inputs.file '../version.properties'
+    // ★ 输出要声明**整个目录**：生成器会按资源拆出 WebResJs0/1/2… 多个类，
+    //   只声明 WebAssets.java 会让新增的类被当成"未声明产物"，
+    //   增量构建时直接漏生成（踩过：编译报 WebResJs 找不到）。
+    outputs.dir 'src/main/java/com/r1/hub/ui'
+}
+
+tasks.named('compileJava') {
+    dependsOn 'genWebAssets'
+}
+
+// ---------- WebUI ES5 门禁 ----------
+tasks.register('es5Check', Exec) {
+    workingDir = projectDir
+    commandLine = [pyCmd, 'tools/es5_check.py', 'src/main/assets/webui']
+    doLast { println 'WebUI ES5 检查通过' }
+}
+
+// ---------- 资源副本（dex 里已内嵌，这里留一份备查）----------
+tasks.register('copyWebUi', Copy) {
+    dependsOn 'es5Check'
+    from 'src/main/assets/webui'
+    into new File(outDir, 'assets/webui')
+}
+
+// ---------- 收集 class ----------
+def classFiles = []
+tasks.register('collectClasses') {
+    dependsOn 'classes'
+    doLast {
+        classFiles = []
+        def dir = new File(project.buildDir, 'classes/java/main')
+        dir.eachFileRecurse { f -> if (f.name.endsWith('.class')) classFiles << f.absolutePath }
+        if (classFiles.isEmpty()) throw new GradleException("无 class 产物: ${dir}")
+    }
+}
+
+// ---------- D8 → classes.dex ----------
+//
+// 不用 d8.bat：它会吞掉错误输出，且对 Windows 长命令行不友好。
+// 直接调 d8.jar + @argfile。
+// ★ argfile 里【不能】带引号，否则引号会被当成路径字符（踩过）。
+tasks.register('buildHubDex', Exec) {
+    dependsOn 'collectClasses', 'copyWebUi'
+    workingDir = outDir
+    environment 'JAVA_HOME', System.getProperty('java.home')
+
+    doFirst {
+        outDir.mkdirs()
+        new File(outDir, 'classes.dex').delete()
+
+        def argFile = new File(outDir, 'd8args.txt')
+        // ★ 必须是 UTF-8：工作区路径含中文（2026-R1音箱大语言模型改造），
+        //   用 ASCII 写会把路径里的中文变成 ?，D8 找不到输入就整体失败，
+        //   而且错误只在 gradle 的 Exec 里闪过，很难看出是编码问题（踩过）。
+        argFile.withWriter('UTF-8') { w ->
+            classFiles.each { w.writeLine(it.replace('\\', '/')) }
+        }
+        if (!d8Jar.exists()) throw new GradleException("找不到 d8.jar: ${d8Jar}")
+        def javaBin = new File(System.getProperty('java.home'), 'bin/java')
+
+        // ★ --min-api 16 而不是 21：
+        //   原厂 classes.dex 是 minApi 21，注入我们的 dex 后整体会被抬到 21，
+        //   而目标设备是 Android 5.1（API 22）—— 21 本身没问题（22 > 21），
+        //   保留 21 是为了让 dex 里可以出现 default 方法 / try-with-resources 等 21 特性。
+        //   同时 dex 只会 <= 21，不会污染 install-time 校验。
+        commandLine = [
+                javaBin.absolutePath,
+                '-cp', d8Jar.absolutePath,
+                'com.android.tools.r8.D8',
+                '--min-api', '21',
+                '--release',
+                '--lib', androidJar.absolutePath.replace('\\', '/'),
+                '--output', outDir.absolutePath.replace('\\', '/'),
+                '@' + argFile.absolutePath.replace('\\', '/')
+        ]
+        println "D8：${classFiles.size()} 个 class → ${outDir}/classes.dex"
+    }
+
+    doLast {
+        def dex = new File(outDir, 'classes.dex')
+        if (!dex.exists()) throw new GradleException('D8 未产出 classes.dex')
+        println "dex 大小 = ${dex.length()} 字节"
+    }
+}
+
+// ---------- 桌面协议测试 ----------
+tasks.register('protoTest', JavaExec) {
+    dependsOn 'compileJava'
+    group = 'verification'
+    classpath = files(
+            layout.buildDirectory.dir('test/classes'),
+            new File(project.buildDir, 'classes/java/main')
+    )
+    mainClass = 'HubTestMain'
+    jvmArgs = ['-Dfile.encoding=UTF-8']
+    doFirst {
+        def out = layout.buildDirectory.dir('test/classes').get().asFile
+        out.mkdirs()
+        def srcs = []
+        file('test/stubs').eachFileRecurse { if (it.name.endsWith('.java')) srcs << it.absolutePath }
+        file('test/HubTestMain.java').with { if (exists()) srcs << absolutePath }
+        file('src/main/java').eachFileRecurse { if (it.name.endsWith('.java')) srcs << it.absolutePath }
+        def javac = new File(System.getProperty('java.home'), 'bin/javac')
+        // ★ 必须带 android.jar：JanusHook.start 的形参是 android.content.Context，
+        //   桌面测试环境没有 framework 类，缺了会报「找不到符号」。
+        //   注意顺序：android.jar 放最后会覆盖不到的只有 android.*，
+        //   而 test/stubs 里的 org.json / android.os 桩要优先命中，
+        //   所以 stubs 的 class 输出目录排在 android.jar 之前（同目录 javac 自然优先源文件）。
+        def args = ['-encoding', 'UTF-8', '-nowarn',
+                    '-cp', androidJar.absolutePath,
+                    '-d', out.absolutePath] + srcs
+        def p = new ProcessBuilder([javac.absolutePath] + args).redirectErrorStream(true).start()
+        p.inputStream.eachLine { println it }
+        if (p.waitFor() != 0) throw new GradleException('测试源码编译失败')
+    }
+}

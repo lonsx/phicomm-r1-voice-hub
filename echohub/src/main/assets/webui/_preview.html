@@ -1,0 +1,367 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#0F1115">
+<title>R1 控制台 · 离线预览</title>
+<link rel="stylesheet" href="/app.css">
+<style>
+#previewBar{position:fixed;left:0;right:0;top:0;z-index:300;background:#11151B;
+  color:#CFE0FF;font:12px/1.7 monospace;padding:5px 8px;border-bottom:1px solid #2A303A}
+#previewBar b{color:#7FB2FF;margin-right:6px}
+#previewBar button{margin-left:6px;background:#22303F;color:#CFE0FF;
+  border:1px solid #3A4A5E;border-radius:5px;padding:2px 8px;cursor:pointer;font-size:12px}
+#app{padding-top:28px}
+</style>
+</head>
+<body>
+<div id="previewBar"><b>离线预览</b>（不连设备，数据 mock）<button onclick="PREVIEW.music()">音源·docker</button><button onclick="PREVIEW.musicDevice()">音源·直登</button><button onclick="PREVIEW.qr()">弹层·有二维码</button><button onclick="PREVIEW.qrFail()">弹层·无通道</button></div>
+<div id="app">
+  <!-- 顶栏：连接状态 -->
+  <div class="topbar">
+    <span id="dot" class="dot off"></span>
+    <span id="devName" class="devname">连接中…</span>
+    <span id="ver" class="ver"></span>
+  </div>
+
+  <!-- 页面容器：每个 tab 一屏 -->
+  <div id="pages">
+
+    <!-- ==================== 1. 音乐 ==================== -->
+    <div class="page active" id="pg-music">
+      <div class="np">
+        <div class="np-title" id="songName">未在播放</div>
+        <div class="np-sub" id="singer">--</div>
+      </div>
+
+      <div class="disc-wrap">
+        <div class="disc" id="disc">
+          <div class="disc-ring"></div>
+          <div class="disc-ring ring2"></div>
+          <div class="disc-btn">
+            <span id="discIcon">♪</span>
+          </div>
+        </div>
+        <div class="tonearm" id="tonearm"></div>
+      </div>
+
+      <div class="prog">
+        <span id="posTxt">00:00</span>
+        <div class="bar" id="seekBar"><i id="seekFill"></i></div>
+        <span id="durTxt">00:00</span>
+      </div>
+
+      <div class="ctrl">
+        <button class="ico sm" id="btnMode" aria-label="播放模式">≡</button>
+        <button class="ico" id="btnPrev" aria-label="上一首">⏮</button>
+        <button class="ico main" id="btnPlay" aria-label="播放/暂停">▶</button>
+        <button class="ico" id="btnNext" aria-label="下一首">⏭</button>
+        <button class="ico sm" id="btnList" aria-label="播放列表">☰</button>
+      </div>
+
+      <div class="vol">
+        <span class="volIco">🔊</span>
+        <div class="bar" id="volBar"><i id="volFill"></i></div>
+        <span id="volTxt" class="volNum">0</span>
+      </div>
+    </div>
+
+    <!-- ==================== 2. 屏幕 ==================== -->
+    <div class="page" id="pg-screen">
+      <div class="card">
+        <div class="hd">
+          屏幕镜像
+          <span id="screenTag" class="hdTag">未开启</span>
+        </div>
+        <div class="screenBox">
+          <div id="screenHold" class="screenHold">
+            <p class="dim">点下方按钮开始镜像</p>
+          </div>
+          <img id="screenImg" alt="音箱屏幕" style="display:none">
+        </div>
+        <div class="row">
+          <button class="btn" id="btnScreenStart">开始镜像</button>
+          <button class="btn ghost" id="btnScreenStop">停止</button>
+        </div>
+        <div class="row">
+          <button class="btn ghost" id="btnHome">Home</button>
+          <button class="btn ghost" id="btnBack">返回</button>
+          <button class="btn ghost" id="btnWake">唤醒</button>
+        </div>
+        <div class="hint">镜像开启后，点画面即可远程点击音箱屏幕。</div>
+      </div>
+    </div>
+
+    <!-- ==================== 3. 音效 ==================== -->
+    <div class="page" id="pg-sound">
+      <div class="card">
+        <div class="hd">
+          均衡器
+          <label class="sw"><input type="checkbox" id="eqOn"><i></i></label>
+        </div>
+        <div id="eqBands" class="eqBands"></div>
+        <div class="hint" id="eqHint">共 5 个频段，中位为 0dB。开启后拖动生效。</div>
+      </div>
+
+      <div class="card">
+        <div class="hd">增强</div>
+        <div class="kv">
+          <span>低音增强</span>
+          <label class="sw"><input type="checkbox" id="bassOn"><i></i></label>
+        </div>
+        <div class="kv">
+          <span>响度补偿</span>
+          <label class="sw"><input type="checkbox" id="loudOn"><i></i></label>
+        </div>
+        <div class="kv">
+          <span>音质模式 (SQ)</span>
+          <span class="m" id="sqTag">检测中…</span>
+        </div>
+      </div>
+    </div>
+
+    <!-- ==================== 4. 蓝牙 ==================== -->
+    <div class="page" id="pg-bt">
+      <div class="card">
+        <div class="hd">
+          蓝牙
+          <span id="btTag" class="hdTag">未知</span>
+        </div>
+        <div class="kv">
+          <span>蓝牙开关</span>
+          <label class="sw"><input type="checkbox" id="btOn"><i></i></label>
+        </div>
+        <div class="row">
+          <button class="btn ghost" id="btnBtScan">扫描设备</button>
+        </div>
+        <div id="btList" class="list"></div>
+      </div>
+    </div>
+
+    <!-- ==================== 5. 设备 ==================== -->
+    <div class="page" id="pg-dev">
+      <div class="card" id="menuCard">
+        <div class="hd">更多设置</div>
+        <div id="menuList" class="menu"></div>
+      </div>
+    </div>
+
+  </div>
+
+  <!-- 底部 Tab 栏 -->
+  <div class="tabbar">
+    <div class="tab active" data-pg="music">
+      <span class="ti">♪</span><span class="tl">音乐</span>
+    </div>
+    <div class="tab" data-pg="screen">
+      <span class="ti">▣</span><span class="tl">屏幕</span>
+    </div>
+    <div class="tab" data-pg="sound">
+      <span class="ti">≋</span><span class="tl">音效</span>
+    </div>
+    <div class="tab" data-pg="bt">
+      <span class="ti">ᛒ</span><span class="tl">蓝牙</span>
+    </div>
+    <div class="tab" data-pg="dev">
+      <span class="ti">⚙</span><span class="tl">设备</span>
+    </div>
+  </div>
+
+  <!-- 二级页 -->
+  <div id="sub" class="sub" style="display:none">
+    <div class="topbar subbar">
+      <button class="ico back" id="btnBackTop" aria-label="返回">‹</button>
+      <span id="subTitle" class="devname">设置</span>
+    </div>
+    <div id="subBody" class="subbody"></div>
+  </div>
+
+  <div id="toast" class="toast"></div>
+</div>
+
+<script>
+/* ★ 必须在 app.js 之前顶掉 WebSocket：app.js 一执行完就可能调 connect()。
+ *   如果放在后面注入，它会先用真 WebSocket 去连 ws://localhost/ws 并报错。 */
+(function () {
+  function FakeWs(url) {
+    var self = this;
+    this.url = url;
+    this.readyState = 0;
+    this.binaryType = '';
+    setTimeout(function () {
+      self.readyState = 1;
+      if (self.onopen) self.onopen();
+    }, 10);
+    this.send = function (raw) {
+      var req;
+      try { req = JSON.parse(raw); } catch (e) { return; }
+      setTimeout(function () { if (window.__PREVIEW_REPLY) window.__PREVIEW_REPLY(self, req); }, 30);
+    };
+    this.close = function () { self.readyState = 3; };
+  }
+  FakeWs.CONNECTING = 0; FakeWs.OPEN = 1; FakeWs.CLOSING = 2; FakeWs.CLOSED = 3;
+  window.WebSocket = FakeWs;
+})();
+</script>
+<script src="/app.js"></script>
+<script>
+/* ==========================================================================
+ * 离线预览驱动。
+ *
+ * 为什么要有这个文件：
+ *   WebUI 的正式入口是音箱 8080 上的 /（WebSocket + 真设备数据）。
+ *   但 UI 改版（扫码弹层是否真渲染出图、mode 切换是否只显示该显示的项）
+ *   完全可以在浏览器里静态验证，没必要为了看一眼布局去真机跑来跑去。
+ *
+ * 做法：把 app.js 的 WebSocket 换成 mock，再点它的「音源」tab。
+ *   ★ app.js 是个 IIFE，内部函数不对外暴露 —— 所以这里不直接调 pageMusic，
+ *     而是走它自己的流程：mock 应答 device.info/cfg.list，让它渲染首页，
+ *     再模拟点击「音源」tab。
+ * ========================================================================== */
+var PREVIEW = (function () {
+
+  /* 假的配置数据：覆盖 docker / device 两种模式 */
+  var CFG_BASE = {
+    'music.order': 'netease,qq,kuwo,navidrome',
+    'music.netease.mode': 'docker',
+    'music.qq.mode': 'docker',
+    'music.netease.api': 'http://192.168.1.20:3000',
+    'music.qq.api': 'http://192.168.1.20:3300',
+    'music.netease.enabled': true,
+    'music.qq.enabled': true,
+    'music.kuwo.enabled': true,
+    'music.local.enabled': false,
+    'music.local.url': '',
+    'music.local.user': '',
+    'music.local.pass': '',
+    'music.local.bitrate': '192',
+    'book.enabled': false,
+    'book.url': ''
+  };
+
+  /* 一张 212x212 的假二维码（纯 SVG data URI，不联网） */
+  function fakeQr() {
+    var n = 21, cell = 10, pad = 10, parts = [];
+    function finder(x, y) {
+      parts.push('<rect x="' + (x * cell + pad) + '" y="' + (y * cell + pad) +
+        '" width="' + (7 * cell) + '" height="' + (7 * cell) + '" fill="#000"/>');
+      parts.push('<rect x="' + ((x + 1) * cell + pad) + '" y="' + ((y + 1) * cell + pad) +
+        '" width="' + (5 * cell) + '" height="' + (5 * cell) + '" fill="#fff"/>');
+      parts.push('<rect x="' + ((x + 2) * cell + pad) + '" y="' + ((y + 2) * cell + pad) +
+        '" width="' + (3 * cell) + '" height="' + (3 * cell) + '" fill="#000"/>');
+    }
+    finder(0, 0); finder(n - 7, 0); finder(0, n - 7);
+    var seed = 7;
+    for (var y = 0; y < n; y++) {
+      for (var x = 0; x < n; x++) {
+        if ((x < 8 && y < 8) || (x > n - 9 && y < 8) || (x < 8 && y > n - 9)) continue;
+        seed = (seed * 1103515245 + 12345) & 0x7fffffff;
+        if ((seed >> 16) & 1) {
+          parts.push('<rect x="' + (x * cell + pad) + '" y="' + (y * cell + pad) +
+            '" width="' + cell + '" height="' + cell + '" fill="#000"/>');
+        }
+      }
+    }
+    var size = n * cell + pad * 2;
+    var svg = '<svg xmlns="http://www.w3.org/2000/svg" width="' + size + '" height="' + size +
+      '"><rect width="100%" height="100%" fill="#fff"/>' + parts.join('') + '</svg>';
+    return 'data:image/svg+xml;base64,' + btoa(svg);
+  }
+
+  /* mock 后端：把 op 逐个应答 */
+  window.__PREVIEW_REPLY = function (ws, req) {
+    var op = req.op, id = req.id, args = req.args || {};
+    function ok(data) {
+      ws.onmessage({ data: JSON.stringify({ id: id, ok: true, data: data }) });
+    }
+    function fail(code, msg) {
+      ws.onmessage({ data: JSON.stringify({ id: id, ok: false, err: code, msg: msg }) });
+    }
+
+    if (op === 'hub.hello') return ok({ ver: 'preview' });
+    if (op === 'device.info') return ok({ ip: '192.168.1.100', model: 'rk322x-box', android: '5.1.1', hub_ver: 'preview' });
+    if (op === 'cfg.list') return ok({ values: CFG_BASE, schema: {} });
+    if (op === 'cfg.get') return ok({ key: args.key, value: CFG_BASE[args.key] });
+    if (op === 'cfg.set') {
+      if (args.values) for (var k in args.values) CFG_BASE[k] = args.values[k];
+      if (args.key) CFG_BASE[args.key] = args.value;
+      return ok({ saved: true });
+    }
+    if (op === 'auth.qrcode.get') {
+      if (PREVIEW._qrFail) {
+        return fail('E_NO_QR_CHANNEL', '设备侧语音程序未提供二维码通道（需 new_Unisound）');
+      }
+      return ok({ app: args.app, image: fakeQr(), qrsig: 'fake-qrsig', available: true });
+    }
+    if (op === 'auth.qrcode.state') {
+      var t = new Date().getTime() % 10000;
+      var st = t < 4000 ? 'pending' : (t < 7000 ? 'scanned' : 'ok');
+      return ok({ app: args.app, state: st, nick: st === 'ok' ? '测试用户' : '' });
+    }
+    return ok({});
+  };
+
+  /* 打开「音源」二级页。
+   * ★ 音源不在底部 tab 里，而是「设备」tab 的菜单项 → openSub('music')。
+   *   所以要先点「设备」tab，再点菜单里文字含「音源」的那一行。 */
+  function gotoMusic() {
+    /* 1) 切到「设备」tab（data-pg="dev"） */
+    var tabs = document.querySelectorAll('#app .tabbar .tab');
+    for (var i = 0; i < tabs.length; i++) {
+      if (tabs[i].getAttribute('data-pg') === 'dev') { tabs[i].click(); break; }
+    }
+    /* 2) 点菜单行 */
+    setTimeout(function () {
+      var rows = document.querySelectorAll('#menuList .mi');
+      for (var j = 0; j < rows.length; j++) {
+        var b = rows[j].querySelector('b');
+        if (b && (b.textContent || '').indexOf('音源') === 0) { rows[j].click(); return; }
+      }
+    }, 60);
+  }
+
+  /* 切到「音源」二级页后，点第一个「扫码登录」按钮 */
+  function clickQrBtn() {
+    var all = document.querySelectorAll('#subBody button');
+    for (var i = 0; i < all.length; i++) {
+      if ((all[i].textContent || '').indexOf('扫码登录') >= 0) { all[i].click(); return true; }
+    }
+    return false;
+  }
+
+  /* 「音源」二级页是异步渲染的（openSub 同步执行），
+   * 但模式回填里有 onchange 触发显隐，给一点余量再点按钮。 */
+  function openMusicThen(extra, delay) {
+    gotoMusic();
+    setTimeout(extra, delay || 400);
+  }
+
+  function boot(mode) {
+    CFG_BASE['music.netease.mode'] = mode;
+    CFG_BASE['music.qq.mode'] = mode;
+  }
+
+  return {
+    _qrFail: false,
+    music: function () {
+      boot('docker'); PREVIEW._qrFail = false;
+      openMusicThen(function () { });
+    },
+    musicDevice: function () {
+      boot('device'); PREVIEW._qrFail = false;
+      openMusicThen(function () { });
+    },
+    qr: function () {
+      boot('device'); PREVIEW._qrFail = false;
+      openMusicThen(clickQrBtn);
+    },
+    qrFail: function () {
+      boot('device'); PREVIEW._qrFail = true;
+      openMusicThen(clickQrBtn);
+    }
+  };
+})();
+</script>
+</body>
+</html>

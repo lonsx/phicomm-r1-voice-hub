@@ -1,0 +1,1365 @@
+package com.r1.hub.ops;
+
+import com.r1.hub.J;
+import com.r1.hub.L;
+import com.r1.hub.auth.NetEaseDirect;
+import com.r1.hub.auth.QqDirect;
+import com.r1.hub.net.TlsHttp;
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.security.MessageDigest;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Timer;
+import java.util.TimerTask;
+import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
+/**
+ * 音乐聚合与在线曲库控制（对齐并超越小飞新 UI 能力，完全本地/直连，零云端锁定）：
+ *
+ * <ul>
+ *   <li>{@code music.search} —— 多源聚合 / 分源搜索（网易云 / QQ / 酷我 / Navidrome）</li>
+ *   <li>{@code music.demand} —— 一键点播（按音源优先级自动搜并跳过无链接曲目，直推音箱）</li>
+ *   <li>{@code music.play} / {@code music.insertNext} / {@code music.queue.add} —— 播控与下一首插队</li>
+ *   <li>{@code music.hot} —— 官方热歌榜 / 新歌榜 / 飙升榜（5 分钟内存缓存 + 一键播整榜）</li>
+ *   <li>{@code music.playlists} / {@code music.playlist.tracks} —— 用户歌单与推荐歌单浏览点播</li>
+ *   <li>{@code music.lyrics} —— LRC 逐句歌词抓取（支撑封面/动态歌词切换）</li>
+ *   <li>{@code music.sources.get/set} —— 快捷调整音源开关与优先级顺序</li>
+ *   <li>{@code sleep.timer.get/set} —— 睡眠定时暂停（可选同时熄灭氛围灯）</li>
+ * </ul>
+ */
+public final class MusicAgent {
+
+    private static final long CACHE_TTL_MS = 5 * 60 * 1000L;
+    private static final int DEMAND_TRY_CANDIDATES = 5;
+    private static final int QUEUE_RESOLVE_LIMIT = 25;
+
+    private static final Map<String, CacheEntry> HOT_CACHE = new ConcurrentHashMap<String, CacheEntry>();
+
+    private static final Object SLEEP_LOCK = new Object();
+    private static Timer sleepTimer;
+    private static volatile long sleepEndAtMs = 0L;
+    private static volatile boolean sleepOffLight = false;
+
+    private static final class CacheEntry {
+        final long ts;
+        final JSONArray items;
+        CacheEntry(long ts, JSONArray items) {
+            this.ts = ts;
+            this.items = items;
+        }
+    }
+
+    private MusicAgent() { }
+
+    public static void install(OpRouter r) {
+
+        r.register("music.search", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String q = args.optString("q", args.optString("keyword", "")).trim();
+                if (q.length() == 0) return J.err("", "E_BAD_ARG", "请输入歌名或歌手");
+                String src = args.optString("source", "all").trim().toLowerCase();
+                int limit = clamp(args.optInt("limit", 20), 1, 50);
+
+                JSONArray items = searchMulti(q, src, limit);
+                JSONObject d = J.obj();
+                J.put(d, "q", q);
+                J.put(d, "source", src);
+                J.put(d, "items", items);
+                J.put(d, "count", Integer.valueOf(items.length()));
+                return J.ok("", d);
+            }
+        });
+
+        r.register("music.demand", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String q = args.optString("q", args.optString("keyword", "")).trim();
+                if (q.length() == 0) return J.err("", "E_BAD_ARG", "请输入要点播的歌名或歌手");
+                String src = args.optString("source", "all").trim().toLowerCase();
+                String mode = args.optString("mode", "play").trim().toLowerCase();
+
+                JSONArray candidates = searchMulti(q, src, 8);
+                if (candidates.length() == 0) {
+                    return J.err("", "E_NOT_FOUND", "未搜到「" + q + "」相关歌曲");
+                }
+                JSONObject picked = null;
+                int tried = Math.min(candidates.length(), DEMAND_TRY_CANDIDATES);
+                for (int i = 0; i < tried; i++) {
+                    JSONObject it = candidates.optJSONObject(i);
+                    if (it == null) continue;
+                    String url = resolveTrackUrl(it);
+                    if (url.length() > 0) {
+                        picked = cloneObj(it);
+                        J.put(picked, "url", url);
+                        break;
+                    }
+                }
+                if (picked == null) {
+                    return J.err("", "E_NO_URL", "搜到结果但均暂无可播音频链接（可能需要会员或换音源）");
+                }
+                if (!PCtl.available()) {
+                    return J.err("", PCtl.E_NO_PLAYER, PCtl.unavailableReason());
+                }
+
+                boolean ok;
+                if ("next".equals(mode)) {
+                    ok = PCtl.insertNext(
+                            picked.optString("title", ""),
+                            picked.optString("url", ""),
+                            picked.optString("artist", ""),
+                            picked.optString("album", ""),
+                            picked.optString("id", ""));
+                } else {
+                    JSONArray qArr = new JSONArray();
+                    qArr.put(picked);
+                    ok = PCtl.playQueue(qArr, 0);
+                }
+                if (!ok) return J.err("", PCtl.E_NO_API, "点播下发播放器失败");
+
+                JSONObject d = J.obj();
+                J.put(d, "track", picked);
+                J.put(d, "mode", mode);
+                return J.ok("", d);
+            }
+        });
+
+        r.register("music.play", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                if (!PCtl.available()) {
+                    return J.err("", PCtl.E_NO_PLAYER, PCtl.unavailableReason());
+                }
+                JSONArray items = args.optJSONArray("items");
+                if (items != null && items.length() > 0) {
+                    int idx = clamp(args.optInt("index", 0), 0, items.length() - 1);
+                    JSONArray resolved = resolveBatch(items, idx, QUEUE_RESOLVE_LIMIT);
+                    if (resolved.length() == 0) {
+                        return J.err("", "E_NO_URL", "所选曲目均暂无可用播放链接（可尝试登录账号或切换音源）");
+                    }
+                    int startIdx = 0;
+                    String targetTitle = items.optJSONObject(idx) != null
+                            ? items.optJSONObject(idx).optString("title", "") : "";
+                    for (int i = 0; i < resolved.length(); i++) {
+                        JSONObject rIt = resolved.optJSONObject(i);
+                        if (rIt != null && targetTitle.equals(rIt.optString("title", ""))) {
+                            startIdx = i;
+                            break;
+                        }
+                    }
+                    boolean ok = PCtl.playQueue(resolved, startIdx);
+                    if (!ok) return J.err("", PCtl.E_NO_API, "推流队列到播放器失败");
+                    JSONObject d = J.obj();
+                    J.put(d, "count", Integer.valueOf(resolved.length()));
+                    J.put(d, "index", Integer.valueOf(startIdx));
+                    J.put(d, "track", resolved.optJSONObject(startIdx));
+                    return J.ok("", d);
+                }
+
+                JSONObject item = args.optJSONObject("item");
+                if (item == null) item = args;
+                String url = resolveTrackUrl(item);
+                if (url.length() == 0) {
+                    return J.err("", "E_NO_URL", "该歌曲暂无可播链接（VIP 限制或音源未配置）");
+                }
+                JSONObject track = cloneObj(item);
+                J.put(track, "url", url);
+                JSONArray single = new JSONArray();
+                single.put(track);
+                boolean ok = PCtl.playQueue(single, 0);
+                if (!ok) return J.err("", PCtl.E_NO_API, "播放器拒绝播放请求");
+                JSONObject d = J.obj();
+                J.put(d, "track", track);
+                return J.ok("", d);
+            }
+        });
+
+        r.register("music.insertNext", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                if (!PCtl.available()) {
+                    return J.err("", PCtl.E_NO_PLAYER, PCtl.unavailableReason());
+                }
+                JSONObject item = args.optJSONObject("item");
+                if (item == null) item = args;
+                String url = resolveTrackUrl(item);
+                if (url.length() == 0) {
+                    return J.err("", "E_NO_URL", "该歌曲暂无可用链接");
+                }
+                boolean ok = PCtl.insertNext(
+                        item.optString("title", ""),
+                        url,
+                        item.optString("artist", ""),
+                        item.optString("album", ""),
+                        item.optString("id", ""));
+                if (!ok) return J.err("", PCtl.E_NO_API, "下一首插队失败");
+                JSONObject d = J.obj();
+                J.put(d, "title", item.optString("title", ""));
+                return J.ok("", d);
+            }
+        });
+
+        r.register("music.queue.add", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                if (!PCtl.available()) {
+                    return J.err("", PCtl.E_NO_PLAYER, PCtl.unavailableReason());
+                }
+                JSONObject item = args.optJSONObject("item");
+                if (item == null) item = args;
+                String url = resolveTrackUrl(item);
+                if (url.length() == 0) {
+                    return J.err("", "E_NO_URL", "该歌曲暂无可用链接");
+                }
+                JSONObject st = PCtl.state();
+                JSONArray curQ = st.optJSONArray("queue");
+                JSONArray nextQ = new JSONArray();
+                if (curQ != null) {
+                    for (int i = 0; i < curQ.length(); i++) {
+                        JSONObject row = curQ.optJSONObject(i);
+                        if (row != null) nextQ.put(row);
+                    }
+                }
+                JSONObject add = cloneObj(item);
+                J.put(add, "url", url);
+                nextQ.put(add);
+
+                // 如果原本有在播歌曲，优先直接 insertNext，避免打断当前正在播的进度；队列为空则新建播放
+                boolean ok;
+                if (curQ != null && curQ.length() > 0 && st.optBoolean("playing", false)) {
+                    ok = PCtl.insertNext(
+                            add.optString("title", ""), url,
+                            add.optString("artist", ""), add.optString("album", ""),
+                            add.optString("id", ""));
+                } else {
+                    ok = PCtl.playQueue(nextQ, Math.max(0, nextQ.length() - 1));
+                }
+                if (!ok) return J.err("", PCtl.E_NO_API, "加入队列失败");
+                JSONObject d = J.obj();
+                J.put(d, "title", add.optString("title", ""));
+                return J.ok("", d);
+            }
+        });
+
+        r.register("music.hot", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String src = args.optString("source", "netease").trim().toLowerCase();
+                if (!"qq".equals(src)) src = "netease";
+                String board = args.optString("board", "hot").trim().toLowerCase();
+                if (!"new".equals(board) && !"soar".equals(board)) board = "hot";
+                int limit = clamp(args.optInt("limit", 30), 1, 60);
+                boolean force = args.optBoolean("force", false);
+
+                String key = src + ":" + board;
+                CacheEntry ce = force ? null : HOT_CACHE.get(key);
+                long now = System.currentTimeMillis();
+                JSONArray items;
+                if (ce != null && now - ce.ts < CACHE_TTL_MS && ce.items.length() > 0) {
+                    items = sliceArr(ce.items, limit);
+                } else {
+                    items = fetchHot(src, board, limit);
+                    if (items.length() > 0) {
+                        HOT_CACHE.put(key, new CacheEntry(now, items));
+                    }
+                }
+                JSONObject d = J.obj();
+                J.put(d, "source", src);
+                J.put(d, "board", board);
+                J.put(d, "items", items);
+                J.put(d, "count", Integer.valueOf(items.length()));
+                if (items.length() == 0) {
+                    return J.err("", "E_UPSTREAM", "当前榜单暂不可用，请检查音箱外网连通性或稍后重试", d);
+                }
+                return J.ok("", d);
+            }
+        });
+
+        r.register("music.playlists", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String src = args.optString("source", "netease").trim().toLowerCase();
+                JSONObject res = fetchPlaylists(src);
+                return J.ok("", res);
+            }
+        });
+
+        r.register("music.playlist.tracks", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String src = args.optString("source", "netease").trim().toLowerCase();
+                String id = args.optString("id", "").trim();
+                if (id.length() == 0) return J.err("", "E_BAD_ARG", "缺少歌单 id");
+                JSONArray items = fetchPlaylistTracks(src, id);
+                JSONObject d = J.obj();
+                J.put(d, "source", src);
+                J.put(d, "id", id);
+                J.put(d, "items", items);
+                J.put(d, "count", Integer.valueOf(items.length()));
+                if (items.length() == 0) {
+                    return J.err("", "E_EMPTY", "该歌单暂无曲目或账号未授权查看", d);
+                }
+                return J.ok("", d);
+            }
+        });
+
+        r.register("music.lyrics", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String title = args.optString("title", "").trim();
+                String artist = args.optString("artist", "").trim();
+                String id = args.optString("id", "").trim();
+                String src = args.optString("source", "").trim().toLowerCase();
+                if (title.length() == 0 && id.length() == 0) {
+                    return J.err("", "E_BAD_ARG", "缺少歌曲名或 id");
+                }
+                JSONObject res = fetchLyrics(title, artist, src, id);
+                return J.ok("", res);
+            }
+        });
+
+        r.register("music.sources.get", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                return J.ok("", sourceSnapshot());
+            }
+        });
+
+        r.register("music.sources.set", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                JSONObject vals = J.obj();
+                if (args.has("order")) {
+                    String ord = normOrder(args.optString("order", ""));
+                    if (ord.length() > 0) J.put(vals, "music.order", ord);
+                }
+                String[] srcs = {"netease", "qq", "kuwo", "navidrome"};
+                for (int i = 0; i < srcs.length; i++) {
+                    String s = srcs[i];
+                    String cfgKey = "navidrome".equals(s) ? "music.local.enabled" : ("music." + s + ".enabled");
+                    if (args.has(s)) {
+                        J.put(vals, cfgKey, Boolean.valueOf(args.optBoolean(s, false)));
+                    }
+                }
+                if (vals.length() > 0) {
+                    String err = ConfigAgent.setAll(vals);
+                    if (err != null) return J.err("", err, "保存音源状态失败");
+                }
+                return J.ok("", sourceSnapshot());
+            }
+        });
+
+        r.register("sleep.timer.get", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                return J.ok("", sleepSnapshot());
+            }
+        });
+
+        r.register("sleep.timer.set", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                int min = args.optInt("minutes", 0);
+                boolean offLight = args.optBoolean("offLight", false);
+                if (min < 0 || min > 480) {
+                    return J.err("", "E_BAD_ARG", "定时分钟数需在 0~480 之间");
+                }
+                setSleepTimer(min, offLight);
+                return J.ok("", sleepSnapshot());
+            }
+        });
+    }
+
+    // ==================== 音源配置与快照 ====================
+
+    private static JSONObject sourceSnapshot() {
+        String order = normOrder(ConfigAgent.getStr("music.order"));
+        if (order.length() == 0) order = "netease,qq,kuwo,navidrome";
+
+        JSONObject d = J.obj();
+        J.put(d, "order", order);
+        JSONArray list = new JSONArray();
+        String[] parts = order.split(",");
+        for (int i = 0; i < parts.length; i++) {
+            String id = parts[i].trim();
+            if (id.length() == 0) continue;
+            JSONObject item = J.obj();
+            J.put(item, "id", id);
+            J.put(item, "name", sourceLabel(id));
+            boolean en = "navidrome".equals(id)
+                    ? ConfigAgent.getBool("music.local.enabled")
+                    : ConfigAgent.getBool("music." + id + ".enabled");
+            J.put(item, "enabled", Boolean.valueOf(en));
+            if ("netease".equals(id) || "qq".equals(id)) {
+                String mode = ConfigAgent.str("music." + id + ".mode", "device");
+                String uid = ConfigAgent.getStr("auth." + id + ".uid");
+                String nick = ConfigAgent.getStr("auth." + id + ".nick");
+                String api = ConfigAgent.getStr("music." + id + ".api");
+                J.put(item, "mode", mode);
+                J.put(item, "loggedIn", Boolean.valueOf(uid.length() > 0));
+                J.put(item, "nick", nick);
+                J.put(item, "hasApi", Boolean.valueOf(api.length() > 0));
+            } else if ("navidrome".equals(id)) {
+                J.put(item, "hasApi", Boolean.valueOf(ConfigAgent.getStr("music.local.url").length() > 0));
+            }
+            list.put(item);
+        }
+        J.put(d, "sources", list);
+        return d;
+    }
+
+    private static String sourceLabel(String id) {
+        if ("netease".equals(id)) return "网易云音乐";
+        if ("qq".equals(id)) return "QQ 音乐";
+        if ("kuwo".equals(id)) return "酷我音乐";
+        if ("navidrome".equals(id)) return "Navidrome";
+        return id;
+    }
+
+    private static String normOrder(String raw) {
+        String[] allowed = {"netease", "qq", "kuwo", "navidrome"};
+        List<String> out = new ArrayList<String>();
+        if (raw != null && raw.trim().length() > 0) {
+            String[] ps = raw.split(",");
+            for (int i = 0; i < ps.length; i++) {
+                String s = ps[i].trim().toLowerCase();
+                for (int j = 0; j < allowed.length; j++) {
+                    if (allowed[j].equals(s) && !out.contains(s)) {
+                        out.add(s);
+                        break;
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < allowed.length; i++) {
+            if (!out.contains(allowed[i])) out.add(allowed[i]);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < out.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(out.get(i));
+        }
+        return sb.toString();
+    }
+
+    // ==================== 搜索聚合 ====================
+
+    static JSONArray searchMulti(final String query, String src, final int limit) {
+        if (!"all".equals(src) && src.length() > 0) {
+            return searchSingle(query, src, limit);
+        }
+        String order = normOrder(ConfigAgent.getStr("music.order"));
+        String[] parts = order.split(",");
+        final List<String> targets = new ArrayList<String>();
+        for (int i = 0; i < parts.length; i++) {
+            String s = parts[i].trim();
+            boolean en = "navidrome".equals(s)
+                    ? (ConfigAgent.getBool("music.local.enabled") && ConfigAgent.getStr("music.local.url").length() > 0)
+                    : ConfigAgent.getBool("music." + s + ".enabled");
+            if (en) targets.add(s);
+        }
+        // 新设备尚未手动启用任何开关时，默认开放网易云 + QQ + 酷我免费直搜，保证搜歌开箱可用
+        if (targets.isEmpty()) {
+            Collections.addAll(targets, "netease", "qq", "kuwo");
+        }
+        if (targets.size() == 1) {
+            return searchSingle(query, targets.get(0), limit);
+        }
+
+        final int perSrc = Math.max(5, Math.min(12, (limit + targets.size() - 1) / targets.size() + 3));
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(targets.size(), 4));
+        try {
+            List<Future<JSONArray>> futs = new ArrayList<Future<JSONArray>>();
+            for (int i = 0; i < targets.size(); i++) {
+                final String source = targets.get(i);
+                futs.add(pool.submit(new Callable<JSONArray>() {
+                    @Override
+                    public JSONArray call() {
+                        return searchSingle(query, source, perSrc);
+                    }
+                }));
+            }
+            JSONArray merged = new JSONArray();
+            for (int i = 0; i < futs.size(); i++) {
+                try {
+                    JSONArray sub = futs.get(i).get(5500, TimeUnit.MILLISECONDS);
+                    if (sub == null) continue;
+                    for (int j = 0; j < sub.length() && merged.length() < limit; j++) {
+                        merged.put(sub.opt(j));
+                    }
+                } catch (Throwable ignore) { }
+            }
+            return merged;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static JSONArray searchSingle(String q, String src, int limit) {
+        try {
+            if ("netease".equals(src)) return searchNetease(q, limit);
+            if ("qq".equals(src)) return searchQq(q, limit);
+            if ("kuwo".equals(src)) return searchKuwo(q, limit);
+            if ("navidrome".equals(src)) return searchNavidrome(q, limit);
+        } catch (Throwable t) {
+            L.w("MusicAgent searchSingle 失败 src=" + src + ": " + t.getMessage());
+        }
+        return new JSONArray();
+    }
+
+    private static JSONArray searchNetease(String q, int limit) throws Exception {
+        String mode = ConfigAgent.str("music.netease.mode", "device");
+        String api = normBase(ConfigAgent.getStr("music.netease.api"));
+        String ck = ConfigAgent.getStr("music.netease.cookie");
+        JSONObject res;
+        if ("docker".equals(mode) && api.length() > 0) {
+            res = dockerGet(api + "/cloudsearch?keywords=" + TlsHttp.urlEnc(q) + "&type=1&limit=" + limit, ck);
+        } else {
+            res = NetEaseDirect.search(q, 1, limit, 0, ck);
+        }
+        JSONArray out = new JSONArray();
+        JSONObject r = res == null ? null : res.optJSONObject("result");
+        JSONArray songs = r == null ? null : r.optJSONArray("songs");
+        if (songs == null) return out;
+        for (int i = 0; i < songs.length(); i++) {
+            JSONObject s = songs.optJSONObject(i);
+            if (s == null) continue;
+            out.put(normalizeNeteaseTrack(s));
+        }
+        return out;
+    }
+
+    private static JSONObject normalizeNeteaseTrack(JSONObject s) {
+        JSONObject o = J.obj();
+        String id = String.valueOf(s.optLong("id", 0L));
+        if ("0".equals(id)) id = s.optString("id", "");
+        J.put(o, "id", id);
+        J.put(o, "title", s.optString("name", ""));
+        JSONArray ars = s.optJSONArray("ar");
+        if (ars == null) ars = s.optJSONArray("artists");
+        J.put(o, "artist", joinNames(ars, "name"));
+        JSONObject al = s.optJSONObject("al");
+        if (al == null) al = s.optJSONObject("album");
+        J.put(o, "album", al == null ? "" : al.optString("name", ""));
+        J.put(o, "pic", al == null ? "" : al.optString("picUrl", ""));
+        int dt = s.optInt("dt", s.optInt("duration", 0));
+        if (dt > 0) J.put(o, "duration", Integer.valueOf(dt / 1000));
+        J.put(o, "source", "netease");
+        J.put(o, "sourceName", "网易云");
+        return o;
+    }
+
+    private static JSONArray searchQq(String q, int limit) throws Exception {
+        String mode = ConfigAgent.str("music.qq.mode", "device");
+        String api = normBase(ConfigAgent.getStr("music.qq.api"));
+        String ck = ConfigAgent.getStr("music.qq.cookie");
+        JSONArray list = null;
+        if ("docker".equals(mode) && api.length() > 0) {
+            JSONObject res = dockerGet(api + "/search/general_search?keyword="
+                    + TlsHttp.urlEnc(q) + "&page=1&limit=" + limit, "");
+            JSONObject d = res == null ? null : res.optJSONObject("data");
+            JSONObject song = d == null ? null : d.optJSONObject("song");
+            list = song == null ? null : song.optJSONArray("items");
+            if (list == null && d != null) list = d.optJSONArray("list");
+        }
+        if (list == null || list.length() == 0) {
+            JSONObject res = QqDirect.search(q, limit, ck);
+            JSONObject d = res == null ? null : res.optJSONObject("data");
+            JSONObject song = d == null ? null : d.optJSONObject("song");
+            list = song == null ? null : song.optJSONArray("items");
+        }
+        JSONArray out = new JSONArray();
+        if (list == null) return out;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject s = list.optJSONObject(i);
+            if (s != null) out.put(normalizeQqTrack(s));
+        }
+        return out;
+    }
+
+    private static JSONObject normalizeQqTrack(JSONObject s) {
+        JSONObject o = J.obj();
+        String mid = s.optString("mid", s.optString("songmid", ""));
+        String mmid = s.optString("strMediaMid", "");
+        if (mmid.length() == 0 && s.optJSONObject("file") != null) {
+            mmid = s.optJSONObject("file").optString("media_mid", "");
+        }
+        if (mmid.length() == 0) mmid = mid;
+
+        String title = s.optString("title", s.optString("name", s.optString("songname", "")));
+        JSONArray singers = s.optJSONArray("singer");
+        String artist = joinNames(singers, "name");
+        if (artist.length() == 0) artist = s.optString("singername", "");
+
+        String album = s.optString("albumname", "");
+        String alMid = s.optString("albummid", "");
+        JSONObject alObj = s.optJSONObject("album");
+        if (alObj != null) {
+            if (album.length() == 0) album = alObj.optString("name", "");
+            if (alMid.length() == 0) alMid = alObj.optString("mid", "");
+        }
+        String pic = alMid.length() > 0
+                ? "https://y.gtimg.cn/music/photo_new/T002R300x300M000" + alMid + ".jpg"
+                : "";
+        J.put(o, "id", mid);
+        J.put(o, "mid", mid);
+        J.put(o, "mmid", mmid);
+        J.put(o, "title", title);
+        J.put(o, "artist", artist);
+        J.put(o, "album", album);
+        J.put(o, "pic", pic);
+        int interval = s.optInt("interval", 0);
+        if (interval > 0) J.put(o, "duration", Integer.valueOf(interval));
+        J.put(o, "source", "qq");
+        J.put(o, "sourceName", "QQ音乐");
+        return o;
+    }
+
+    private static JSONArray searchKuwo(String q, int limit) throws Exception {
+        String url = "http://search.kuwo.cn/r.s?all=" + TlsHttp.urlEnc(q)
+                + "&ft=music&itemset=web_2013&client=kt&pn=0&rn=" + limit
+                + "&rformat=json&encoding=utf8&vipver=1";
+        TlsHttp.Resp r = TlsHttp.get(url, null, "", true);
+        String txt = r.text().trim();
+        JSONArray out = new JSONArray();
+        if (txt.length() == 0) return out;
+        // 酷我旧接口返回单引号 JSON（{'abslist':[...]}），替换成标准双引号后再解析
+        String norm = txt.replace('\'', '"');
+        JSONObject raw = new JSONObject(norm);
+        JSONArray list = raw.optJSONArray("abslist");
+        if (list == null) return out;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject s = list.optJSONObject(i);
+            if (s == null) continue;
+            String rid = s.optString("MUSICRID", s.optString("DC_TARGETID", "")).replace("MUSIC_", "").trim();
+            if (rid.length() == 0) continue;
+            JSONObject o = J.obj();
+            J.put(o, "id", rid);
+            J.put(o, "title", unescapeHtml(s.optString("SONGNAME", s.optString("NAME", ""))));
+            J.put(o, "artist", unescapeHtml(s.optString("ARTIST", "")));
+            J.put(o, "album", unescapeHtml(s.optString("ALBUM", "")));
+            J.put(o, "pic", "");
+            int dur = parseIntSafe(s.optString("DURATION", "0"), 0);
+            if (dur > 0) J.put(o, "duration", Integer.valueOf(dur));
+            J.put(o, "source", "kuwo");
+            J.put(o, "sourceName", "酷我");
+            out.put(o);
+        }
+        return out;
+    }
+
+    private static JSONArray searchNavidrome(String q, int limit) throws Exception {
+        String url = subsonicUrl("search3.view", "&query=" + TlsHttp.urlEnc(q)
+                + "&songCount=" + limit + "&artistCount=0&albumCount=0");
+        if (url.length() == 0) return new JSONArray();
+        TlsHttp.Resp r = TlsHttp.get(url, null, "", true);
+        JSONObject root = new JSONObject(r.text());
+        JSONObject sub = root.optJSONObject("subsonic-response");
+        JSONObject sr3 = sub == null ? null : sub.optJSONObject("searchResult3");
+        JSONArray songs = sr3 == null ? null : sr3.optJSONArray("song");
+        JSONArray out = new JSONArray();
+        if (songs == null) return out;
+        for (int i = 0; i < songs.length(); i++) {
+            JSONObject s = songs.optJSONObject(i);
+            if (s != null) out.put(normalizeSubsonicTrack(s));
+        }
+        return out;
+    }
+
+    private static JSONObject normalizeSubsonicTrack(JSONObject s) {
+        JSONObject o = J.obj();
+        String id = s.optString("id", "");
+        J.put(o, "id", id);
+        J.put(o, "title", s.optString("title", ""));
+        J.put(o, "artist", s.optString("artist", ""));
+        J.put(o, "album", s.optString("album", ""));
+        J.put(o, "pic", "");
+        int dur = s.optInt("duration", 0);
+        if (dur > 0) J.put(o, "duration", Integer.valueOf(dur));
+        J.put(o, "source", "navidrome");
+        J.put(o, "sourceName", "Navidrome");
+        String stream = subsonicStreamUrl(id);
+        if (stream.length() > 0) J.put(o, "url", stream);
+        return o;
+    }
+
+    // ==================== 播放地址解析 ====================
+
+    private static JSONArray resolveBatch(JSONArray items, int focusIndex, int cap) {
+        int total = items.length();
+        int start = 0;
+        int end = Math.min(total, cap);
+        if (focusIndex >= end) {
+            start = Math.max(0, focusIndex - 5);
+            end = Math.min(total, start + cap);
+        }
+        final List<JSONObject> slice = new ArrayList<JSONObject>();
+        for (int i = start; i < end; i++) {
+            JSONObject it = items.optJSONObject(i);
+            if (it != null) slice.add(cloneObj(it));
+        }
+        if (slice.isEmpty()) return new JSONArray();
+
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(6, slice.size()));
+        try {
+            List<Future<JSONObject>> futs = new ArrayList<Future<JSONObject>>();
+            for (int i = 0; i < slice.size(); i++) {
+                final JSONObject row = slice.get(i);
+                futs.add(pool.submit(new Callable<JSONObject>() {
+                    @Override
+                    public JSONObject call() {
+                        String u = resolveTrackUrl(row);
+                        if (u.length() == 0) return null;
+                        J.put(row, "url", u);
+                        return row;
+                    }
+                }));
+            }
+            JSONArray out = new JSONArray();
+            for (int i = 0; i < futs.size(); i++) {
+                try {
+                    JSONObject resolved = futs.get(i).get(5500, TimeUnit.MILLISECONDS);
+                    if (resolved != null) out.put(resolved);
+                } catch (Throwable ignore) { }
+            }
+            return out;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    static String resolveTrackUrl(JSONObject item) {
+        if (item == null) return "";
+        String existing = item.optString("url", "").trim();
+        if (existing.startsWith("http://") || existing.startsWith("https://")) {
+            return existing;
+        }
+        String src = item.optString("source", "").trim().toLowerCase();
+        String id = item.optString("id", "").trim();
+        String mid = item.optString("mid", id).trim();
+        String mmid = item.optString("mmid", mid).trim();
+
+        try {
+            if ("netease".equals(src) && id.length() > 0) {
+                return resolveNeteaseUrl(id);
+            }
+            if ("qq".equals(src) && mid.length() > 0) {
+                return resolveQqUrl(mid, mmid);
+            }
+            if ("kuwo".equals(src) && id.length() > 0) {
+                return resolveKuwoUrl(id);
+            }
+            if ("navidrome".equals(src) && id.length() > 0) {
+                return subsonicStreamUrl(id);
+            }
+        } catch (Throwable t) {
+            L.w("resolveTrackUrl 失败 src=" + src + " id=" + id + ": " + t.getMessage());
+        }
+        return "";
+    }
+
+    private static String resolveNeteaseUrl(String id) throws Exception {
+        String mode = ConfigAgent.str("music.netease.mode", "device");
+        String api = normBase(ConfigAgent.getStr("music.netease.api"));
+        String ck = ConfigAgent.getStr("music.netease.cookie");
+        JSONObject res;
+        if ("docker".equals(mode) && api.length() > 0) {
+            res = dockerGet(api + "/song/url/v1?id=" + TlsHttp.urlEnc(id) + "&level=exhigh", ck);
+        } else {
+            res = NetEaseDirect.songUrl(id, "exhigh", ck);
+        }
+        JSONArray data = res == null ? null : res.optJSONArray("data");
+        if (data != null && data.length() > 0) {
+            JSONObject first = data.optJSONObject(0);
+            String u = first == null ? "" : first.optString("url", "").trim();
+            if (u.startsWith("http://") || u.startsWith("https://")) return u;
+        }
+        return "";
+    }
+
+    private static String resolveQqUrl(String mid, String mmid) throws Exception {
+        String mode = ConfigAgent.str("music.qq.mode", "device");
+        String api = normBase(ConfigAgent.getStr("music.qq.api"));
+        String ck = ConfigAgent.getStr("music.qq.cookie");
+
+        String host = "http://ws.stream.qqmusic.qq.com/";
+        if ("docker".equals(mode) && api.length() > 0) {
+            JSONObject cdn = dockerGet(api + "/song/get_cdn_dispatch", "");
+            String sip0 = extractFirstSip(cdn);
+            if (sip0.length() > 0) host = sip0;
+            String[] fts = {"12", "0"};
+            for (int i = 0; i < fts.length; i++) {
+                JSONObject r = dockerGet(api + "/song/" + TlsHttp.urlEnc(mid)
+                        + "/url?file_type=" + fts[i] + "&media_mid=" + TlsHttp.urlEnc(mmid), ck);
+                String purl = extractQqPurl(r);
+                if (purl.length() > 0) return buildQqPlayUrl(host, purl);
+            }
+        }
+        String sipDirect = extractFirstSip(QqDirect.getCdnDispatch());
+        if (sipDirect.length() > 0) host = sipDirect;
+        String[] fts = {"12", "0"};
+        for (int i = 0; i < fts.length; i++) {
+            JSONObject r = QqDirect.songUrl(mid, mmid, fts[i], ck);
+            String purl = extractQqPurl(r);
+            if (purl.length() > 0) return buildQqPlayUrl(host, purl);
+        }
+        return "";
+    }
+
+    private static String resolveKuwoUrl(String id) throws Exception {
+        String[] brs = {"192kmp3", "128kmp3"};
+        for (int i = 0; i < brs.length; i++) {
+            String url = "http://antiserver.kuwo.cn/anti.s?rid=MUSIC_" + TlsHttp.urlEnc(id)
+                    + "&response=url&type=convert_url3&br=" + brs[i];
+            TlsHttp.Resp r = TlsHttp.get(url, null, "", true);
+            String txt = r.text().trim();
+            if (txt.startsWith("{")) {
+                JSONObject o = new JSONObject(txt);
+                String u = o.optString("url", "").trim();
+                if (u.startsWith("http://") || u.startsWith("https://")) return u;
+            } else if (txt.startsWith("http://") || txt.startsWith("https://")) {
+                return txt;
+            }
+        }
+        return "";
+    }
+
+    // ==================== 热榜推荐 ====================
+
+    private static JSONArray fetchHot(String src, String board, int limit) {
+        JSONArray out = new JSONArray();
+        try {
+            if ("netease".equals(src)) {
+                String pid = "new".equals(board) ? "3779629"
+                        : ("soar".equals(board) ? "19723756" : "3778678");
+                out = fetchNeteasePlaylistTracks(pid, limit);
+                if (out.length() == 0) {
+                    JSONObject ns = NetEaseDirect.personalNewSongs(limit, ConfigAgent.getStr("music.netease.cookie"));
+                    JSONArray res = ns == null ? null : ns.optJSONArray("result");
+                    if (res != null) {
+                        for (int i = 0; i < res.length() && out.length() < limit; i++) {
+                            JSONObject item = res.optJSONObject(i);
+                            JSONObject song = item == null ? null : item.optJSONObject("song");
+                            if (song != null) out.put(normalizeNeteaseTrack(song));
+                        }
+                    }
+                }
+            } else if ("qq".equals(src)) {
+                int topId = "new".equals(board) ? 27 : ("soar".equals(board) ? 62 : 26);
+                String url = "https://c.y.qq.com/v8/fcg-bin/fcg_v8_toplist_cp.fcg?topid="
+                        + topId + "&format=json&inCharset=utf8&outCharset=utf-8";
+                Map<String, String> hdrs = new LinkedHashMap<String, String>();
+                hdrs.put("Referer", "https://y.qq.com/");
+                TlsHttp.Resp r = TlsHttp.get(url, hdrs, "", true);
+                JSONObject raw = new JSONObject(r.text());
+                JSONArray sl = raw.optJSONArray("songlist");
+                if (sl != null) {
+                    for (int i = 0; i < sl.length() && out.length() < limit; i++) {
+                        JSONObject row = sl.optJSONObject(i);
+                        JSONObject data = row == null ? null : row.optJSONObject("data");
+                        if (data != null) out.put(normalizeQqTrack(data));
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            L.w("fetchHot 失败 src=" + src + " board=" + board + ": " + t.getMessage());
+        }
+        return out;
+    }
+
+    // ==================== 我的歌单 & 推荐歌单 ====================
+
+    private static JSONObject fetchPlaylists(String src) {
+        JSONObject d = J.obj();
+        J.put(d, "source", src);
+        JSONArray userLists = new JSONArray();
+        JSONArray featured = new JSONArray();
+        String note = "";
+
+        try {
+            if ("navidrome".equals(src)) {
+                String u = subsonicUrl("getPlaylists.view", "");
+                if (u.length() == 0) {
+                    note = "请先在「设备 -> 音源」填好 Navidrome 地址与账密";
+                } else {
+                    TlsHttp.Resp r = TlsHttp.get(u, null, "", true);
+                    JSONObject root = new JSONObject(r.text());
+                    JSONObject sub = root.optJSONObject("subsonic-response");
+                    JSONObject pls = sub == null ? null : sub.optJSONObject("playlists");
+                    JSONArray arr = pls == null ? null : pls.optJSONArray("playlist");
+                    if (arr != null) {
+                        for (int i = 0; i < arr.length(); i++) {
+                            JSONObject p = arr.optJSONObject(i);
+                            if (p == null) continue;
+                            JSONObject row = J.obj();
+                            J.put(row, "id", p.optString("id", ""));
+                            J.put(row, "title", p.optString("name", "未命名歌单"));
+                            J.put(row, "count", Integer.valueOf(p.optInt("songCount", 0)));
+                            J.put(row, "source", "navidrome");
+                            userLists.put(row);
+                        }
+                    }
+                }
+            } else if ("qq".equals(src)) {
+                String uid = ConfigAgent.getStr("auth.qq.uid");
+                String ck = ConfigAgent.getStr("music.qq.cookie");
+                if (uid.length() > 0 && ck.length() > 0) {
+                    String u = "https://c.y.qq.com/rsc/fcgi-bin/fcg_get_created_songlist.fcg?hostuin="
+                            + TlsHttp.urlEnc(uid) + "&format=json&utf8=1";
+                    Map<String, String> hdrs = new LinkedHashMap<String, String>();
+                    hdrs.put("Referer", "https://y.qq.com/");
+                    TlsHttp.Resp r = TlsHttp.get(u, hdrs, "", true);
+                    JSONObject raw = new JSONObject(r.text());
+                    JSONObject data = raw.optJSONObject("data");
+                    JSONArray cl = data == null ? null : data.optJSONArray("cdlist");
+                    if (cl != null) {
+                        for (int i = 0; i < cl.length(); i++) {
+                            JSONObject p = cl.optJSONObject(i);
+                            if (p == null) continue;
+                            String tid = String.valueOf(p.optLong("tid", 0L));
+                            if ("0".equals(tid)) continue;
+                            JSONObject row = J.obj();
+                            J.put(row, "id", tid);
+                            J.put(row, "title", p.optString("dissname", ""));
+                            J.put(row, "count", Integer.valueOf(p.optInt("songnum", 0)));
+                            J.put(row, "pic", p.optString("dir_pic_url2", ""));
+                            J.put(row, "source", "qq");
+                            userLists.put(row);
+                        }
+                    }
+                } else {
+                    note = "在「音源」登录 QQ 音乐后可同步个人歌单";
+                }
+                // QQ 官方热歌/新歌/怀旧榜单作为预设歌单，免登录可直接整单播
+                featured.put(quickPlaylist("toplist:26", "QQ 热歌榜 TOP30", 30, "qq"));
+                featured.put(quickPlaylist("toplist:27", "QQ 新歌榜 TOP30", 30, "qq"));
+                featured.put(quickPlaylist("toplist:62", "QQ 飙升榜 TOP30", 30, "qq"));
+            } else {
+                // NetEase
+                String uid = ConfigAgent.getStr("auth.netease.uid");
+                String ck = ConfigAgent.getStr("music.netease.cookie");
+                String mode = ConfigAgent.str("music.netease.mode", "device");
+                String api = normBase(ConfigAgent.getStr("music.netease.api"));
+                if (ck.length() > 0) {
+                    userLists.put(quickPlaylist("daily", "每日推荐歌曲", 30, "netease"));
+                }
+                if (uid.length() > 0) {
+                    JSONObject res = ("docker".equals(mode) && api.length() > 0)
+                            ? dockerGet(api + "/user/playlist?uid=" + TlsHttp.urlEnc(uid), ck)
+                            : NetEaseDirect.userPlaylists(uid, 30, 0, ck);
+                    JSONArray pl = res == null ? null : res.optJSONArray("playlist");
+                    if (pl != null) {
+                        for (int i = 0; i < pl.length(); i++) {
+                            JSONObject p = pl.optJSONObject(i);
+                            if (p == null) continue;
+                            JSONObject row = J.obj();
+                            J.put(row, "id", String.valueOf(p.optLong("id", 0L)));
+                            J.put(row, "title", p.optString("name", ""));
+                            J.put(row, "count", Integer.valueOf(p.optInt("trackCount", 0)));
+                            J.put(row, "pic", p.optString("coverImgUrl", ""));
+                            J.put(row, "source", "netease");
+                            userLists.put(row);
+                        }
+                    }
+                } else {
+                    note = "在「音源」扫码登录网易云账号后，可同步「我喜欢的音乐」和个人歌单";
+                }
+                JSONObject top = NetEaseDirect.topPlaylists("全部", 8, ck);
+                JSONArray tpl = top == null ? null : top.optJSONArray("playlists");
+                if (tpl != null) {
+                    for (int i = 0; i < tpl.length(); i++) {
+                        JSONObject p = tpl.optJSONObject(i);
+                        if (p == null) continue;
+                        JSONObject row = J.obj();
+                        J.put(row, "id", String.valueOf(p.optLong("id", 0L)));
+                        J.put(row, "title", p.optString("name", ""));
+                        J.put(row, "count", Integer.valueOf(p.optInt("trackCount", 0)));
+                        J.put(row, "pic", p.optString("coverImgUrl", ""));
+                        J.put(row, "source", "netease");
+                        featured.put(row);
+                    }
+                }
+            }
+        } catch (Throwable t) {
+            L.w("fetchPlaylists 失败 src=" + src + ": " + t.getMessage());
+            if (note.length() == 0) note = "获取歌单失败：" + t.getMessage();
+        }
+
+        J.put(d, "userLists", userLists);
+        J.put(d, "featured", featured);
+        J.put(d, "note", note);
+        return d;
+    }
+
+    private static JSONArray fetchPlaylistTracks(String src, String id) {
+        try {
+            if ("navidrome".equals(src)) {
+                String u = subsonicUrl("getPlaylist.view", "&id=" + TlsHttp.urlEnc(id));
+                if (u.length() == 0) return new JSONArray();
+                TlsHttp.Resp r = TlsHttp.get(u, null, "", true);
+                JSONObject root = new JSONObject(r.text());
+                JSONObject sub = root.optJSONObject("subsonic-response");
+                JSONObject pl = sub == null ? null : sub.optJSONObject("playlist");
+                JSONArray entries = pl == null ? null : pl.optJSONArray("entry");
+                JSONArray out = new JSONArray();
+                if (entries != null) {
+                    for (int i = 0; i < entries.length() && i < 60; i++) {
+                        JSONObject e = entries.optJSONObject(i);
+                        if (e != null) out.put(normalizeSubsonicTrack(e));
+                    }
+                }
+                return out;
+            }
+            if ("qq".equals(src)) {
+                if (id.startsWith("toplist:")) {
+                    String tid = id.substring("toplist:".length());
+                    String board = "27".equals(tid) ? "new" : ("62".equals(tid) ? "soar" : "hot");
+                    return fetchHot("qq", board, 30);
+                }
+                String u = "https://c.y.qq.com/qzone/fcg-bin/fcg_ucc_getcdinfo_byids_cp.fcg?type=1&json=1&utf8=1&onlysong=0&new_format=1&disstid="
+                        + TlsHttp.urlEnc(id) + "&format=json";
+                Map<String, String> hdrs = new LinkedHashMap<String, String>();
+                hdrs.put("Referer", "https://y.qq.com/");
+                TlsHttp.Resp r = TlsHttp.get(u, hdrs, "", true);
+                JSONObject raw = new JSONObject(r.text());
+                JSONArray cdlist = raw.optJSONArray("cdlist");
+                JSONObject first = (cdlist != null && cdlist.length() > 0) ? cdlist.optJSONObject(0) : null;
+                JSONArray list = first == null ? null : first.optJSONArray("songlist");
+                JSONArray out = new JSONArray();
+                if (list != null) {
+                    for (int i = 0; i < list.length() && i < 60; i++) {
+                        JSONObject s = list.optJSONObject(i);
+                        if (s != null) out.put(normalizeQqTrack(s));
+                    }
+                }
+                return out;
+            }
+            // NetEase
+            if ("daily".equals(id)) {
+                String ck = ConfigAgent.getStr("music.netease.cookie");
+                JSONObject res = NetEaseDirect.recommendSongs(ck);
+                JSONObject data = res == null ? null : res.optJSONObject("data");
+                JSONArray ds = data == null ? null : data.optJSONArray("dailySongs");
+                JSONArray out = new JSONArray();
+                if (ds != null) {
+                    for (int i = 0; i < ds.length() && i < 60; i++) {
+                        JSONObject s = ds.optJSONObject(i);
+                        if (s != null) out.put(normalizeNeteaseTrack(s));
+                    }
+                }
+                return out;
+            }
+            return fetchNeteasePlaylistTracks(id, 50);
+        } catch (Throwable t) {
+            L.w("fetchPlaylistTracks 失败 src=" + src + " id=" + id + ": " + t.getMessage());
+            return new JSONArray();
+        }
+    }
+
+    private static JSONArray fetchNeteasePlaylistTracks(String pid, int limit) throws Exception {
+        String mode = ConfigAgent.str("music.netease.mode", "device");
+        String api = normBase(ConfigAgent.getStr("music.netease.api"));
+        String ck = ConfigAgent.getStr("music.netease.cookie");
+        JSONArray out = new JSONArray();
+        if ("docker".equals(mode) && api.length() > 0) {
+            JSONObject r = dockerGet(api + "/playlist/track/all?id=" + TlsHttp.urlEnc(pid) + "&limit=" + limit, ck);
+            JSONArray songs = r == null ? null : r.optJSONArray("songs");
+            if (songs != null) {
+                for (int i = 0; i < songs.length() && out.length() < limit; i++) {
+                    JSONObject s = songs.optJSONObject(i);
+                    if (s != null) out.put(normalizeNeteaseTrack(s));
+                }
+                return out;
+            }
+        }
+        JSONObject det = NetEaseDirect.playlistDetail(pid, ck);
+        JSONObject pl = det == null ? null : det.optJSONObject("playlist");
+        JSONArray tracks = pl == null ? null : pl.optJSONArray("tracks");
+        if (tracks != null) {
+            for (int i = 0; i < tracks.length() && out.length() < limit; i++) {
+                JSONObject s = tracks.optJSONObject(i);
+                if (s != null) out.put(normalizeNeteaseTrack(s));
+            }
+        }
+        return out;
+    }
+
+    // ==================== 歌词抓取 ====================
+
+    private static JSONObject fetchLyrics(String title, String artist, String src, String id) {
+        JSONObject d = J.obj();
+        JSONArray lines = new JSONArray();
+        String matchedId = id;
+        String cover = "";
+        try {
+            String ck = ConfigAgent.getStr("music.netease.cookie");
+            if (!"netease".equals(src) || matchedId.length() == 0 || !isDigits(matchedId)) {
+                String q = (title + " " + artist).trim();
+                if (q.length() > 0) {
+                    JSONArray hits = searchNetease(q, 3);
+                    if (hits.length() > 0) {
+                        JSONObject best = hits.optJSONObject(0);
+                        matchedId = best.optString("id", "");
+                        cover = best.optString("pic", "");
+                    }
+                }
+            }
+            if (matchedId.length() > 0 && isDigits(matchedId)) {
+                String u = "https://music.163.com/api/song/lyric?id=" + TlsHttp.urlEnc(matchedId) + "&lv=1&tv=-1";
+                Map<String, String> hdrs = new LinkedHashMap<String, String>();
+                hdrs.put("Referer", "https://music.163.com/");
+                TlsHttp.Resp r = TlsHttp.get(u, hdrs, ck, true);
+                JSONObject raw = new JSONObject(r.text());
+                JSONObject lrcObj = raw.optJSONObject("lrc");
+                String lrcTxt = lrcObj == null ? "" : lrcObj.optString("lyric", "");
+                if (lrcTxt.length() > 0) {
+                    parseLrcLines(lrcTxt, lines);
+                }
+            }
+        } catch (Throwable t) {
+            L.w("fetchLyrics 失败: " + t.getMessage());
+        }
+        J.put(d, "lines", lines);
+        J.put(d, "cover", cover);
+        J.put(d, "count", Integer.valueOf(lines.length()));
+        return d;
+    }
+
+    private static void parseLrcLines(String raw, JSONArray out) {
+        String[] rows = raw.split("\\r?\\n");
+        for (int i = 0; i < rows.length; i++) {
+            String line = rows[i].trim();
+            if (line.length() == 0) continue;
+            int idx = 0;
+            List<Integer> times = new ArrayList<Integer>();
+            while (idx < line.length() && line.charAt(idx) == '[') {
+                int close = line.indexOf(']', idx);
+                if (close < 0) break;
+                String tag = line.substring(idx + 1, close);
+                int ms = parseLrcTagMs(tag);
+                if (ms >= 0) times.add(Integer.valueOf(ms));
+                idx = close + 1;
+            }
+            String text = line.substring(idx).trim();
+            if (times.isEmpty() || text.length() == 0) continue;
+            for (int j = 0; j < times.size(); j++) {
+                JSONObject o = J.obj();
+                J.put(o, "t", times.get(j));
+                J.put(o, "txt", text);
+                out.put(o);
+            }
+        }
+    }
+
+    private static int parseLrcTagMs(String tag) {
+        int col = tag.indexOf(':');
+        if (col <= 0) return -1;
+        try {
+            int min = Integer.parseInt(tag.substring(0, col).trim());
+            double sec = Double.parseDouble(tag.substring(col + 1).trim());
+            return (int) Math.round((min * 60.0 + sec) * 1000.0);
+        } catch (Throwable t) {
+            return -1;
+        }
+    }
+
+    // ==================== 睡眠定时 ====================
+
+    private static void setSleepTimer(int minutes, final boolean offLight) {
+        synchronized (SLEEP_LOCK) {
+            if (sleepTimer != null) {
+                sleepTimer.cancel();
+                sleepTimer = null;
+            }
+            if (minutes <= 0) {
+                sleepEndAtMs = 0L;
+                sleepOffLight = false;
+                return;
+            }
+            long delayMs = minutes * 60L * 1000L;
+            sleepEndAtMs = System.currentTimeMillis() + delayMs;
+            sleepOffLight = offLight;
+            sleepTimer = new Timer("hub-sleep-timer", true);
+            sleepTimer.schedule(new TimerTask() {
+                @Override
+                public void run() {
+                    synchronized (SLEEP_LOCK) {
+                        sleepEndAtMs = 0L;
+                        sleepTimer = null;
+                    }
+                    L.i("睡眠定时触发：暂停播放" + (offLight ? " 并关闭氛围灯" : ""));
+                    try { PCtl.pause(); } catch (Throwable ignore) { }
+                    if (offLight) {
+                        try { LightAgent.power(false); } catch (Throwable ignore) { }
+                    }
+                }
+            }, delayMs);
+        }
+    }
+
+    private static JSONObject sleepSnapshot() {
+        JSONObject d = J.obj();
+        long end = sleepEndAtMs;
+        long remMs = end > 0 ? Math.max(0L, end - System.currentTimeMillis()) : 0L;
+        if (end > 0 && remMs == 0L) sleepEndAtMs = 0L;
+        J.put(d, "active", Boolean.valueOf(remMs > 0));
+        J.put(d, "remainingSec", Long.valueOf(remMs / 1000L));
+        J.put(d, "offLight", Boolean.valueOf(sleepOffLight));
+        return d;
+    }
+
+    // ==================== 通用辅助 ====================
+
+    private static JSONObject dockerGet(String fullUrl, String cookie) {
+        try {
+            TlsHttp.Resp r = TlsHttp.get(fullUrl, null, cookie == null ? "" : cookie, true);
+            String txt = r.text().trim();
+            return txt.length() == 0 ? null : new JSONObject(txt);
+        } catch (Throwable t) {
+            L.w("Docker API 请求失败 url=" + fullUrl + ": " + t.getMessage());
+            return null;
+        }
+    }
+
+    private static String subsonicUrl(String endpoint, String extraParams) {
+        String base = normBase(ConfigAgent.getStr("music.local.url"));
+        String user = ConfigAgent.getStr("music.local.user");
+        String pass = ConfigAgent.getStr("music.local.pass");
+        if (base.length() == 0 || user.length() == 0) return "";
+        String salt = "r1h" + (System.currentTimeMillis() % 100000);
+        String token = md5Hex(pass + salt);
+        return base + "/rest/" + endpoint
+                + "?u=" + TlsHttp.urlEnc(user)
+                + "&t=" + token
+                + "&s=" + salt
+                + "&v=1.16.1&c=r1hub&f=json"
+                + (extraParams == null ? "" : extraParams);
+    }
+
+    private static String subsonicStreamUrl(String id) {
+        String br = ConfigAgent.str("music.local.bitrate", "192");
+        return subsonicUrl("stream.view", "&id=" + TlsHttp.urlEnc(id) + "&format=mp3&maxBitRate=" + TlsHttp.urlEnc(br));
+    }
+
+    private static String md5Hex(String s) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("MD5");
+            byte[] dig = md.digest((s == null ? "" : s).getBytes("UTF-8"));
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < dig.length; i++) {
+                int v = dig[i] & 0xFF;
+                if (v < 16) sb.append('0');
+                sb.append(Integer.toHexString(v));
+            }
+            return sb.toString();
+        } catch (Throwable t) {
+            return "";
+        }
+    }
+
+    private static JSONObject quickPlaylist(String id, String title, int count, String src) {
+        JSONObject row = J.obj();
+        J.put(row, "id", id);
+        J.put(row, "title", title);
+        J.put(row, "count", Integer.valueOf(count));
+        J.put(row, "source", src);
+        return row;
+    }
+
+    private static String extractFirstSip(JSONObject cdn) {
+        if (cdn == null) return "";
+        JSONObject data = cdn.optJSONObject("data");
+        JSONArray sip = data == null ? null : data.optJSONArray("sip");
+        if (sip != null && sip.length() > 0) return sip.optString(0, "").trim();
+        return "";
+    }
+
+    private static String extractQqPurl(JSONObject r) {
+        if (r == null) return "";
+        JSONObject d = r.optJSONObject("data");
+        JSONArray arr = d == null ? null : d.optJSONArray("data");
+        if (arr != null && arr.length() > 0) {
+            JSONObject first = arr.optJSONObject(0);
+            if (first != null) return first.optString("purl", "").trim();
+        }
+        return "";
+    }
+
+    private static String buildQqPlayUrl(String host, String purl) {
+        if (purl.startsWith("http://") || purl.startsWith("https://")) return purl;
+        if (!host.endsWith("/")) host += "/";
+        while (purl.startsWith("/")) purl = purl.substring(1);
+        return host + purl;
+    }
+
+    private static String joinNames(JSONArray arr, String field) {
+        if (arr == null || arr.length() == 0) return "";
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            String n = o == null ? "" : o.optString(field, "").trim();
+            if (n.length() > 0) {
+                if (sb.length() > 0) sb.append(" / ");
+                sb.append(n);
+            }
+        }
+        return sb.toString();
+    }
+
+    private static JSONArray sliceArr(JSONArray src, int limit) {
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < src.length() && i < limit; i++) {
+            out.put(src.opt(i));
+        }
+        return out;
+    }
+
+    private static JSONObject cloneObj(JSONObject src) {
+        if (src == null) return J.obj();
+        try { return new JSONObject(src.toString()); }
+        catch (Throwable t) { return src; }
+    }
+
+    private static String unescapeHtml(String s) {
+        if (s == null) return "";
+        return s.replace("&amp;", "&").replace("&quot;", "\"").replace("&apos;", "'")
+                .replace("&lt;", "<").replace("&gt;", ">").replace("&nbsp;", " ");
+    }
+
+    private static String normBase(String u) {
+        if (u == null) return "";
+        String s = u.trim();
+        if (s.length() == 0) return "";
+        if (!s.startsWith("http://") && !s.startsWith("https://")) s = "http://" + s;
+        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        return s;
+    }
+
+    private static boolean isDigits(String s) {
+        if (s == null || s.length() == 0) return false;
+        for (int i = 0; i < s.length(); i++) {
+            if (!Character.isDigit(s.charAt(i))) return false;
+        }
+        return true;
+    }
+
+    private static int parseIntSafe(String s, int defVal) {
+        try { return Integer.parseInt(s.trim()); } catch (Throwable t) { return defVal; }
+    }
+
+    private static int clamp(int v, int lo, int hi) {
+        if (v < lo) return lo;
+        if (v > hi) return hi;
+        return v;
+    }
+}

@@ -1,0 +1,1027 @@
+/* R1 控制台 · WebUI
+   目标设备是 Android 5.1 WebView + 现代手机与 PC 浏览器：只用 flex，不用 grid；
+   CSS 变量提供深色/浅色/跟随系统三档主题切换，同时保留实体色兜底。 */
+
+:root {
+  --bg: #0D1017;
+  --bg-glow: #192234;
+  --surface: #171B24;
+  --surface-2: #12151A;
+  --surface-hover: #232830;
+  --bar-bg: #131720;
+  --topbar-bg: rgba(16,20,28,.94);
+  --border: #252C3A;
+  --border-sub: #232830;
+  --text: #EBF0F5;
+  --text-2: #B0B8C5;
+  --muted: #8794A6;
+  --primary: #4C8DFF;
+  --primary-soft: rgba(76,141,255,.16);
+  --lrc-bg: rgba(20,25,36,.92);
+  --term-bg: #0B0E14;
+  --term-fg: #C5D1E3;
+  --shadow: 0 4px 16px rgba(0,0,0,.22);
+}
+
+html[data-theme="light"] {
+  --bg: #F3F6FA;
+  --bg-glow: #E6EFFA;
+  --surface: #FFFFFF;
+  --surface-2: #F7F9FC;
+  --surface-hover: #EDF2F8;
+  --bar-bg: #FFFFFF;
+  --topbar-bg: rgba(255,255,255,.94);
+  --border: #E2E8F0;
+  --border-sub: #EDF2F7;
+  --text: #1A2230;
+  --text-2: #4A5568;
+  --muted: #718096;
+  --primary: #1976D2;
+  --primary-soft: rgba(25,118,210,.11);
+  --lrc-bg: rgba(255,255,255,.95);
+  --term-bg: #18202C;
+  --term-fg: #E2E8F0;
+  --shadow: 0 4px 18px rgba(15,23,42,.06);
+}
+
+@media (prefers-color-scheme: light) {
+  html[data-theme="auto"] {
+    --bg: #F3F6FA;
+    --bg-glow: #E6EFFA;
+    --surface: #FFFFFF;
+    --surface-2: #F7F9FC;
+    --surface-hover: #EDF2F8;
+    --bar-bg: #FFFFFF;
+    --topbar-bg: rgba(255,255,255,.94);
+    --border: #E2E8F0;
+    --border-sub: #EDF2F7;
+    --text: #1A2230;
+    --text-2: #4A5568;
+    --muted: #718096;
+    --primary: #1976D2;
+    --primary-soft: rgba(25,118,210,.11);
+    --lrc-bg: rgba(255,255,255,.95);
+    --term-bg: #18202C;
+    --term-fg: #E2E8F0;
+    --shadow: 0 4px 18px rgba(15,23,42,.06);
+  }
+}
+
+* { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+html, body {
+  margin: 0; padding: 0; height: 100%;
+  background: #0D1017; background: var(--bg);
+  color: #EBF0F5; color: var(--text);
+  font: 14px/1.45 -apple-system, "PingFang SC", "Noto Sans CJK SC", system-ui, sans-serif;
+  -webkit-text-size-adjust: 100%;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+body { overflow-x: hidden; }
+
+#app {
+  width: 100%;
+  max-width: 520px;
+  margin: 0 auto;
+  height: 100%;
+  overflow: hidden;
+  background: #0E1118; background: var(--bg);
+  background-image: -webkit-radial-gradient(50% 0%, circle, var(--bg-glow) 0%, var(--bg) 65%);
+  background-image: radial-gradient(circle at 50% 0%, var(--bg-glow) 0%, var(--bg) 65%);
+  display: -webkit-box; display: flex;
+  -webkit-box-orient: vertical; flex-direction: column;
+}
+
+/* ---------------- 顶栏 ---------------- */
+.topbar {
+  position: -webkit-sticky; position: sticky; top: 0; z-index: 20;
+  display: -webkit-box; display: flex;
+  align-items: center;
+  padding: 12px 16px 10px;
+  background: rgba(16,20,28,.96); background: var(--topbar-bg);
+  border-bottom: 1px solid #1E2532; border-bottom-color: var(--border);
+  flex: none;
+}
+.embedApp .topbar { display: none; }
+.devname { -webkit-box-flex: 1; flex: 1; font-size: 15px; font-weight: 600; letter-spacing: .2px; }
+.ver {
+  font-size: 11px; color: #8794A6; color: var(--muted);
+  background: var(--primary-soft); padding: 2px 8px; border-radius: 10px;
+}
+.themeBtn {
+  margin-left: 8px; width: 30px; height: 30px; border-radius: 9px;
+  border: 1px solid var(--border); background: var(--surface);
+  color: var(--text); font-size: 14px; line-height: 1; cursor: pointer;
+  display: -webkit-box; display: flex; align-items: center; justify-content: center;
+}
+.themeBtn:active { opacity: .65; }
+.railLogo { display: none; }
+.dot {
+  width: 8px; height: 8px; border-radius: 50%;
+  margin-right: 8px; background: #767D87; flex: none;
+}
+.dot.on { background: #34C759; box-shadow: 0 0 8px rgba(52,199,89,.75); }
+.dot.off { background: #FF453A; }
+
+/* ---------------- 分页 ---------------- */
+#pages {
+  -webkit-box-flex: 1; flex: 1;
+  position: relative; overflow: hidden; min-height: 0;
+  width: 100%;
+}
+.page {
+  display: none;
+  position: absolute; left: 0; right: 0; top: 0; bottom: 0;
+  overflow-y: auto; overflow-x: hidden; -webkit-overflow-scrolling: touch;
+  padding: 14px 14px 20px;
+  /* ★ 绝对定位元素的宽度必须由 left/right 决定，不要再写 width:100%，
+     否则加上 padding 后总宽超父级，把整个 body 撑宽 → tabbar 溢出。 */
+}
+.page.active { display: block; }
+
+/* ---------------- 底部 Tab 栏 ---------------- */
+.tabbar {
+  flex: none;
+  display: -webkit-box; display: flex;
+  background: #131720; background: var(--bar-bg);
+  border-top: 1px solid #202736; border-top-color: var(--border);
+  padding: 6px 6px 8px;
+  width: 100%;
+  max-width: 100%;
+  overflow: hidden;
+}
+.tab {
+  -webkit-box-flex: 1; flex: 1 1 0;
+  min-width: 0;
+  display: -webkit-box; display: flex;
+  -webkit-box-orient: vertical; flex-direction: column;
+  align-items: center; justify-content: center;
+  padding: 4px 0; cursor: pointer;
+  color: #7D8796; color: var(--muted); font-size: 11px;
+  border-radius: 10px;
+  transition: color .15s, background .15s;
+  white-space: nowrap;
+}
+.tab .ti {
+  font-size: 18px; line-height: 1.15; display: block;
+  padding: 2px 12px; border-radius: 12px;
+}
+.tab .tl { display: block; margin-top: 2px; font-weight: 500; }
+.tab.active { color: #6AA3FF; color: var(--primary); }
+.tab.active .ti { background: var(--primary-soft); color: var(--primary); }
+.tab:active { opacity: .6; }
+
+/* ---------------- 卡片 ---------------- */
+.card {
+  background: #171B24; background: var(--surface);
+  border: 1px solid #252C3A; border-color: var(--border);
+  border-radius: 16px;
+  padding: 15px;
+  margin-bottom: 12px;
+  box-shadow: var(--shadow);
+}
+.card:last-child { margin-bottom: 0; }
+.hd {
+  display: -webkit-box; display: flex; align-items: center;
+  font-size: 13.5px; font-weight: 600; color: #D0D7E2; color: var(--text);
+  margin-bottom: 10px;
+}
+/* 标题行里的开关统一推到最右边 —— 否则会紧贴文字，
+   与蓝牙/音效页那种「左标题右开关」的观感不一致。 */
+.hd .sw { margin-left: auto; }
+.hdTag {
+  margin-left: auto; font-size: 11px; font-weight: 500; color: var(--muted);
+}
+
+/* ==================== 音乐页（唱片机） ==================== */
+#pg-music {
+  display: none;
+  -webkit-box-orient: vertical; flex-direction: column;
+  overflow: hidden;
+}
+#pg-music.active { display: -webkit-box; display: flex; }
+
+.musicStage {
+  -webkit-box-flex: 1; flex: 1; min-height: 0;
+  display: -webkit-box; display: flex;
+  -webkit-box-orient: vertical; flex-direction: column;
+}
+.playerDock { flex: none; width: 100%; }
+
+.np { text-align: center; padding: 4px 0 2px; flex: none; }
+.np-title {
+  font-size: 20px; font-weight: 700; color: #F5F7FA; color: var(--text); letter-spacing: .2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.np-sub {
+  font-size: 12.5px; color: #8792A2; color: var(--muted); margin-top: 4px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.np-pills {
+  display: -webkit-box; display: flex;
+  justify-content: center; -webkit-box-pack: center;
+  gap: 8px; margin-top: 8px;
+}
+.pillBtn {
+  background: var(--primary-soft);
+  border: 1px solid var(--border);
+  color: var(--text-2); border-radius: 14px;
+  padding: 3px 11px; font-size: 11px; font-family: inherit;
+  cursor: pointer;
+}
+.pillBtn.on {
+  background: var(--primary-soft); border-color: var(--primary); color: var(--primary);
+}
+.pillBtn.warn {
+  background: rgba(255,159,10,.14); border-color: rgba(255,159,10,.4); color: #FFBD59;
+}
+
+.disc-wrap {
+  position: relative;
+  -webkit-box-flex: 1; flex: 1;
+  display: -webkit-box; display: flex;
+  align-items: center; justify-content: center;
+  padding: 8px 0;
+  min-height: 200px;
+}
+.disc {
+  position: relative;
+  width: 204px; height: 204px; border-radius: 50%;
+  background: #11141B;
+  background-image: -webkit-radial-gradient(center, circle, #202736 0%, #11141B 52%, #191E2A 54%, #0C0F14 100%);
+  background-image: radial-gradient(circle, #202736 0%, #11141B 52%, #191E2A 54%, #0C0F14 100%);
+  box-shadow: 0 10px 30px rgba(0,0,0,.6), inset 0 0 0 2px rgba(255,255,255,.06);
+  display: -webkit-box; display: flex;
+  align-items: center; justify-content: center;
+  cursor: pointer;
+  transition: box-shadow .35s;
+}
+.disc.playing {
+  box-shadow: 0 10px 36px rgba(76,141,255,.24), 0 8px 26px rgba(0,0,0,.62), inset 0 0 0 2px rgba(76,141,255,.25);
+}
+.disc-ring {
+  position: absolute; left: 16px; top: 16px; right: 16px; bottom: 16px;
+  border-radius: 50%;
+  border: 1px solid rgba(120,165,255,.14);
+}
+.disc-ring.ring2 {
+  left: 38px; top: 38px; right: 38px; bottom: 38px;
+  border-color: rgba(120,165,255,.10);
+}
+.disc-cover {
+  position: absolute; width: 108px; height: 108px; border-radius: 50%;
+  object-fit: cover; z-index: 2;
+  border: 2px solid rgba(255,255,255,.14);
+}
+.disc-btn {
+  width: 62px; height: 62px; border-radius: 50%;
+  background: #274372;
+  display: -webkit-box; display: flex;
+  align-items: center; justify-content: center;
+  font-size: 24px; color: #B4CEF7;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.08);
+  position: relative; z-index: 1;
+}
+.disc.playing .disc-btn { background: #4C8DFF; color: #fff; }
+.lrcBox {
+  position: absolute; left: 6px; right: 6px; top: 6px; bottom: 6px;
+  background: rgba(20,25,36,.88); background: var(--lrc-bg);
+  border: 1px solid var(--border);
+  border-radius: 16px;
+  padding: 14px 12px;
+  overflow-y: auto; -webkit-overflow-scrolling: touch;
+  text-align: center;
+  z-index: 5;
+}
+.lrcLine {
+  padding: 6px 4px; font-size: 13px; color: var(--muted); line-height: 1.5;
+  transition: color .2s;
+}
+.lrcLine.on { color: var(--text); font-size: 15px; font-weight: 600; }
+.lrcEmpty { color: #7D8798; font-size: 12.5px; padding-top: 68px; }
+/* 播放时唱臂压下去（下移 + 加深），兄弟选择器跨不过 .disc-wrap，改用父级标记 */
+.disc-wrap.playing .tonearm { top: 26px; opacity: .9; }
+.tonearm { transition: top .3s, opacity .3s; }
+
+/* 唱臂：从唱片右上方斜插进盘面，模拟唱针搭在唱片上的样子。
+   ★ 基准是 .disc-wrap，用百分比 + 负偏移让它与 200px 唱片咬合，
+     不能像之前那样 margin-right:-128px 飘在盘外。 */
+.tonearm {
+  position: absolute;
+  left: 50%; top: 50%;
+  width: 78px; height: 44px;
+  margin-left: 10px;     /* 从盘心往右 */
+  margin-top: -118px;    /* 从盘心往上，落在唱片右上象限 */
+  border-right: 3px solid #9098A3;
+  border-top: 3px solid transparent;
+  border-radius: 0 12px 0 0;
+  transform: rotate(28deg);
+  transform-origin: right top;
+  opacity: .6;
+  pointer-events: none;
+}
+.tonearm:before {
+  content: ""; position: absolute; right: -8px; top: -8px;
+  width: 14px; height: 14px; border-radius: 50%; background: #9098A3;
+}
+.tonearm:after {
+  content: ""; position: absolute; right: -7px; bottom: -9px;
+  width: 13px; height: 11px; border-radius: 2px; background: #CFD5DC;
+}
+
+/* 进度 */
+.prog {
+  display: -webkit-box; display: flex; align-items: center;
+  font-size: 11px; color: #6E7681; padding: 6px 2px 0;
+  flex: none;
+}
+.prog .bar { -webkit-box-flex: 1; flex: 1; margin: 0 10px; }
+.bar {
+  height: 3px; border-radius: 2px; background: #262B33; position: relative;
+  cursor: pointer; touch-action: none;
+}
+.bar i {
+  position: absolute; left: 0; top: 0; height: 100%; width: 0;
+  border-radius: 2px; background: #4C8DFF; display: block;
+}
+
+/* 控制条：左(模式/收藏) — 中(上一首/主播放/下一首 严格居中) — 右(列表/更多) */
+.ctrl {
+  display: -webkit-box; display: flex; align-items: center;
+  width: 100%; max-width: 560px; margin: 12px auto 6px;
+  flex: none;
+}
+.ctrlSide {
+  -webkit-box-flex: 1; flex: 1 1 0; min-width: 0;
+  display: -webkit-box; display: flex; align-items: center; gap: 4px;
+}
+.ctrlSide.left { justify-content: flex-start; -webkit-box-pack: start; }
+.ctrlSide.right { justify-content: flex-end; -webkit-box-pack: end; }
+.ctrlCenter {
+  flex: none;
+  display: -webkit-box; display: flex; align-items: center; justify-content: center;
+}
+.ico {
+  background: transparent; border: 0; color: var(--text);
+  font-size: 19px; line-height: 1; padding: 8px;
+  border-radius: 10px; cursor: pointer; font-family: inherit;
+  display: -webkit-inline-box; display: inline-flex;
+  align-items: center; justify-content: center;
+}
+.ico:active { opacity: .55; }
+.ico.sm { font-size: 12.5px; color: var(--muted); padding: 7px 8px; min-width: 34px; }
+.ico.favOn { color: #FF4D4F; }
+.ico.main {
+  font-size: 22px; background: #FF3B30;
+  background-image: -webkit-linear-gradient(135deg, #FF5147 0%, #E02E24 100%);
+  background-image: linear-gradient(135deg, #FF5147 0%, #E02E24 100%);
+  color: #fff;
+  width: 52px; height: 52px; border-radius: 26px; padding: 0;
+  margin: 0 12px;
+  box-shadow: 0 5px 16px rgba(255,59,48,.36);
+}
+.ico.main:active { background: #D9342B; }
+
+.vol {
+  display: -webkit-box; display: flex; align-items: center;
+  margin-top: 8px; padding: 7px 10px; flex: none;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.volIco { font-size: 13px; color: var(--muted); margin-right: 6px; }
+.volStep {
+  width: 26px; height: 26px; border-radius: 7px;
+  border: 1px solid var(--border); background: var(--surface-2);
+  color: var(--text); font-size: 15px; font-weight: 600; line-height: 1;
+  cursor: pointer; flex: none;
+  display: -webkit-box; display: flex; align-items: center; justify-content: center;
+}
+.volStep:active { background: var(--primary-soft); color: var(--primary); }
+.vol .bar { -webkit-box-flex: 1; flex: 1; margin: 0 8px; }
+.volNum { width: 32px; text-align: right; font-size: 11px; color: var(--muted); flex: none; }
+
+/* ==================== 屏幕页 ==================== */
+.screenBox {
+  background: #0B0D11; border-radius: 10px; overflow: hidden;
+  margin-bottom: 10px; min-height: 150px;
+  display: -webkit-box; display: flex; align-items: center; justify-content: center;
+}
+.screenHold { text-align: center; padding: 40px 0; }
+.screenHold .dim { color: #767D87; font-size: 12px; margin: 0; }
+#screenImg { width: 100%; display: block; }
+
+/* 通用行/按钮 */
+.row { display: -webkit-box; display: flex; margin-top: 8px; }
+.row > * { -webkit-box-flex: 1; flex: 1; }
+.row > * + * { margin-left: 8px; }
+.btn {
+  background: #4C8DFF; background: var(--primary); color: #fff; border: 0; border-radius: 10px;
+  padding: 11px 12px; font-size: 14px; font-weight: 500; cursor: pointer;
+  font-family: inherit;
+}
+.btn:active { opacity: .82; }
+.btn.ghost { background: #232830; background: var(--surface-hover); color: #B0B6BF; color: var(--text-2); border: 1px solid var(--border); }
+.btn.ghost:active { opacity: .75; }
+.btn.soft { background: var(--primary-soft); color: var(--primary); }
+.btn.soft:active { opacity: .75; }
+.btn.danger { background: rgba(255,59,48,.16); color: #E53935; }
+.btn.danger:active { background: rgba(255,59,48,.28); }
+.btn:disabled { opacity: .4; }
+.field input[type=time] {
+  width: 100%; background: var(--surface-2); border: 1px solid var(--border);
+  color: var(--text); border-radius: 10px; padding: 9px 11px;
+  font-size: 14px; font-family: inherit; box-sizing: border-box;
+}
+
+/* 键值行 + 开关 */
+.kv {
+  display: -webkit-box; display: flex; align-items: center;
+  padding: 10px 0; border-top: 1px solid var(--border-sub);
+  font-size: 14px;
+}
+.kv:first-of-type { border-top: 0; }
+.kv > span:first-child { -webkit-box-flex: 1; flex: 1; }
+.kv .m { font-size: 12px; color: var(--muted); }
+
+.sw { position: relative; width: 46px; height: 27px; flex: none; display: block; margin-left: 8px; }
+.sw input { position: absolute; opacity: 0; width: 100%; height: 100%; margin: 0; z-index: 2; }
+.sw i {
+  position: absolute; left: 0; top: 0; right: 0; bottom: 0;
+  background: #2E343D; border-radius: 14px; transition: background .18s;
+}
+.sw i:after {
+  content: ""; position: absolute; left: 3px; top: 3px;
+  width: 21px; height: 21px; border-radius: 50%;
+  background: #E8EAED; transition: transform .18s;
+}
+.sw input:checked + i { background: #34C759; }
+.sw input:checked + i:after { transform: translateX(19px); }
+.sw input:disabled + i { opacity: .35; }
+
+/* EQ 频段 */
+.eqBands { padding: 2px 0; }
+.eqRow {
+  display: -webkit-box; display: flex; align-items: center;
+  font-size: 11px; color: #767D87; padding: 6px 0;
+}
+.eqRow label { min-width: 48px; white-space: nowrap; flex: none; }
+.eqRow .bar { -webkit-box-flex: 1; flex: 1; margin: 0 10px; }
+.eqRow .val { width: 46px; text-align: right; white-space: nowrap; }
+.eqBands.off { opacity: .38; pointer-events: none; }
+
+/* 列表 */
+.list { margin-top: 4px; }
+.li {
+  display: -webkit-box; display: flex; align-items: center;
+  padding: 11px 0; border-top: 1px solid #232830; font-size: 13px;
+}
+.li .n { -webkit-box-flex: 1; flex: 1; min-width: 0;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.li .m { font-size: 11px; color: #767D87; margin-left: 8px; flex: none; }
+.li button {
+  background: #232830; color: #4C8DFF; border: 0; border-radius: 7px;
+  padding: 6px 12px; font-size: 12px; margin-left: 8px; cursor: pointer;
+  flex: none; font-family: inherit;
+}
+
+/* ==================== 设备页：网关开关联动 ==================== */
+.gwBody {
+  max-height: 0; overflow: hidden;
+  opacity: 0; transition: max-height .25s, opacity .2s, margin .2s;
+  margin-top: 0;
+}
+.gwBody.show { max-height: 3200px; opacity: 1; margin-top: 4px; }
+
+/* 卡片内子区块标题（自建网关的 ①ASR ②TTS 这种）
+ * 用左边一道竖线 + 稍亮的字，层级清楚又不抢卡片的视觉重量。 */
+.subhd {
+  font-size: 12px; font-weight: 600; color: var(--text-2);
+  margin: 16px 0 8px; padding-left: 9px;
+  border-left: 3px solid var(--primary); line-height: 1.2;
+}
+.subhd:first-child { margin-top: 10px; }
+
+/* 设备菜单 */
+.menu { margin: -4px 0; }
+.mi {
+  display: -webkit-box; display: flex; align-items: center;
+  padding: 13px 0; border-top: 1px solid var(--border-sub); cursor: pointer;
+}
+.mi:first-child { border-top: 0; }
+.mi .t { -webkit-box-flex: 1; flex: 1; min-width: 0; }
+.mi .t b { display: block; font-size: 14px; font-weight: 500; color: var(--text); }
+.mi .t em {
+  display: block; font-style: normal; font-size: 11px;
+  color: var(--muted); margin-top: 2px;
+}
+.mi .a { color: var(--muted); font-size: 16px; margin-left: 8px; flex: none; }
+
+/* 二级页 */
+.sub {
+  position: fixed; left: 0; right: 0; top: 0; bottom: 0; z-index: 40;
+  background: var(--bg); overflow-y: auto; -webkit-overflow-scrolling: touch;
+}
+.subbar { padding-left: 8px; }
+.ico.back { font-size: 26px; padding: 0 12px 4px 4px; color: var(--text); }
+.ico.back:active { opacity: .6; }
+.subbody { padding: 12px; }
+.field { margin-bottom: 11px; }
+.field label {
+  display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px;
+}
+.field input[type=text], .field input[type=password],
+.field input[type=number], .field select {
+  width: 100%; background: var(--surface-2); border: 1px solid var(--border);
+  color: var(--text); border-radius: 10px; padding: 11px 12px;
+  font-size: 14px; font-family: inherit;
+  -webkit-appearance: none; appearance: none;
+  box-sizing: border-box;
+}
+.field select {
+  background-image: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23767D87'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 14px center;
+  padding-right: 34px;
+}
+.field input:focus, .field select:focus { outline: none; border-color: var(--primary); }
+.hint { font-size: 11.5px; color: var(--muted); margin-top: 7px; line-height: 1.6; }
+
+/* 引导卡片 */
+.guideBox {
+  background: var(--primary-soft);
+  border: 1px solid rgba(76,141,255,.22);
+  border-left: 3px solid var(--primary);
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 12px;
+  line-height: 1.65;
+  color: var(--text-2);
+  margin-bottom: 12px;
+}
+.guideBox b { color: var(--text); font-weight: 600; }
+.guideBox.warn {
+  background: rgba(255,159,10,.08);
+  border-color: rgba(255,159,10,.26);
+  border-left-color: #FF9F0A;
+}
+
+/* 快捷选择芯片与色块 */
+.presetRow {
+  display: -webkit-box; display: flex; flex-wrap: wrap;
+  gap: 6px; margin-top: 6px; margin-bottom: 6px;
+}
+.chip {
+  background: #222730; border: 1px solid #303744; color: #B4BCC8;
+  border-radius: 16px; padding: 5px 11px; font-size: 11.5px;
+  cursor: pointer; font-family: inherit;
+}
+.chip:active { opacity: .75; }
+.chip.on {
+  background: rgba(76,141,255,.18); border-color: #4C8DFF; color: #DCE9FF;
+}
+.swatchRow {
+  display: -webkit-box; display: flex; flex-wrap: wrap;
+  gap: 10px; margin: 8px 0 6px;
+}
+.swatch {
+  width: 26px; height: 26px; border-radius: 50%;
+  border: 2px solid rgba(255,255,255,.16);
+  cursor: pointer; padding: 0;
+}
+.swatch.on {
+  border-color: #fff;
+  box-shadow: 0 0 0 2px #4C8DFF;
+}
+
+/* 分段按钮（语音引擎 Edge / 讯飞 二选一） */
+.seg {
+  display: -webkit-box; display: flex;
+  margin-left: auto;
+  background: #12151A; border: 1px solid #262B33;
+  border-radius: 9px; overflow: hidden;
+}
+.segbtn {
+  background: transparent; border: 0; color: #8A919B;
+  font-size: 12px; font-family: inherit;
+  padding: 7px 12px; cursor: pointer;
+}
+.segbtn.active { background: #4C8DFF; color: #fff; }
+
+/* 两个按钮并排（试听 Edge / 试听讯飞） */
+.row2 {
+  display: -webkit-box; display: flex;
+  gap: 8px; margin-top: 10px;
+}
+.row2 .btn { margin: 0; -webkit-box-flex: 1; flex: 1; }
+
+/* 两个输入框并排（语速/音调这类）。不能复用 .row2：那是给按钮的，
+ * 按钮加 flex:1 没问题，输入框加 flex:1 在老内核上会被压成窄条。 */
+.field2 {
+  display: -webkit-box; display: flex;
+  gap: 10px; align-items: flex-end;
+}
+.field2 > .field {
+  -webkit-box-flex: 1; flex: 1;
+  min-width: 0; margin-bottom: 0;
+}
+.field2 input { width: 100%; }
+
+/* ==================== 音源页：可拖动排序的源列表 ==================== */
+.musicList { margin-top: 10px; }
+.musicItem {
+  background: #12151A; border: 1px solid #262B33; border-radius: 10px;
+  padding: 12px; margin-bottom: 10px;
+}
+.musicItem.dragging { opacity: .5; border: 1px dashed #4C8DFF; }
+.musicItem .miHead {
+  display: -webkit-box; display: flex; align-items: center;
+  margin-bottom: 8px;
+}
+.musicItem .miTitle {
+  -webkit-box-flex: 1; flex: 1;
+  font-size: 13px; font-weight: 600; color: #E8EAED;
+}
+.musicItem .miGrip {
+  color: #6E7681; font-size: 18px; cursor: grab;
+  padding: 0 4px; -webkit-user-select: none; user-select: none;
+}
+.musicItem .miGrip:active { cursor: grabbing; }
+.musicItem .miMove {
+  display: -webkit-box; display: flex; gap: 8px; margin-top: 8px;
+}
+.musicItem .miMove .btn { margin: 0; -webkit-box-flex: 1; flex: 1; }
+.btn.mini { padding: 6px 10px; font-size: 12px; }
+
+/* 当前实际生效值：正常态用偏亮的灰，和已保存值不一致时用醒目橙色 */
+.hint.eff { margin-top: 5px; color: #8A919B; }
+.hint.eff.warn { color: #E8A33D; }
+.hint.eff.warn:before { content: "⚠ "; }
+.empty { text-align: center; color: #767D87; font-size: 12px; padding: 30px 0; }
+
+/* toast */
+.toast {
+  position: fixed; left: 50%; bottom: 84px; transform: translateX(-50%);
+  background: rgba(44,50,61,.97); color: #E8EAED;
+  padding: 9px 16px; border-radius: 20px; font-size: 13px;
+  max-width: 80%; text-align: center; z-index: 90;
+  opacity: 0; pointer-events: none; transition: opacity .2s;
+}
+.toast.show { opacity: 1; }
+
+/* ===== 扫码登录弹层 =====
+ * 音箱本体没有屏幕（"屏幕"只是 framebuffer 网络流），所以二维码必须在
+ * 网页里用 <img> 渲染出来给人扫。见交接文档 §0.2。 */
+.qrMask {
+  position: fixed; left: 0; top: 0; right: 0; bottom: 0;
+  background: rgba(0,0,0,.62); z-index: 95;
+  display: -webkit-box; display: flex;
+  -webkit-box-align: center; align-items: center;
+  -webkit-box-pack: center; justify-content: center;
+}
+.qrBox {
+  background: #262B34; border-radius: 12px; padding: 18px 18px 14px;
+  width: 268px; max-width: 86%; text-align: center;
+  box-shadow: 0 12px 40px rgba(0,0,0,.5);
+}
+.qrBox .qrTitle { color: #E8EAED; font-size: 14px; font-weight: 600; margin-bottom: 4px; }
+.qrBox .qrTip { color: #8A919B; font-size: 11px; line-height: 1.5; margin-bottom: 12px; }
+.qrImgWrap {
+  width: 212px; height: 212px; margin: 0 auto 10px;
+  background: #fff; border-radius: 8px;
+  display: -webkit-box; display: flex;
+  -webkit-box-align: center; align-items: center;
+  -webkit-box-pack: center; justify-content: center;
+  overflow: hidden;
+}
+.qrImgWrap img { width: 100%; height: 100%; display: block; }
+.qrImgWrap .qrSpin { color: #666; font-size: 12px; }
+.qrState { color: #8A919B; font-size: 12px; height: 18px; margin-bottom: 10px; }
+.qrState.ok { color: #4CAF50; }
+.qrState.warn { color: #E8A33D; }
+.qrBox .qrActs { display: -webkit-box; display: flex; gap: 8px; }
+.qrBox .qrActs .btn { margin: 0; -webkit-box-flex: 1; flex: 1; }
+/* 路径 B（docker）用不到二维码图片时，显示一个说明块 */
+.qrFallback {
+  width: 100%; padding: 18px 10px; color: #6E7681; font-size: 12px; line-height: 1.7;
+  text-align: left;
+}
+.qrFallback code { color: #9BB4D6; word-break: break-all; }
+
+/* ===== 音源接入方式二选一（设备直登 / 在线音源服务）=====
+ * 用原生 radio：老内核（Android 5.1 Chromium）对自定义选中态支持不全。 */
+.modeSwitch {
+  display: -webkit-box; display: flex; gap: 6px; margin: 8px 0 10px;
+}
+.modeOpt {
+  -webkit-box-flex: 1; flex: 1;
+  display: -webkit-box; display: flex;
+  -webkit-box-align: center; align-items: center;
+  -webkit-box-pack: center; justify-content: center;
+  gap: 6px; padding: 7px 8px; border-radius: 8px;
+  background: #23272F; border: 1px solid #333A45;
+  color: #9AA3AE; font-size: 12px; cursor: pointer;
+}
+.modeOpt input { margin: 0; }
+/* 选中项：靠 :checked 的父级高亮做不到（无 :has），
+ * 所以用 JS 加类更稳 —— 见 mkModeSwitch 里的 onchange 绑定 */
+.modeOpt.on { border-color: #4C8DFF; color: #CFE0FF; background: #22303F; }
+
+/* ===== 更多功能底部抽屉（小飞同款 3 列圆形图标网格） ===== */
+.sheetMask {
+  position: fixed; left: 0; top: 0; right: 0; bottom: 0;
+  background: rgba(0,0,0,.58); z-index: 85;
+  display: -webkit-box; display: flex;
+  -webkit-box-orient: vertical; flex-direction: column;
+  -webkit-box-pack: end; justify-content: flex-end;
+}
+.sheet {
+  width: 100%; max-width: 480px; margin: 0 auto;
+  background: #1A1F2B;
+  border-top: 1px solid #2A3244;
+  border-radius: 20px 20px 0 0;
+  box-shadow: 0 -8px 32px rgba(0,0,0,.55);
+  max-height: 78vh; overflow-y: auto;
+}
+.sheetBar { padding: 9px 0 2px; text-align: center; }
+.sheetBar i {
+  display: inline-block; width: 38px; height: 4px;
+  border-radius: 2px; background: rgba(255,255,255,.18);
+}
+.sheetHd {
+  display: -webkit-box; display: flex; align-items: center;
+  padding: 6px 18px 10px;
+}
+.sheetTitle {
+  -webkit-box-flex: 1; flex: 1;
+  font-size: 16px; font-weight: 600; color: #F2F4F8;
+}
+.sheetClose {
+  background: transparent; border: 0; color: #8A95A6;
+  font-size: 16px; padding: 6px 8px; cursor: pointer; font-family: inherit;
+}
+.moreGrid {
+  display: -webkit-box; display: flex; flex-wrap: wrap;
+  padding: 4px 10px 22px;
+}
+.moreTile {
+  width: 33.33%;
+  display: -webkit-box; display: flex;
+  -webkit-box-orient: vertical; flex-direction: column;
+  align-items: center; justify-content: flex-start;
+  padding: 12px 6px; border-radius: 14px;
+  cursor: pointer; text-align: center;
+  background: transparent; border: 0; font-family: inherit;
+}
+.moreTile:active { background: rgba(76,141,255,.12); }
+.moreIco {
+  width: 50px; height: 50px; border-radius: 50%;
+  background: rgba(76,141,255,.15);
+  border: 1px solid rgba(76,141,255,.28);
+  color: #79AEFF;
+  display: -webkit-box; display: flex;
+  align-items: center; justify-content: center;
+  margin-bottom: 8px;
+}
+.moreLbl { font-size: 12.5px; color: #DCE3ED; font-weight: 500; }
+.moreSub { font-size: 10.5px; color: #7E8A9C; margin-top: 2px; }
+
+/* 轻弹窗（点播 / 睡眠 / 快捷控制） */
+.dlgBox {
+  background: #1D2330; border: 1px solid #2B3446;
+  border-radius: 16px; padding: 16px;
+  width: 320px; max-width: 90%;
+  box-shadow: 0 14px 40px rgba(0,0,0,.6);
+}
+.dlgHd {
+  display: -webkit-box; display: flex; align-items: center;
+  margin-bottom: 10px;
+}
+.dlgTitle {
+  -webkit-box-flex: 1; flex: 1;
+  font-size: 15px; font-weight: 600; color: #F0F4FA;
+}
+.dlgBox .field input[type=text] {
+  width: 100%; background: #12161E; border: 1px solid #2A3242;
+  color: #E8EAED; border-radius: 10px; padding: 10px 12px;
+  font-size: 14px; font-family: inherit; box-sizing: border-box;
+}
+
+/* 搜索与歌单 / 榜单列表 */
+.searchBar {
+  display: -webkit-box; display: flex; gap: 8px; align-items: center;
+}
+.searchBar input {
+  -webkit-box-flex: 1; flex: 1; min-width: 0;
+  background: #12161E; border: 1px solid #2A3242;
+  color: #E8EAED; border-radius: 10px; padding: 10px 12px;
+  font-size: 14px; font-family: inherit; box-sizing: border-box;
+}
+.searchBar input:focus { outline: none; border-color: #4C8DFF; }
+.searchBar .btn { flex: none; padding: 10px 16px; }
+
+.songRow {
+  display: -webkit-box; display: flex; align-items: center;
+  padding: 10px 4px; border-top: 1px solid #232A38;
+}
+.songRow:first-child { border-top: 0; }
+.songRow.playing .songTitle { color: #6AA3FF; }
+.songIdx {
+  width: 26px; font-size: 12px; color: #737E90; text-align: center; flex: none;
+}
+.songMain {
+  -webkit-box-flex: 1; flex: 1; min-width: 0; padding: 0 8px 0 4px; cursor: pointer;
+}
+.songTitle {
+  font-size: 13.5px; font-weight: 500; color: #EAEFF6;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.songMeta {
+  font-size: 11.5px; color: #7D8899; margin-top: 2px;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.srcTag {
+  display: inline-block; font-size: 10px; padding: 1px 5px;
+  border-radius: 4px; margin-right: 5px;
+  background: rgba(76,141,255,.15); color: #82B3FF;
+}
+.songActs { display: -webkit-box; display: flex; gap: 5px; flex: none; }
+.actBtn {
+  background: #232A38; border: 1px solid #2F384A; color: #C2CCE0;
+  border-radius: 8px; padding: 5px 8px; font-size: 11.5px;
+  cursor: pointer; font-family: inherit;
+}
+.actBtn.pri { background: rgba(76,141,255,.2); border-color: rgba(76,141,255,.45); color: #82B3FF; }
+.actBtn:active { opacity: .65; }
+
+.plCard {
+  display: -webkit-box; display: flex; align-items: center;
+  padding: 10px 0; border-top: 1px solid #232A38; cursor: pointer;
+}
+.plCard:first-child { border-top: 0; }
+.plThumb {
+  width: 46px; height: 46px; border-radius: 10px;
+  background: #222938; color: #79AEFF;
+  display: -webkit-box; display: flex;
+  align-items: center; justify-content: center;
+  margin-right: 11px; flex: none; overflow: hidden; font-size: 18px;
+}
+.plThumb img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.plInfo { -webkit-box-flex: 1; flex: 1; min-width: 0; }
+.plInfo b {
+  display: block; font-size: 13.5px; font-weight: 500; color: #E8EDF5;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.plInfo em { display: block; font-style: normal; font-size: 11px; color: #7E8A9C; margin-top: 2px; }
+
+.spkCard {
+  display: -webkit-box; display: flex; align-items: center;
+  padding: 11px 12px; border-radius: 12px; margin-bottom: 8px;
+  background: var(--surface-2); border: 1px solid var(--border); cursor: pointer;
+}
+.spkCard.on { border-color: var(--primary); background: var(--primary-soft); }
+.spkCard .spkInfo { -webkit-box-flex: 1; flex: 1; min-width: 0; }
+.spkCard b { display: block; font-size: 13.5px; color: var(--text); }
+.spkCard em { display: block; font-style: normal; font-size: 11px; color: var(--muted); margin-top: 2px; }
+
+/* 主题适配（芯片/弹窗/音乐项） */
+.chip {
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2);
+}
+.chip.on { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
+.musicItem { background: var(--surface-2); border: 1px solid var(--border); }
+.musicItem .miTitle { color: var(--text); }
+.sheet { background: var(--surface); border-top: 1px solid var(--border); }
+.sheetTitle { color: var(--text); }
+.moreTile { background: var(--surface-2); border: 1px solid var(--border); }
+.moreLbl { color: var(--text); }
+.dlgBox { background: var(--surface); border: 1px solid var(--border); }
+.dlgTitle { color: var(--text); }
+.dlgBox .field input[type=text], .searchBar input {
+  background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+}
+.songTitle { color: var(--text); }
+.songMeta { color: var(--muted); }
+.songRow { border-top: 1px solid var(--border-sub); }
+.actBtn { background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2); }
+.plCard { border-top: 1px solid var(--border-sub); }
+.plInfo b { color: var(--text); }
+.li { border-top: 1px solid var(--border-sub); }
+.li button { background: var(--surface-hover); color: var(--primary); border: 1px solid var(--border); }
+
+/* ==================== 小飞风格：单行操作卡片 (图标 + 标题 + 说明 + 按钮) ==================== */
+.actList { margin-top: 4px; }
+.actRow {
+  display: -webkit-box; display: flex; align-items: center;
+  padding: 11px 10px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  border-radius: 12px;
+  margin-bottom: 8px;
+}
+.actRow:last-child { margin-bottom: 0; }
+.actIcon {
+  width: 36px; height: 36px; border-radius: 10px;
+  background: var(--primary-soft); color: var(--primary);
+  display: -webkit-box; display: flex; align-items: center; justify-content: center;
+  margin-right: 11px; flex: none; font-size: 16px;
+}
+.actMain { -webkit-box-flex: 1; flex: 1; min-width: 0; padding-right: 10px; }
+.actTitle { font-size: 14px; font-weight: 600; color: var(--text); line-height: 1.3; }
+.actSub { font-size: 11.5px; color: var(--muted); margin-top: 2px; line-height: 1.4; }
+.actEnd { flex: none; }
+.actEnd .btn { padding: 7px 14px; font-size: 12.5px; border-radius: 9px; }
+
+/* ==================== Web ADB 控制台窗口 ==================== */
+.adbChips {
+  display: -webkit-box; display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px;
+}
+.adbChip {
+  background: var(--surface-2); border: 1px solid var(--border);
+  color: var(--text-2); border-radius: 8px; padding: 5px 10px;
+  font-size: 12px; cursor: pointer; font-family: inherit;
+}
+.adbChip:active { border-color: var(--primary); color: var(--primary); }
+.adbTerm {
+  background: var(--term-bg); color: var(--term-fg);
+  border: 1px solid var(--border); border-radius: 10px;
+  padding: 10px 12px; margin: 0 0 10px;
+  min-height: 120px; max-height: 240px; overflow: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px; line-height: 1.5; white-space: pre-wrap; word-break: break-all;
+}
+.adbBar {
+  display: -webkit-box; display: flex; align-items: center; gap: 8px;
+}
+.adbBar input {
+  -webkit-box-flex: 1; flex: 1; min-width: 0;
+  background: var(--surface-2); border: 1px solid var(--border);
+  color: var(--text); border-radius: 10px; padding: 10px 12px;
+  font-size: 13px; font-family: ui-monospace, Menlo, Consolas, monospace;
+}
+.adbBar input:focus { outline: none; border-color: var(--primary); }
+.adbBar .btn { flex: none; padding: 10px 16px; }
+
+/* ==================== PC 宽屏自适应（>= 820px）==================== */
+@media (min-width: 820px) {
+  #app {
+    max-width: none;
+    width: 100%;
+    padding-left: 84px;
+  }
+  .embedApp #app, body.embedApp #app { padding-left: 84px; }
+  .tabbar {
+    position: fixed; left: 0; top: 0; bottom: 0; width: 84px; z-index: 30;
+    -webkit-box-orient: vertical; flex-direction: column;
+    align-items: stretch; justify-content: flex-start;
+    border-top: 0; border-right: 1px solid var(--border);
+    padding: 14px 8px; gap: 6px;
+  }
+  .railLogo {
+    display: -webkit-box; display: flex; align-items: center; justify-content: center;
+    width: 44px; height: 44px; border-radius: 13px;
+    background: var(--primary); color: #fff;
+    font-weight: 800; font-size: 17px; letter-spacing: -.5px;
+    margin: 0 auto 14px;
+    box-shadow: 0 4px 12px rgba(25,118,210,.28);
+  }
+  .tab {
+    -webkit-box-flex: 0; flex: none;
+    padding: 10px 4px;
+  }
+  .tab[data-pg="dev"] { margin-top: auto; }
+  .sub { left: 84px; }
+  .subbody, #pg-screen, #pg-sound, #pg-bt, #pg-dev {
+    padding-left: max(24px, calc((100% - 760px) / 2));
+    padding-right: max(24px, calc((100% - 760px) / 2));
+  }
+  #pg-music {
+    padding: 0;
+  }
+  .musicStage {
+    -webkit-box-orient: horizontal; flex-direction: row;
+    align-items: center; justify-content: center;
+    padding: 20px 40px;
+    gap: 48px;
+  }
+  .musicStage .disc-wrap {
+    -webkit-box-flex: 0; flex: 0 0 auto;
+    width: 280px; height: 280px; min-height: 280px;
+  }
+  .musicStage .disc { width: 236px; height: 236px; }
+  .musicStage .disc-cover { width: 124px; height: 124px; }
+  .musicStage .np {
+    -webkit-box-flex: 1; flex: 1; max-width: 460px;
+    text-align: center;
+  }
+  .musicStage .np-title { font-size: 26px; }
+  .musicStage .np-sub { font-size: 14px; margin-top: 8px; }
+  .playerDock {
+    padding: 10px 28px 16px;
+    background: var(--bar-bg);
+    border-top: 1px solid var(--border);
+  }
+  .playerDock .ctrl { max-width: none; margin: 8px auto 6px; }
+  .playerDock .vol { max-width: 420px; margin: 6px auto 0; }
+}

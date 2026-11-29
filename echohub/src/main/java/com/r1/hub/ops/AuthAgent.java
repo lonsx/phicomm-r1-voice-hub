@@ -1,0 +1,203 @@
+package com.r1.hub.ops;
+
+import com.r1.hub.J;
+import com.r1.hub.L;
+import com.r1.hub.auth.KuwoDirect;
+import com.r1.hub.auth.NetEaseDirect;
+import com.r1.hub.auth.QqDirect;
+import org.json.JSONObject;
+
+/**
+ * 路径 A：设备直登与凭证管理（完全脱离小飞收费底座 / {@code xiaofei_Handler}）。
+ *
+ * <p>支持的 op：
+ *   auth.qrcode.get    取直登二维码（网易云 weapi + QrGen、QQ 音乐 ptlogin2、酷我 QQ OAuth）
+ *   auth.qrcode.state  轮询扫码状态；成功后自动保存 cookie/nick/uid 并同步到 device {@code WebConfig}
+ *   auth.status        读取/校验各平台登录态与 cookie 状态
+ *   auth.logout        退出登录（清空对应平台 cookie/账号信息并同步到 {@code WebConfig}）
+ *   auth.cookie.set    手动写入/校验凭证（高阶调试或风控兜底）</p>
+ */
+public final class AuthAgent {
+
+    private AuthAgent() { }
+
+    static String canonicalSrc(String app) {
+        if (app == null) return "netease";
+        String a = app.trim().toLowerCase();
+        if ("qqmusic".equals(a) || "qq".equals(a) || "wx".equals(a)) return "qq";
+        if ("kuwo_qq".equals(a) || "kuwo".equals(a)) return "kuwo";
+        return "netease";
+    }
+
+    static String appName(String app) {
+        String s = canonicalSrc(app);
+        if ("qq".equals(s)) return "QQ 音乐";
+        if ("kuwo".equals(s)) return "酷我音乐";
+        return "网易云音乐";
+    }
+
+    public static void install(OpRouter r) {
+
+        r.register("auth.qrcode.get", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String rawApp = args.optString("app", "netease").trim();
+                String src = canonicalSrc(rawApp);
+                if ("wx".equalsIgnoreCase(rawApp)) {
+                    JSONObject d = J.obj();
+                    J.put(d, "app", rawApp);
+                    J.put(d, "available", Boolean.FALSE);
+                    J.put(d, "note", "设备直登暂不支持微信扫码换票；请改用 QQ 扫码或切换为「在线音源服务 (docker)」模式使用微信扫码。");
+                    return J.err("", "E_UNSUPPORTED", d.optString("note", ""), d);
+                }
+                if ("qq".equals(src)) return QqDirect.qrGet("qqmusic", QqDirect.AID_QQ_MUSIC);
+                if ("kuwo".equals(src)) return KuwoDirect.qrGet();
+                return NetEaseDirect.qrGet();
+            }
+        });
+
+        r.register("auth.qrcode.state", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String rawApp = args.optString("app", "netease").trim();
+                String src = canonicalSrc(rawApp);
+                String qrsig = args.optString("qrsig", args.optString("key", "")).trim();
+                if (qrsig.length() == 0) {
+                    JSONObject d = J.obj();
+                    J.put(d, "app", rawApp);
+                    J.put(d, "state", "error");
+                    return J.err("", "E_BAD_ARG", "缺少 qrsig/key，请重新获取二维码", d);
+                }
+                JSONObject res;
+                if ("qq".equals(src)) {
+                    res = QqDirect.qrState("qqmusic", QqDirect.AID_QQ_MUSIC, qrsig);
+                } else if ("kuwo".equals(src)) {
+                    res = KuwoDirect.qrState(qrsig);
+                } else {
+                    res = NetEaseDirect.qrState(qrsig);
+                }
+                if (res != null && res.optBoolean("ok", false)) {
+                    JSONObject data = res.optJSONObject("data");
+                    if (data != null && "ok".equals(data.optString("state", ""))) {
+                        persistLogin(src,
+                                data.optString("cookie", ""),
+                                data.optString("nick", ""),
+                                data.optString("uid", data.optString("userid", "")),
+                                "device");
+                    }
+                }
+                return res;
+            }
+        });
+
+        r.register("auth.status", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                boolean verify = args.optBoolean("verify", false);
+                JSONObject d = J.obj();
+                J.put(d, "netease", platformStatus("netease", verify));
+                J.put(d, "qq", platformStatus("qq", verify));
+                J.put(d, "kuwo", platformStatus("kuwo", false));
+                return J.ok("", d);
+            }
+        });
+
+        r.register("auth.logout", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String app = args.optString("app", "").trim();
+                JSONObject vals = J.obj();
+                if (app.length() == 0) {
+                    clearKeys(vals, "netease");
+                    clearKeys(vals, "qq");
+                    clearKeys(vals, "kuwo");
+                } else {
+                    clearKeys(vals, canonicalSrc(app));
+                }
+                String err = ConfigAgent.setAll(vals);
+                if (err != null) return J.err("", err, "退出登录保存失败");
+                JSONObject d = J.obj();
+                J.put(d, "done", Boolean.TRUE);
+                J.put(d, "app", app.length() == 0 ? "all" : canonicalSrc(app));
+                J.put(d, "note", "已清除登录凭证并同步到音箱配置");
+                return J.ok("", d);
+            }
+        });
+
+        r.register("auth.cookie.set", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String src = canonicalSrc(args.optString("app", "netease"));
+                String cookie = args.optString("cookie", "").trim();
+                String nick = args.optString("nick", "").trim();
+                String uid = args.optString("uid", "").trim();
+                if (cookie.length() == 0) {
+                    return J.err("", "E_BAD_ARG", "cookie 不能为空");
+                }
+                if ("netease".equals(src) && (nick.length() == 0 || uid.length() == 0)) {
+                    JSONObject acct = NetEaseDirect.fetchAccount(cookie);
+                    if (acct != null && acct.optBoolean("valid", false)) {
+                        if (nick.length() == 0) nick = acct.optString("nick", "");
+                        if (uid.length() == 0) uid = acct.optString("uid", "");
+                    }
+                }
+                persistLogin(src, cookie, nick, uid, null);
+                JSONObject d = platformStatus(src, false);
+                J.put(d, "saved", Boolean.TRUE);
+                return J.ok("", d);
+            }
+        });
+    }
+
+    static void persistLogin(String src, String cookie, String nick, String uid, String forceMode) {
+        JSONObject vals = J.obj();
+        if (cookie != null && cookie.length() > 0) J.put(vals, "music." + src + ".cookie", cookie);
+        if (nick != null) J.put(vals, "auth." + src + ".nick", nick);
+        if (uid != null) J.put(vals, "auth." + src + ".uid", uid);
+        if ("device".equals(forceMode) && ("netease".equals(src) || "qq".equals(src))) {
+            J.put(vals, "music." + src + ".mode", "device");
+            J.put(vals, "music." + src + ".enabled", Boolean.TRUE);
+        } else if ("docker".equals(forceMode) && ("netease".equals(src) || "qq".equals(src))) {
+            J.put(vals, "music." + src + ".mode", "docker");
+            J.put(vals, "music." + src + ".enabled", Boolean.TRUE);
+        }
+        String err = ConfigAgent.setAll(vals);
+        if (err != null) L.w("persistLogin 落盘失败: " + err);
+    }
+
+    private static void clearKeys(JSONObject vals, String src) {
+        J.put(vals, "music." + src + ".cookie", "");
+        J.put(vals, "auth." + src + ".nick", "");
+        J.put(vals, "auth." + src + ".uid", "");
+    }
+
+    private static JSONObject platformStatus(String src, boolean verify) {
+        String cookie = ConfigAgent.str("music." + src + ".cookie", "");
+        String nick = ConfigAgent.str("auth." + src + ".nick", "");
+        String uid = ConfigAgent.str("auth." + src + ".uid", "");
+        boolean logged = cookie.length() > 0;
+        if (verify && logged && "netease".equals(src)) {
+            JSONObject acct = NetEaseDirect.fetchAccount(cookie);
+            if (acct != null && acct.optBoolean("valid", false)) {
+                nick = acct.optString("nick", nick);
+                uid = acct.optString("uid", uid);
+                JSONObject upd = J.obj();
+                J.put(upd, "auth.netease.nick", nick);
+                J.put(upd, "auth.netease.uid", uid);
+                ConfigAgent.setAll(upd);
+            } else if (acct != null && acct.has("valid")) {
+                logged = false;
+            }
+        }
+        JSONObject o = J.obj();
+        J.put(o, "logged", Boolean.valueOf(logged));
+        J.put(o, "hasCookie", Boolean.valueOf(cookie.length() > 0));
+        J.put(o, "nick", nick);
+        J.put(o, "uid", uid);
+        if ("netease".equals(src) || "qq".equals(src)) {
+            J.put(o, "mode", ConfigAgent.str("music." + src + ".mode", "device"));
+            J.put(o, "api", ConfigAgent.str("music." + src + ".api", ""));
+        }
+        return o;
+    }
+}

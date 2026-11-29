@@ -1,2 +1,92 @@
-# phicomm-r1-voice-hub
-Phicomm R1 Smart Speaker Open Voice Hub — WebUI, IntentRouter, AI LLM/HA/Weather, Music Sources &amp; Mobile Console
+# Phicomm R1 Voice Hub（斐讯 R1 开放语音中枢）
+
+无激活码、无外部授权依赖、全链路开放的斐讯 R1 智能音箱重构套件。  
+在保留原厂声卡、灯效、多房间音频与云知声 ASR 兼容能力的同时，内置 **EchoHub（8080 WebUI/WebSocket 中枢）**、**DeviceCfg + IntentRouter（本地意图决策与语音网关）** 及 **R1Console（Android 伴侣/ADB 控制台）**。
+
+---
+
+## 核心特性
+
+- **三态融合语音链路（小爱 / 自建网关 / 原厂云知声互通）**
+  - **小爱同学 Lite 独立接管**：在「语音设置」独立开关控制，与 AI 大模型配置彻底解耦（不再二选一）。
+  - **非小爱模式统一意图决策（`IntentRouter`）**：无论语音转文字来自 **原厂云知声 ASR**（未开自建网关）还是 **自建语音网关 / 硅基流动 SenseVoiceSmall**（开启自建网关），识别文本均先经过音箱本地意图决策器直达本地技能；未命中时自动交由 **AI 大模型 API**（OpenAI / DeepSeek / 硅基流动 / Ollama，支持 `[CMD:...]` 指令回流）或自建 `/nlu` 容器；若未启用大模型且未开网关，则完整放行给原厂管线处理。
+- **全本地 Web 控制台（`http://<音箱IP>:8080`）**
+  - 原生兼容 Android 5.1 WebView（严格 ES5 + Flexbox），无需部署外部前端或授权服务。
+  - **四大音源直登与 Docker 双通道**：网易云音乐（扫码/直登代理）、QQ 音乐、酷我音乐、Navidrome，支持自定义优先级排序、我的收藏歌单、在线有声书与睡眠定时。
+  - **硬件与智能家居集成**：20 多种氛围灯效（含音乐律动与开关机）、均衡器/低音增强/响度、蓝牙/DLNA/AirPlay 开关、闹钟、报时、Home Assistant 对话代理与和风天气（含新版 Ed25519 JWT 签名）。
+  - **内置 Web ADB 控制台**：浏览器直接执行 Shell / 查看设备日志 / 安装管理。
+- **Android 手机端控制台（`R1Console`）**
+  - 局域网音箱发现、配网辅助、基础控制以及移动端 **ADB 控制台（支持从手机上传安装本地 APK 到音箱、第三方应用/更新一键卸载或停用）**。
+
+---
+
+## 整体架构
+
+```mermaid
+flowchart LR
+    U["WebUI (:8080) / Android APP"] <-->|HTTP & WebSocket| HUB["EchoHub\n(com.phicomm.speaker.player)"]
+    HUB <-->|"127.0.0.1:18080\n/webcfg /gateway /engine"| DEV["DeviceCfg + IntentRouter\n(com.phicomm.speaker.device)"]
+
+    subgraph VoicePipeline["语音处理链路（GatewayGuard）"]
+        W["唤醒词"] --> XA{"小爱独立接管?"}
+        XA -- 是 --> XL["拉起 com.xiaomi.xiaoailite"]
+        XA -- 否 --> GW{"自定义网关开启?"}
+        GW -- 开启 --> ASR1["r1-gateway /asr 或 硅基流动 ASR"]
+        GW -- 关闭 --> ASR2["原厂云知声 ASR/NLU 文本提取"]
+        ASR1 --> IR["IntentRouter 意图决策器"]
+        ASR2 --> IR
+        IR -- 命中技能 --> SKILL["播放/音量/灯光/天气/闹钟/收藏/投屏/HA"]
+        IR -- 未命中 --> FB{"兜底策略"}
+        FB -- "已配 AI 大模型" --> LLM["OpenAI/DeepSeek/Ollama 对话\n+ [CMD:...] 回流控制"]
+        FB -- "未配 AI 且走原厂" --> ORIG["放行原厂 ANTPipeline 默认处理"]
+    end
+
+    DEV --- VoicePipeline
+```
+
+---
+
+## 目录结构
+
+```text
+r1-voice-hub/
+├── app/                     # Android 伴侣应用 R1Console 源码（含移动 ADB 文件与应用管理）
+├── devcfg/                  # 音箱 device 进程模块：DeviceCfgServer、IntentRouter、VoiceGateway、GatewayGuard
+├── echohub/                 # 音箱 player 进程模块：EchoHub (:8080)、WebUI (ES5)、音源代理与系统控制
+├── tools/                   # 构建、DEX 合并与 Janus 打包脚本、WebUI 断言及调试工具
+├── docs/                    # 部署、语音链路原理、使用手册与二次开发指南
+├── releases/                # 最新编译验证产物与校验信息（二进制 APK 请见 GitHub Releases）
+├── build.gradle             # Gradle 多模块配置
+├── settings.gradle
+├── gradle.properties
+├── version.properties       # 版本号统一管理
+└── local.properties.example
+```
+
+---
+
+## 最新交付版本
+
+> 最新二进制安装包位于本仓库的 [GitHub Releases](../../releases)（本地整理包中位于 `releases/` 目录）：
+
+| 组件 | 版本 | 文件名 | 大小 | MD5 |
+| :--- | :--- | :--- | :--- | :--- |
+| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.43` | `EchoService_MOD_v43.apk` | `6,928,843 B` | `a4d27acabd3bf5f4259da0fd1bfc0913` |
+| **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v12` | `Unisound_MOD_v12.apk` | `31,216,563 B` | `0dd69a959ccf1b78dadc360edb7e476d` |
+| **R1Console**（Android 手机伴侣 APP） | `v1.5.9` | `R1Console_1.5.9.apk` | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
+
+---
+
+## 文档导航
+
+- [01 - 部署与刷机指南](docs/01-部署与刷机指南.md)：ADB / WebUI 安装升级步骤、版本核验与原厂包回滚。
+- [02 - 语音链路与意图决策原理](docs/02-语音链路与意图决策原理.md)：小爱独立接管、原厂 ASR / 自建网关共用意图决策器与兜底流转全解。
+- [03 - 配置与功能使用手册](docs/03-配置与功能使用手册.md)：AI 大模型、和风天气、Home Assistant、四大音源及手机 APP ADB 应用管理操作说明。
+- [04 - 二次开发与构建指南](docs/04-二次开发与构建指南.md)：环境准备、单测/WebUI 门禁与从源码重新构建 Janus 拼包流程。
+
+---
+
+## 免责声明与脱敏说明
+
+- 本仓库仅包含自主研发模块源码、开源/自研构建工具链及项目使用指引文档，不包含任何原厂固件私有镜像、第三方商业 DEX、个人密钥、Cookie 或真实内网环境凭证。
+- 修改音箱系统应用存在一定风险，操作前请做好原厂 APK 备份。
