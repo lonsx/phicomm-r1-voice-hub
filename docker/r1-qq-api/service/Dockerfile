@@ -28,6 +28,8 @@ RUN groupadd --system --gid 999 appuser && \
 
 COPY --from=builder --chown=appuser:appuser /app /app
 COPY --chown=appuser:appuser app.py /app/app.py
+# Ensure app.py is readable even if copied from a host with restrictive umask
+RUN chmod 644 /app/app.py
 
 RUN mkdir -p /app/web/data && chown -R appuser:appuser /app/web/data
 
