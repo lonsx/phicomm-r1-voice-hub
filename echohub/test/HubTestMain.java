@@ -719,10 +719,24 @@ public final class HubTestMain {
             sendText(out, "{\"id\":\"xm4\",\"op\":\"auth.logout\",\"args\":{\"app\":\"ximalaya\",\"url\":\"" + gmBase + "\"}}");
             JSONObject oxm4 = readReply(in, "xm4");
             check("auth.logout 支持 ximalaya", oxm4.optBoolean("ok")
-                    && "ximalaya".equals(oxm4.getJSONObject("data").optString("app")));
+                    && "ximalaya".equals(oxm4.optJSONObject("data").optString("app")));
 
             sendText(out, "{\"id\":\"gm8\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"music.online.mode\":\"device\",\"music.agg.api\":\"\"}}}");
             readReply(in, "gm8");
+
+            sendText(out, "{\"id\":\"pi1\",\"op\":\"player.info\"}");
+            JSONObject opi1 = readReply(in, "pi1");
+            check("player.info 返回 spoken", opi1.optBoolean("ok")
+                    && opi1.optJSONObject("data").optString("spoken", "").length() > 0);
+
+            sendText(out, "{\"id\":\"sw1\",\"op\":\"music.source.switch\",\"args\":{\"source\":\"qq\"}}");
+            JSONObject osw1 = readReply(in, "sw1");
+            check("music.source.switch 置顶 qq", osw1.optBoolean("ok")
+                    && osw1.optJSONObject("data").optString("order", "").startsWith("qq"));
+
+            java.util.List<String> parsedNews = com.r1.hub.ops.NewsAgent.parseRssTitles(
+                    "<rss><channel><item><title><![CDATA[科技头条新闻测试]]></title></item></channel></rss>", 5);
+            check("NewsAgent RSS 标题解析正常", parsedNews.size() == 1 && "科技头条新闻测试".equals(parsedNews.get(0)));
         } finally {
             gmServer.stop(0);
         }

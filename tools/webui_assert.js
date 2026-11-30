@@ -1016,10 +1016,12 @@ function caseMoreFeaturesSheet() {
   ok((ctx.backend.ops || []).indexOf('music.hot') >= 0, '热榜推荐发送 music.hot');
   ok((ctx.document.getElementById('subBody').textContent || '').indexOf('热榜曲目') >= 0, '展示热榜曲目');
 
-  // 点「我的歌单」→ 自动请求 music.playlists
+  // 点「我的歌单」→ 自动请求 music.playlists 且支持网易播客检索
   ctx.document.getElementById('tile-playlists').click();
   ctx.sandbox.__flush();
   ok((ctx.backend.ops || []).indexOf('music.playlists') >= 0, '我的歌单发送 music.playlists');
+  ok((ctx.document.getElementById('subBody').textContent || '').indexOf('网易播客') >= 0, '我的歌单含「网易播客」分类');
+  ok(!!ctx.document.getElementById('pod-q'), '我的歌单含网易播客搜索输入框');
 
   // 点「调整音乐源」→ 请求 music.sources.get
   ctx.document.getElementById('tile-sources').click();

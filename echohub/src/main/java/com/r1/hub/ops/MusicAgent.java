@@ -379,6 +379,38 @@ public final class MusicAgent {
                 return J.ok("", sleepSnapshot());
             }
         });
+
+        r.register("music.source.switch", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String src = args.optString("source", "").trim().toLowerCase();
+                return switchSource(src);
+            }
+        });
+
+        r.register("music.special.play", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String kind = args.optString("kind", "daily").trim().toLowerCase();
+                String q = args.optString("q", "").trim();
+                return playSpecial(kind, q);
+            }
+        });
+
+        r.register("music.podcast.search", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String q = args.optString("q", "").trim();
+                if (q.isEmpty()) return J.err("", "E_BAD_ARG", "请输入播客关键字");
+                int limit = clamp(args.optInt("limit", 15), 1, 30);
+                JSONArray items = searchPodcasts(q, limit);
+                JSONObject d = J.obj();
+                J.put(d, "q", q);
+                J.put(d, "items", items);
+                J.put(d, "count", Integer.valueOf(items.length()));
+                return J.ok("", d);
+            }
+        });
     }
 
     // ==================== 音源配置与快照 ====================
@@ -1101,6 +1133,12 @@ public final class MusicAgent {
         String note = "";
 
         try {
+            if ("netease_podcast".equals(src)) {
+                J.put(d, "featured", searchPodcasts("热门播客", 12));
+                J.put(d, "userLists", userLists);
+                J.put(d, "note", note);
+                return d;
+            }
             if ("navidrome".equals(src)) {
                 String u = subsonicUrl("getPlaylists.view", "");
                 if (u.length() == 0) {
@@ -1224,6 +1262,9 @@ public final class MusicAgent {
                 } else {
                     note = "在「音源」扫码登录网易云账号后，可同步「我喜欢的音乐」和个人歌单";
                 }
+                featured.put(quickPlaylist("3136952023", "私人雷达", 30, "netease"));
+                featured.put(quickPlaylist("5320167908", "新歌雷达", 30, "netease"));
+                featured.put(quickPlaylist("5362359247", "时光雷达", 30, "netease"));
                 JSONObject top = NetEaseDirect.topPlaylists("全部", 8, ck);
                 JSONArray tpl = top == null ? null : top.optJSONArray("playlists");
                 if (tpl != null) {
@@ -1253,6 +1294,9 @@ public final class MusicAgent {
 
     private static JSONArray fetchPlaylistTracks(String src, String id) {
         try {
+            if ("netease_podcast".equals(src)) {
+                return fetchNeteasePodcastTracks(id, 30);
+            }
             if ("navidrome".equals(src)) {
                 String u = subsonicUrl("getPlaylist.view", "&id=" + TlsHttp.urlEnc(id));
                 if (u.length() == 0) return new JSONArray();
@@ -1637,5 +1681,234 @@ public final class MusicAgent {
         if (v < lo) return lo;
         if (v > hi) return hi;
         return v;
+    }
+
+    // ==================== 音源切换 / 雷达 / 私人FM / 播客 / 电台 ====================
+
+    private static JSONObject switchSource(String rawSrc) {
+        if (isAggMode()) {
+            return J.err("", "E_NOT_APPLICABLE", "当前处于聚合音乐 API 模式，请切为多容器 API 后再切换单平台音源");
+        }
+        String s = rawSrc == null ? "" : rawSrc.trim().toLowerCase();
+        if ("qqmusic".equals(s)) s = "qq";
+        if ("local".equals(s)) s = "navidrome";
+        if (!"netease".equals(s) && !"qq".equals(s) && !"kuwo".equals(s) && !"navidrome".equals(s)) {
+            return J.err("", "E_BAD_ARG", "不支持的音源：" + rawSrc);
+        }
+        String curOrd = normOrder(ConfigAgent.getStr("music.order"));
+        List<String> next = new ArrayList<String>();
+        next.add(s);
+        String[] parts = curOrd.split(",");
+        for (int i = 0; i < parts.length; i++) {
+            String p = parts[i].trim();
+            if (!p.isEmpty() && !next.contains(p)) next.add(p);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < next.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(next.get(i));
+        }
+        JSONObject vals = J.obj();
+        J.put(vals, "music.order", sb.toString());
+        if ("navidrome".equals(s)) {
+            J.put(vals, "music.local.enabled", Boolean.TRUE);
+        } else {
+            J.put(vals, "music." + s + ".enabled", Boolean.TRUE);
+        }
+        String err = ConfigAgent.setAll(vals);
+        if (err != null) return J.err("", err, "切换默认音源失败");
+        JSONObject d = sourceSnapshot();
+        String label = sourceLabel(s);
+        J.put(d, "switched", s);
+        J.put(d, "label", label);
+        J.put(d, "spoken", "已将默认音源切换为" + label);
+        return J.ok("", d);
+    }
+
+    private static JSONObject playSpecial(String kind, String q) {
+        if (!PCtl.available()) {
+            return J.err("", PCtl.E_NO_PLAYER, PCtl.unavailableReason());
+        }
+        JSONArray candidates = new JSONArray();
+        String label = "音乐";
+        try {
+            String neCk = ConfigAgent.getStr("music.netease.cookie");
+            if ("daily".equals(kind)) {
+                label = "每日推荐";
+                candidates = fetchPlaylistTracks("netease", "daily");
+                if (candidates.length() == 0) {
+                    JSONObject ns = NetEaseDirect.personalNewSongs(25, neCk);
+                    JSONArray res = ns == null ? null : ns.optJSONArray("result");
+                    if (res != null) {
+                        for (int i = 0; i < res.length(); i++) {
+                            JSONObject item = res.optJSONObject(i);
+                            JSONObject song = item == null ? null : item.optJSONObject("song");
+                            if (song != null) candidates.put(normalizeNeteaseTrack(song));
+                        }
+                    }
+                }
+                if (candidates.length() == 0) candidates = fetchHot("netease", "hot", 25);
+            } else if ("liked".equals(kind)) {
+                label = "我喜欢的歌";
+                String neUid = ConfigAgent.getStr("auth.netease.uid");
+                if (neUid.length() > 0 && neCk.length() > 0) {
+                    JSONObject upl = NetEaseDirect.userPlaylists(neUid, 5, 0, neCk);
+                    JSONArray arr = upl == null ? null : upl.optJSONArray("playlist");
+                    if (arr != null && arr.length() > 0) {
+                        String favId = String.valueOf(arr.optJSONObject(0).optLong("id", 0L));
+                        if (!"0".equals(favId)) candidates = fetchNeteasePlaylistTracks(favId, 40);
+                    }
+                }
+                if (candidates.length() == 0 && ConfigAgent.getStr("auth.qq.uid").length() > 0) {
+                    JSONArray uq = fetchPlaylists("qq").optJSONArray("userLists");
+                    if (uq != null && uq.length() > 0) {
+                        String qid = uq.optJSONObject(0).optString("id", "");
+                        if (!qid.isEmpty()) candidates = fetchPlaylistTracks("qq", qid);
+                    }
+                }
+                if (candidates.length() == 0) {
+                    JSONArray localFav = FavAgent.loadItems();
+                    if (localFav.length() > 0) {
+                        JSONArray qArr = new JSONArray();
+                        for (int i = localFav.length() - 1; i >= 0; i--) {
+                            JSONObject it = localFav.optJSONObject(i);
+                            if (it != null && it.optString("url", "").length() > 0) qArr.put(it);
+                        }
+                        if (qArr.length() > 0 && PCtl.playQueue(qArr, 0)) {
+                            JSONObject d = J.obj();
+                            J.put(d, "kind", kind);
+                            J.put(d, "count", Integer.valueOf(qArr.length()));
+                            J.put(d, "spoken", "正在播放我喜欢的歌");
+                            return J.ok("", d);
+                        }
+                    }
+                }
+            } else if ("fm".equals(kind)) {
+                label = "私人FM";
+                JSONObject fm = NetEaseDirect.personalFm(neCk);
+                JSONArray arr = fm == null ? null : fm.optJSONArray("data");
+                if (arr != null) {
+                    for (int i = 0; i < arr.length(); i++) {
+                        JSONObject s = arr.optJSONObject(i);
+                        if (s != null) candidates.put(normalizeNeteaseTrack(s));
+                    }
+                }
+                if (candidates.length() == 0) candidates = fetchHot("netease", "soar", 25);
+            } else if ("radar".equals(kind)) {
+                label = q.isEmpty() ? "私人雷达" : q;
+                String pid = knownRadarPlaylistId(label);
+                if (pid.isEmpty()) {
+                    JSONObject sr = NetEaseDirect.playlistSearch(label, 5, neCk);
+                    JSONObject res = sr == null ? null : sr.optJSONObject("result");
+                    JSONArray pls = res == null ? null : res.optJSONArray("playlists");
+                    if (pls != null && pls.length() > 0) {
+                        pid = String.valueOf(pls.optJSONObject(0).optLong("id", 0L));
+                    }
+                }
+                if (!pid.isEmpty() && !"0".equals(pid)) {
+                    candidates = fetchNeteasePlaylistTracks(pid, 40);
+                }
+                if (candidates.length() == 0) candidates = fetchHot("netease", "hot", 25);
+            } else if ("radio".equals(kind)) {
+                label = q.isEmpty() ? "个性电台" : q;
+                String kw = label.replace("电台", "").trim();
+                if (kw.isEmpty()) kw = "华语";
+                JSONObject sr = NetEaseDirect.playlistSearch(kw, 5, neCk);
+                JSONObject res = sr == null ? null : sr.optJSONObject("result");
+                JSONArray pls = res == null ? null : res.optJSONArray("playlists");
+                if (pls != null && pls.length() > 0) {
+                    String pid = String.valueOf(pls.optJSONObject(0).optLong("id", 0L));
+                    if (!"0".equals(pid)) candidates = fetchNeteasePlaylistTracks(pid, 35);
+                }
+                if (candidates.length() == 0) candidates = searchMulti(kw, "all", 20);
+            } else if ("podcast".equals(kind)) {
+                label = q.isEmpty() ? "网易播客" : q;
+                JSONArray pods = searchPodcasts(label.replaceAll("^(?:网易)?播客", "").trim(), 5);
+                if (pods.length() > 0) {
+                    String rid = pods.optJSONObject(0).optString("id", "");
+                    candidates = fetchNeteasePodcastTracks(rid, 25);
+                }
+            }
+        } catch (Throwable t) {
+            L.w("playSpecial 异常 kind=" + kind + ": " + t.getMessage());
+        }
+        if (candidates.length() == 0) {
+            return J.err("", "E_NOT_FOUND", "没有找到「" + label + "」相关内容");
+        }
+        JSONArray resolved = resolveBatch(candidates, 0, QUEUE_RESOLVE_LIMIT);
+        if (resolved.length() == 0) {
+            return J.err("", "E_NO_URL", "「" + label + "」暂无可播链接");
+        }
+        if (!PCtl.playQueue(resolved, 0)) {
+            return J.err("", PCtl.E_NO_API, "推流播放失败");
+        }
+        JSONObject d = J.obj();
+        J.put(d, "kind", kind);
+        J.put(d, "label", label);
+        J.put(d, "count", Integer.valueOf(resolved.length()));
+        J.put(d, "track", resolved.optJSONObject(0));
+        J.put(d, "spoken", "正在播放" + label);
+        return J.ok("", d);
+    }
+
+    private static String knownRadarPlaylistId(String name) {
+        if (name == null) return "";
+        if (name.contains("私人雷达")) return "3136952023";
+        if (name.contains("新歌雷达")) return "5320167908";
+        if (name.contains("时光雷达")) return "5362359247";
+        if (name.contains("宝藏雷达")) return "5327906368";
+        return "";
+    }
+
+    private static JSONArray searchPodcasts(String q, int limit) {
+        JSONArray out = new JSONArray();
+        String kw = (q == null || q.trim().isEmpty()) ? "热门播客" : q.trim();
+        try {
+            String ck = ConfigAgent.getStr("music.netease.cookie");
+            JSONObject res = NetEaseDirect.djRadioSearch(kw, limit, ck);
+            JSONObject r = res == null ? null : res.optJSONObject("result");
+            JSONArray radios = r == null ? null : r.optJSONArray("djRadios");
+            if (radios != null) {
+                for (int i = 0; i < radios.length() && out.length() < limit; i++) {
+                    JSONObject dj = radios.optJSONObject(i);
+                    if (dj == null) continue;
+                    JSONObject row = J.obj();
+                    J.put(row, "id", String.valueOf(dj.optLong("id", 0L)));
+                    J.put(row, "title", dj.optString("name", ""));
+                    J.put(row, "count", Integer.valueOf(dj.optInt("programCount", 0)));
+                    J.put(row, "pic", dj.optString("picUrl", ""));
+                    J.put(row, "source", "netease_podcast");
+                    out.put(row);
+                }
+            }
+        } catch (Throwable t) {
+            L.w("searchPodcasts 失败: " + t.getMessage());
+        }
+        return out;
+    }
+
+    private static JSONArray fetchNeteasePodcastTracks(String radioId, int limit) {
+        JSONArray out = new JSONArray();
+        if (radioId == null || radioId.trim().isEmpty()) return out;
+        try {
+            String ck = ConfigAgent.getStr("music.netease.cookie");
+            JSONObject res = NetEaseDirect.djRadioPrograms(radioId.trim(), limit, ck);
+            JSONArray progs = res == null ? null : res.optJSONArray("programs");
+            if (progs != null) {
+                for (int i = 0; i < progs.length() && out.length() < limit; i++) {
+                    JSONObject pr = progs.optJSONObject(i);
+                    if (pr == null) continue;
+                    JSONObject ms = pr.optJSONObject("mainSong");
+                    if (ms == null) continue;
+                    JSONObject row = normalizeNeteaseTrack(ms);
+                    String progName = pr.optString("name", "").trim();
+                    if (!progName.isEmpty()) J.put(row, "title", progName);
+                    out.put(row);
+                }
+            }
+        } catch (Throwable t) {
+            L.w("fetchNeteasePodcastTracks 失败: " + t.getMessage());
+        }
+        return out;
     }
 }

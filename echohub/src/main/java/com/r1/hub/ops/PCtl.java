@@ -598,12 +598,43 @@ public final class PCtl {
         }));
         r.register("player.seek", h(new Cmd() {
             public boolean run(JSONObject a) {
+                if (a.has("delta_ms")) {
+                    JSONObject st = state();
+                    long cur = Math.max(0L, st.optLong("posMs", 0L));
+                    long target = Math.max(0L, cur + a.optLong("delta_ms", 0L));
+                    return seek(target);
+                }
                 // 兼容两种入参：position_ms 与 pos
                 long ms = a.has("position_ms") ? a.optLong("position_ms", -1)
                         : a.optLong("pos", -1);
                 return seek(ms);
             }
         }));
+        r.register("player.info", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                JSONObject st = state();
+                String title = st.optString("title", "").trim();
+                String artist = st.optString("artist", "").trim();
+                boolean playing = st.optBoolean("playing", false);
+                String spoken;
+                if (title.isEmpty()) {
+                    spoken = "当前没有正在播放的曲目";
+                } else if (artist.isEmpty()) {
+                    spoken = (playing ? "正在播放" : "当前曲目是") + title;
+                } else {
+                    spoken = (playing ? "正在播放" : "当前曲目是") + artist + "的" + title;
+                }
+                JSONObject d = J.obj();
+                J.put(d, "playing", Boolean.valueOf(playing));
+                J.put(d, "title", title);
+                J.put(d, "artist", artist);
+                J.put(d, "posMs", Long.valueOf(st.optLong("posMs", 0L)));
+                J.put(d, "durMs", Long.valueOf(st.optLong("durMs", 0L)));
+                J.put(d, "spoken", spoken);
+                return J.ok("", d);
+            }
+        });
 
         // 队列
         r.register("player.queue", new OpRouter.Handler() {

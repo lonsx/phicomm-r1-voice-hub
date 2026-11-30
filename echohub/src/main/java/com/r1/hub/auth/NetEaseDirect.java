@@ -226,6 +226,27 @@ public final class NetEaseDirect {
         return weapiPost("/weapi/radio/like", p.toString(), cookie);
     }
 
+    public static JSONObject personalFm(String cookie) throws Exception {
+        return weapiPost("/weapi/v1/radio/get", "{}", cookie);
+    }
+
+    public static JSONObject playlistSearch(String keywords, int limit, String cookie) throws Exception {
+        return search(keywords, 1000, limit, 0, cookie);
+    }
+
+    public static JSONObject djRadioSearch(String keywords, int limit, String cookie) throws Exception {
+        return search(keywords, 1009, limit, 0, cookie);
+    }
+
+    public static JSONObject djRadioPrograms(String radioId, int limit, String cookie) throws Exception {
+        JSONObject p = J.obj();
+        J.put(p, "radioId", radioId);
+        J.put(p, "limit", Integer.valueOf(limit <= 0 ? 20 : limit));
+        J.put(p, "offset", Integer.valueOf(0));
+        J.put(p, "asc", Boolean.FALSE);
+        return weapiPost("/weapi/dj/program/byradio", p.toString(), cookie);
+    }
+
     // ---------------- weapi 传输层 ----------------
 
     private static JSONObject weapiPost(String path, String plainJson, String cookie) throws Exception {

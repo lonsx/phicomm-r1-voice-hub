@@ -1,0 +1,11 @@
+services:
+  netease-api:
+    image: binaryify/netease_cloud_music_api:latest
+    container_name: r1-netease-api
+    restart: unless-stopped
+    ports:
+      - "3000:3000"
+    environment:
+      NODE_ENV: production
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"

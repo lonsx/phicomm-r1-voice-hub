@@ -7,11 +7,19 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v47.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.47`（`hubCode=47`） | `6,961,647 B` | `a132a3cd579d473324a971fc9e93c5ed` |
-| `Unisound_MOD_v13.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v13` | `31,216,583 B` | `5db1bcc4a427fd4ff9be6e3539989639` |
+| `EchoService_MOD_v48.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.48`（`hubCode=48`） | `6,986,231 B` | `c7b4e1fcdd1452bc64edd6cac9dec749` |
+| `Unisound_MOD_v14.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v14` | `31,222,891 B` | `eb6d29f309443d82f0d5386800d5ff7f` |
 | `R1Console_1.5.9.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.9`（`appCode=9`） | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
-## 更新内容摘要（截至 `v1.3.47` / `v13` / `v1.5.9`）
+## 更新内容摘要（截至 `v1.3.48` / `v14` / `v1.5.9`）
+
+- **免唤醒指令与扩展语音能力全量上线（`EchoService_MOD_v48` + `Unisound_MOD_v14`）**：
+  - **免唤醒直控**：`GatewayGuard.onWakeupResult` / `VoiceGateway.onWakeupResult` 解析 `local_asr`，将非用户主唤醒词的固定切歌/音量控制命令直接交由 `IntentRouter` 静默执行（不打断当前音乐、不播报「我在」、不进入唤醒后 ASR 录音）。
+  - **播放进度与状态**：新增 `player.seek` 相对/绝对快进快退（`快进1分钟`、`快退30秒`、`从2分30秒开始播放`）、`player.info`（`这是什么歌`/`查询播放信息`）与语音指令开关语音报时（`打开/关闭语音报时`）。
+  - **云端红心同步与快捷切源**：`FavAgent` 收藏播放默认倒序（最新收藏先播），`fav.add`/`fav.remove` 异步调用 `NetEaseDirect.likeSong` 同步网易云红心；新增 `music.source.switch` 语音切源（QQ/网易云/酷我/本地）。
+  - **网易云专属推荐与网易播客**：`MusicAgent` 新增 `music.special.play`（`liked`/`daily`/`fm`/`radar`/`radio`/`podcast`）与 `music.podcast.search`，WebUI「更多功能 → 我的歌单」新增 **「网易播客」** 标签与 `#pod-q` 搜索框，网易云歌单列表内置官方「私人雷达 / 新歌雷达 / 时光雷达」入口。
+  - **新闻头条与广播电台**：新增 `NewsAgent`（`news.play` / `news.next` / `news.prev` / `radio.play`），接入人民网与中新网 RSS 头条及中国之声 / 经济之声 / 音乐之声 / 文艺之声广播直播流。
+  - **Docker Compose 与项目文档完善**：保留完整编排 [docker/r1-music-stack/docker-compose.yml](../docker/r1-music-stack/docker-compose.yml)，并补全独立的 [docker/r1-navidrome/docker-compose.yml](../docker/r1-navidrome/docker-compose.yml) 与 [docker/r1-netease-api/docker-compose.yml](../docker/r1-netease-api/docker-compose.yml)；在 `README.md` 补充参考与致谢项目说明。
 
 - **语音设置免网关模式优化（`EchoService_MOD_v47` + `Unisound_MOD_v13`）**：
   - WebUI「设备 → 语音设置」切换到 **「免网关 · 本机直连大模型」** 时，自动隐藏仅在容器网关下生效的 **③ 语音合成 TTS（Edge-TTS / 讯飞三件套 / 音色试听）** 与「测试网关连通」按钮，只保留硅基流动 ASR 与连续对话轮数配置。

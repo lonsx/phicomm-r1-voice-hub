@@ -3,6 +3,7 @@ package com.r1.hub.ops;
 import com.r1.hub.Hub;
 import com.r1.hub.J;
 import com.r1.hub.L;
+import com.r1.hub.auth.NetEaseDirect;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
@@ -90,11 +91,14 @@ public final class FavAgent {
                     J.put(entry, "title", title);
                     J.put(entry, "artist", artist);
                     J.put(entry, "url", url);
-                    J.put(entry, "source", args.optString("source", ""));
-                    J.put(entry, "id", args.optString("id", ""));
+                    String src = args.optString("source", "");
+                    String id = args.optString("id", "");
+                    J.put(entry, "source", src);
+                    J.put(entry, "id", id);
                     J.put(entry, "ts", Long.valueOf(System.currentTimeMillis()));
                     items.put(entry);
                     save(items);
+                    syncCloudLikeAsync(src, id, url, true);
                     JSONObject d = J.obj();
                     J.put(d, "added", Boolean.TRUE);
                     J.put(d, "count", Integer.valueOf(items.length()));
@@ -115,15 +119,22 @@ public final class FavAgent {
                     JSONArray items = load();
                     JSONArray next = new JSONArray();
                     boolean removed = false;
+                    String remSrc = args.optString("source", "");
+                    String remId = args.optString("id", "");
+                    String remUrl = args.optString("url", "");
                     for (int i = 0; i < items.length(); i++) {
                         JSONObject it = items.optJSONObject(i);
                         if (it != null && k.equals(it.optString("k"))) {
                             removed = true;
+                            if (remSrc.isEmpty()) remSrc = it.optString("source", "");
+                            if (remId.isEmpty()) remId = it.optString("id", "");
+                            if (remUrl.isEmpty()) remUrl = it.optString("url", "");
                             continue;
                         }
                         if (it != null) next.put(it);
                     }
                     if (removed) save(next);
+                    syncCloudLikeAsync(remSrc, remId, remUrl, false);
                     JSONObject d = J.obj();
                     J.put(d, "removed", Boolean.valueOf(removed));
                     J.put(d, "count", Integer.valueOf(next.length()));
@@ -140,19 +151,18 @@ public final class FavAgent {
                 if (items.length() == 0) {
                     return J.err("", "E_EMPTY", "收藏歌单还是空的");
                 }
+                boolean reverse = args.optBoolean("reverse", true);
                 int idx = args.optInt("index", 0);
                 if (idx < 0 || idx >= items.length()) idx = 0;
                 JSONArray q = new JSONArray();
-                for (int i = 0; i < items.length(); i++) {
-                    JSONObject it = items.optJSONObject(i);
-                    if (it == null) continue;
-                    String u = it.optString("url", "");
-                    if (u.isEmpty()) continue;
-                    JSONObject track = new JSONObject();
-                    J.put(track, "title", it.optString("title", ""));
-                    J.put(track, "artist", it.optString("artist", ""));
-                    J.put(track, "url", u);
-                    q.put(track);
+                if (reverse) {
+                    for (int i = items.length() - 1; i >= 0; i--) {
+                        putFavTrack(q, items.optJSONObject(i));
+                    }
+                } else {
+                    for (int i = 0; i < items.length(); i++) {
+                        putFavTrack(q, items.optJSONObject(i));
+                    }
                 }
                 if (q.length() == 0) {
                     return J.err("", "E_NO_URL", "收藏歌曲暂无可播链接");
@@ -166,6 +176,59 @@ public final class FavAgent {
                 return J.ok("", d);
             }
         });
+    }
+
+    static JSONArray loadItems() {
+        return load();
+    }
+
+    private static void putFavTrack(JSONArray q, JSONObject it) {
+        if (it == null) return;
+        String u = it.optString("url", "");
+        if (u.isEmpty()) return;
+        JSONObject track = new JSONObject();
+        J.put(track, "title", it.optString("title", ""));
+        J.put(track, "artist", it.optString("artist", ""));
+        J.put(track, "url", u);
+        q.put(track);
+    }
+
+    private static void syncCloudLikeAsync(String rawSrc, String rawId, String rawUrl, final boolean like) {
+        String src = rawSrc == null ? "" : rawSrc.trim().toLowerCase(Locale.US);
+        String id = rawId == null ? "" : rawId.trim();
+        if ((src.isEmpty() || id.isEmpty()) && rawUrl != null && rawUrl.contains("id=")) {
+            int iPos = rawUrl.indexOf("id=");
+            if (iPos >= 0) {
+                String rest = rawUrl.substring(iPos + 3);
+                int amp = rest.indexOf('&');
+                if (id.isEmpty()) id = (amp >= 0 ? rest.substring(0, amp) : rest).trim();
+            }
+            int tPos = rawUrl.indexOf("type=");
+            if (tPos >= 0 && src.isEmpty()) {
+                String rest = rawUrl.substring(tPos + 5);
+                int amp = rest.indexOf('&');
+                src = (amp >= 0 ? rest.substring(0, amp) : rest).trim().toLowerCase(Locale.US);
+            }
+        }
+        if (!"netease".equals(src) || id.isEmpty()) return;
+        for (int i = 0; i < id.length(); i++) {
+            if (!Character.isDigit(id.charAt(i))) return;
+        }
+        final String ck = ConfigAgent.getStr("music.netease.cookie");
+        if (ck.isEmpty()) return;
+        final String trackId = id;
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    NetEaseDirect.likeSong(trackId, like, ck);
+                } catch (Throwable e) {
+                    L.w("云端收藏同步失败 id=" + trackId + ": " + e.getMessage());
+                }
+            }
+        }, "fav-cloud-sync");
+        t.setDaemon(true);
+        t.start();
     }
 
     public static String key(String title, String artist) {

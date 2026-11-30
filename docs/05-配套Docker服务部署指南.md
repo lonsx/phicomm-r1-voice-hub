@@ -5,11 +5,13 @@
 | 目录 | 容器名称 | 默认端口 | 作用 | 是否必选 |
 | :--- | :--- | :--- | :--- | :--- |
 | [docker/r1-gateway](../docker/r1-gateway/) | `r1-gateway` | `8090` | 自建语音网关（`/asr`、`/nlu`、`/tts`、`/tts_stream`、`/ack`） | **可选**（仅选「自建语音网关容器」时需要） |
-| [docker/r1-ximalaya](../docker/r1-ximalaya/) | `r1-ximalaya` | `8091` | 喜马拉雅在线 + NAS 本地有声书服务（兼容小智 `/api/ab/*` & `/api/abl/*`） | **使用有声书时推荐** |
+| [docker/r1-ximalaya](../docker/r1-ximalaya/) | `r1-ximalaya` | `8091` | 喜马拉雅在线（含扫码登录）+ NAS 本地有声书服务（兼容小智 `/api/ab/*` & `/api/abl/*`） | **使用有声书时推荐** |
+| [docker/r1-navidrome](../docker/r1-navidrome/) | `r1-navidrome` | `4533` | Navidrome 私有本地无损曲库独立编排（自动转 MP3） | **按需单启**（使用 NAS 本地音乐库时） |
+| [docker/r1-netease-api](../docker/r1-netease-api/) | `r1-netease-api` | `3000` | 网易云音乐独立容器 API 编排 | **可选**（多容器模式按需单启，也可留空直登） |
 | [docker/r1-qq-api](../docker/r1-qq-api/) | `r1-qq-api` | `3300` | QQ 音乐 REST 代理与 QQ/微信双通道扫码（源码构建，ARM64 友好） | **可选**（音箱支持设备直登 / 自建 Docker） |
 | [docker/r1-kuwo-api](../docker/r1-kuwo-api/) | `r1-kuwo-api` | `3301` | 酷我音乐 REST 代理与 HTTP Range 流服务（源码构建，ARM64 友好） | **可选**（音箱默认直连酷我接口） |
 | [docker/r1-go-music-api](../docker/r1-go-music-api/) | `r1-go-music-api` | `3302` | 多平台聚合音乐 API（基于 `guohuiyuan/go-music-api`，支持统一搜索/转流/多平台扫码） | **可选**（选「聚合音乐 API」模式时需要） |
-| [docker/r1-music-stack](../docker/r1-music-stack/) | `r1-navidrome` / `r1-netease-api` / `r1-qq-api` / `r1-kuwo-api` / `r1-ximalaya` | `4533` / `3000` / `3300` / `3301` / `8091` | 一站式音乐与有声书容器编排栈（统一 `r1-` 容器前缀） | **按需组合启用** |
+| [docker/r1-music-stack](../docker/r1-music-stack/) | `r1-navidrome` / `r1-netease-api` / `r1-qq-api` / `r1-kuwo-api` / `r1-ximalaya` | `4533` / `3000` / `3300` / `3301` / `8091` | 一站式音乐与有声书容器编排栈（统一 `r1-` 容器前缀；以上各单容器目录亦均可独立启停） | **整栈或单容器按需选用** |
 
 ---
 

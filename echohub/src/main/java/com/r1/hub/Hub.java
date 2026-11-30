@@ -111,6 +111,8 @@ public final class Hub {
         com.r1.hub.ops.FavAgent.install(r);
         // ★ 音乐聚合与在线曲库：music.* / sleep.timer.* 精确 op。
         com.r1.hub.ops.MusicAgent.install(r);
+        // ★ 新闻与广播电台：news.* / radio.play 精确 op。
+        com.r1.hub.ops.NewsAgent.install(r);
         // ★ VoiceAgent 同理：voice.*/gateway.* 是精确 op，必须先于 DevProxy 注册，
         //   否则会被 DevProxy 的 voice./ai. 前缀整段抢走（之前就是这么踩的）。
         com.r1.hub.ops.VoiceAgent.install(r);

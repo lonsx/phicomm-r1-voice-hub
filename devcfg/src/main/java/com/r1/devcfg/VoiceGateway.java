@@ -100,6 +100,8 @@ final class VoiceGateway {
     private static final List<JSONObject> DIRECT_HISTORY = new ArrayList<JSONObject>();
 
     private static volatile long lastWakeupMs = 0L;
+    private static volatile long lastWakeFreeMs = 0L;
+    private static volatile String lastWakeFreeCmd = "";
     private static volatile long sessionStartMs = 0L;
     private static volatile long lastChatAtMs = 0L;
     private static volatile int chatLeft = 0;
@@ -351,6 +353,66 @@ final class VoiceGateway {
     }
 
     // ==================== GatewayGuard 生命周期回调 ====================
+
+    static boolean onWakeupResult(final Object ctx, final Object light, final Object appCtx, String result) {
+        ensurePrefsLoaded(appCtx);
+        String wakeText = extractFactoryAsrText(result, false).trim();
+        if (!wakeText.isEmpty() && !matchesMainWakeWord(appCtx, wakeText)) {
+            IntentRouter.Decision dec = IntentRouter.decide(
+                    wakeText, hasHaConfigured(appCtx), hasWeatherConfigured(appCtx));
+            if (dec.route != IntentRouter.Route.FALLBACK) {
+                long now = System.currentTimeMillis();
+                if (now - lastWakeFreeMs < 700L && wakeText.equals(lastWakeFreeCmd)) {
+                    return true;
+                }
+                lastWakeFreeMs = now;
+                lastWakeFreeCmd = wakeText;
+                lastCtx = ctx;
+                if (light != null) lastLight = light;
+                L.i("[wake-free] 免唤醒指令命中: [" + wakeText + "] route=" + dec.route + " action=" + dec.action);
+                final IntentRouter.Decision fDec = dec;
+                EXEC.submit(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            executeWakeFreeDecision(appCtx, ctx, light, fDec);
+                        } catch (Throwable t) {
+                            L.w("[wake-free] 执行异常: " + t.getMessage());
+                        }
+                    }
+                });
+                return true;
+            }
+        }
+        if (isActive(appCtx)) {
+            return onWakeup(ctx, light, appCtx);
+        }
+        onFactoryWakeup(ctx, light, appCtx);
+        return false;
+    }
+
+    static boolean matchesMainWakeWord(Object appCtx, String wakeText) {
+        String norm = wakeText.replaceAll("[\\s，。！？,.!?]+", "").toLowerCase();
+        if (norm.isEmpty()) return true;
+        if ("小讯小讯".equals(norm) || "小迅小迅".equals(norm)) return true;
+        if (appCtx != null) {
+            try {
+                Class<?> upCls = Class.forName("com.unisound.vui.util.UserPerferenceUtil");
+                Class<?> ctxCls = Class.forName("android.content.Context");
+                Object raw = upCls.getMethod("getWakeupWord", ctxCls).invoke(null, appCtx);
+                if (raw instanceof List) {
+                    List<?> ls = (List<?>) raw;
+                    for (int i = 0; i < ls.size(); i++) {
+                        Object item = ls.get(i);
+                        if (item == null) continue;
+                        String w = String.valueOf(item).replaceAll("[\\s，。！？,.!?]+", "").toLowerCase();
+                        if (!w.isEmpty() && norm.equals(w)) return true;
+                    }
+                }
+            } catch (Throwable ignore) { }
+        }
+        return false;
+    }
 
     static boolean onWakeup(Object ctx, Object light, final Object appCtx) {
         if (!isActive(appCtx)) return false;
@@ -1097,36 +1159,92 @@ final class VoiceGateway {
         }
     }
 
+    private static void executeWakeFreeDecision(Object appCtx, Object ctx, Object light, IntentRouter.Decision dec) {
+        if (dec == null) return;
+        boolean infoOp = "player.info".equals(dec.action)
+                || "news.play".equals(dec.action)
+                || "news.next".equals(dec.action)
+                || "news.prev".equals(dec.action)
+                || dec.route == IntentRouter.Route.REPLY;
+        switch (dec.route) {
+            case REPLY:
+                if (!dec.reply.isEmpty()) playTtsSync(appCtx, dec.reply);
+                return;
+            case LIGHT:
+            case SLEEP_TIMER:
+            case HUB_OP:
+                runHubOp(appCtx, ctx, light, dec.action, dec.args,
+                        dec.reply.isEmpty() ? "好的，已执行" : dec.reply,
+                        "该操作暂不可用", infoOp, false);
+                return;
+            case FAV_CURRENT:
+                handleFavCurrent(appCtx, ctx, light, dec, false);
+                return;
+            case LOCAL_ACTION:
+                performAction(appCtx, dec.action, dec.args);
+                return;
+            default:
+                executeDecision(appCtx, ctx, light, dec);
+        }
+    }
+
     private static void runHubOp(Object appCtx, Object ctx, Object light,
                                  String op, JSONObject args, String okReply, String failReply) {
+        runHubOp(appCtx, ctx, light, op, args, okReply, failReply, true, true);
+    }
+
+    private static void runHubOp(Object appCtx, Object ctx, Object light,
+                                 String op, JSONObject args, String okReply, String failReply,
+                                 boolean speakOk, boolean doRestoreWakeup) {
         JSONObject r = callHubOp(op, args);
         boolean ok = r != null && r.optBoolean("ok", false);
+        JSONObject data = r == null ? null : r.optJSONObject("data");
+        String dynSpoken = data == null ? "" : nz(data.optString("spoken", ""));
+        if (ok && !dynSpoken.isEmpty()) {
+            okReply = dynSpoken;
+        }
         if (!ok && r != null && !nz(r.optString("msg", "")).isEmpty()) {
             failReply = r.optString("msg", failReply);
         }
-        playTtsSync(appCtx, ok ? okReply : failReply);
-        restoreWakeup(ctx, light);
+        if (ok) {
+            if (speakOk && !okReply.isEmpty()) playTtsSync(appCtx, okReply);
+        } else {
+            playTtsSync(appCtx, failReply);
+        }
+        if (doRestoreWakeup) {
+            restoreWakeup(ctx, light);
+        }
     }
 
     private static void handleFavCurrent(Object appCtx, Object ctx, Object light, IntentRouter.Decision dec) {
+        handleFavCurrent(appCtx, ctx, light, dec, true);
+    }
+
+    private static void handleFavCurrent(Object appCtx, Object ctx, Object light,
+                                         IntentRouter.Decision dec, boolean speakAndRestore) {
         JSONObject st = callHubOp("player.state", new JSONObject());
         JSONObject d = st == null ? null : st.optJSONObject("data");
         String title = d == null ? "" : nz(d.optString("title", ""));
         String artist = d == null ? "" : nz(d.optString("artist", ""));
         String url = d == null ? "" : nz(d.optString("url", ""));
+        String itemId = d == null ? "" : nz(d.optString("itemId", ""));
         if (title.isEmpty() && url.isEmpty()) {
-            playTtsSync(appCtx, "当前没有正在播放的歌曲");
-            restoreWakeup(ctx, light);
+            if (speakAndRestore) {
+                playTtsSync(appCtx, "当前没有正在播放的歌曲");
+                restoreWakeup(ctx, light);
+            }
             return;
         }
         JSONObject req = new JSONObject();
         J.put(req, "title", title);
         J.put(req, "artist", artist);
         J.put(req, "url", url);
+        if (!itemId.isEmpty()) J.put(req, "id", itemId);
         boolean remove = "remove".equals(dec.action);
         runHubOp(appCtx, ctx, light, remove ? "fav.remove" : "fav.add", req,
                 dec.reply.isEmpty() ? (remove ? "已取消收藏" : "已收藏这首歌") : dec.reply,
-                remove ? "取消收藏失败" : "收藏失败");
+                remove ? "取消收藏失败" : "收藏失败",
+                speakAndRestore, speakAndRestore);
     }
 
     private static boolean hasWeatherConfigured(Object ctx) {

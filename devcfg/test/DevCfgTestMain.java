@@ -377,6 +377,61 @@ public final class DevCfgTestMain {
         IntentRouter.Decision musicQ = IntentRouter.decideAt("播放周杰伦的晴天", false, fixedNow);
         eq("点歌 → MUSIC 周杰伦的晴天", "MUSIC:周杰伦的晴天", musicQ.route + ":" + musicQ.query);
 
+        IntentRouter.Decision seekFwd = IntentRouter.decideAt("快进1分钟", false, fixedNow);
+        eq("快进1分钟 → player.seek +60000ms", "player.seek:60000",
+                seekFwd.action + ":" + seekFwd.args.optLong("delta_ms", 0L));
+
+        IntentRouter.Decision seekBack = IntentRouter.decideAt("快退30秒", false, fixedNow);
+        eq("快退30秒 → player.seek -30000ms", "player.seek:-30000",
+                seekBack.action + ":" + seekBack.args.optLong("delta_ms", 0L));
+
+        IntentRouter.Decision seekAbs = IntentRouter.decideAt("从2分30秒开始播放", false, fixedNow);
+        eq("从2分30秒开始播放 → player.seek 150000ms", "player.seek:150000",
+                seekAbs.action + ":" + seekAbs.args.optLong("position_ms", 0L));
+
+        IntentRouter.Decision infoD = IntentRouter.decideAt("查询播放信息", false, fixedNow);
+        eq("查询播放信息 → HUB_OP:player.info", "HUB_OP:player.info", infoD.route + ":" + infoD.action);
+
+        IntentRouter.Decision trOn = IntentRouter.decideAt("打开语音报时", false, fixedNow);
+        eq("打开语音报时 → voice.timeReport.set true", "voice.timeReport.set:true",
+                trOn.action + ":" + trOn.args.optBoolean("enabled", false));
+
+        IntentRouter.Decision swQq = IntentRouter.decideAt("切换QQ音乐", false, fixedNow);
+        eq("切换QQ音乐 → music.source.switch qq", "music.source.switch:qq",
+                swQq.action + ":" + swQq.args.optString("source", ""));
+
+        IntentRouter.Decision radarD = IntentRouter.decideAt("播放神秘雷达", false, fixedNow);
+        eq("神秘雷达 → music.special.play radar", "music.special.play:radar:神秘雷达",
+                radarD.action + ":" + radarD.args.optString("kind") + ":" + radarD.args.optString("q"));
+
+        IntentRouter.Decision fmD = IntentRouter.decideAt("打开私人FM", false, fixedNow);
+        eq("私人FM → music.special.play fm", "music.special.play:fm",
+                fmD.action + ":" + fmD.args.optString("kind"));
+
+        IntentRouter.Decision likedD = IntentRouter.decideAt("播放我喜欢的歌", false, fixedNow);
+        eq("我喜欢的歌 → music.special.play liked", "music.special.play:liked",
+                likedD.action + ":" + likedD.args.optString("kind"));
+
+        IntentRouter.Decision podD = IntentRouter.decideAt("播放网易播客故事FM", false, fixedNow);
+        eq("网易播客 → music.special.play podcast", "music.special.play:podcast:故事FM",
+                podD.action + ":" + podD.args.optString("kind") + ":" + podD.args.optString("q"));
+
+        IntentRouter.Decision radioD = IntentRouter.decideAt("收听中国之声", false, fixedNow);
+        eq("中国之声 → radio.play 中国之声", "radio.play:中国之声",
+                radioD.action + ":" + radioD.args.optString("q"));
+
+        IntentRouter.Decision newsD = IntentRouter.decideAt("播放科技新闻", false, fixedNow);
+        eq("播放科技新闻 → news.play 科技", "news.play:科技",
+                newsD.action + ":" + newsD.args.optString("topic"));
+
+        IntentRouter.Decision newsNext = IntentRouter.decideAt("下一条新闻", false, fixedNow);
+        eq("下一条新闻 → news.next", "news.next", newsNext.action);
+
+        eq("唤醒词小讯小讯识别为主唤醒", true, VoiceGateway.matchesMainWakeWord(null, "小讯小讯"));
+        eq("免唤醒词下一首不视为普通唤醒", false, VoiceGateway.matchesMainWakeWord(null, "下一首"));
+        String wfJson = "{\"local_asr\":[{\"engine_mode\":\"wakeup\",\"result_type\":\"full\",\"recognition_result\":\"下一首\"}]}";
+        eq("提取免唤醒指令文本", "下一首", VoiceGateway.extractFactoryAsrText(wfJson, false));
+
         IntentRouter.Decision joke = IntentRouter.decideAt("我想听一个笑话", false, fixedNow);
         eq("笑话不被点歌劫持 → FALLBACK", "FALLBACK", joke.route.name());
 

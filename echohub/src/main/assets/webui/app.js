@@ -971,8 +971,33 @@
     barCard.appendChild(mkChips([
       { v: 'netease', t: '网易云音乐' },
       { v: 'qq', t: 'QQ 音乐' },
-      { v: 'navidrome', t: 'Navidrome 本地库' }
-    ], function (v) { plSource = v; loadPls(); }, plSource));
+      { v: 'navidrome', t: 'Navidrome 本地库' },
+      { v: 'netease_podcast', t: '网易播客' }
+    ], function (v) { plSource = v; podRow.style.display = (v === 'netease_podcast') ? 'flex' : 'none'; loadPls(); }, plSource));
+    var podRow = el('div', 'row2');
+    podRow.style.marginTop = '8px';
+    podRow.style.display = (plSource === 'netease_podcast') ? 'flex' : 'none';
+    var podIn = mkInput('text', 'pod-q', '搜网易播客名称，如：故事FM / 郭德纲');
+    podIn.style.flex = '1';
+    var podBtn = el('button', 'btn sm', '搜播客');
+    podBtn.style.flex = 'none';
+    podRow.appendChild(podIn);
+    podRow.appendChild(podBtn);
+    barCard.appendChild(podRow);
+    podBtn.onclick = function () {
+      var q = (podIn.value || '').replace(/^\s+|\s+$/g, '');
+      if (!q) { loadPls(); return; }
+      wrap.innerHTML = '';
+      wrap.appendChild(el('div', 'empty', '正在搜索网易播客…'));
+      send('music.podcast.search', { q: q, limit: 15 }, function (ok, d, err) {
+        wrap.innerHTML = '';
+        if (!ok || !d || !(d.items || []).length) {
+          wrap.appendChild(el('div', 'empty', ok ? '未搜到相关播客' : errText(err, 'music.podcast.search')));
+          return;
+        }
+        drawListCard('播客搜索结果', d.items);
+      });
+    };
     var tip = el('div', 'hint', '');
     barCard.appendChild(tip);
     box.appendChild(barCard);

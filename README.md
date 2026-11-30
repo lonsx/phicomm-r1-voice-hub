@@ -75,8 +75,8 @@ r1-voice-hub/
 
 | 组件 | 版本 | 文件名 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.47` | `EchoService_MOD_v47.apk` | `6,961,647 B` | `a132a3cd579d473324a971fc9e93c5ed` |
-| **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v13` | `Unisound_MOD_v13.apk` | `31,216,583 B` | `5db1bcc4a427fd4ff9be6e3539989639` |
+| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.48` | `EchoService_MOD_v48.apk` | `6,986,231 B` | `c7b4e1fcdd1452bc64edd6cac9dec749` |
+| **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v14` | `Unisound_MOD_v14.apk` | `31,222,891 B` | `eb6d29f309443d82f0d5386800d5ff7f` |
 | **R1Console**（Android 手机伴侣 APP） | `v1.5.9` | `R1Console_1.5.9.apk` | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
 ---
@@ -87,7 +87,23 @@ r1-voice-hub/
 - [02 - 语音链路与意图决策原理](docs/02-语音链路与意图决策原理.md)：小爱独立接管、原厂 ASR / 自建网关共用意图决策器与兜底流转全解。
 - [03 - 配置与功能使用手册](docs/03-配置与功能使用手册.md)：AI 大模型、和风天气、Home Assistant、四大音源及手机 APP ADB 应用管理操作说明。
 - [04 - 二次开发与构建指南](docs/04-二次开发与构建指南.md)：环境准备、单测/WebUI 门禁与从源码重新构建 Janus 拼包流程。
-- [05 - 配套 Docker 服务部署指南](docs/05-配套Docker服务部署指南.md)：去暗桩 `r1-gateway` 语音网关、`r1-ximalaya` 喜马拉雅有声书、`r1-qq-api`、`r1-kuwo-api` 与 `r1-navidrome`/`r1-netease-api` 容器栈构建部署。
+- [05 - 配套 Docker 服务部署指南](docs/05-配套Docker服务部署指南.md)：去暗桩 `r1-gateway` 语音网关、`r1-ximalaya` 喜马拉雅有声书、`r1-qq-api`、`r1-kuwo-api`、`r1-go-music-api` 与 `r1-navidrome`/`r1-netease-api` 单容器及 `r1-music-stack` 一站式编排部署。
+
+---
+
+## 参考与致谢项目
+
+本项目在协议逆向、端侧改造架构与自托管音乐/有声书生态对接中，参考或集成了以下开源/社区方案与上游项目：
+
+| 项目 / 方案 | 参考内容与在本项目中的作用 |
+| :--- | :--- |
+| **老汪 `unisound_MOD` / `r1-gateway` 方案** | 启发了 `EchoHub` / `DeviceCfg` 双进程架构、Janus 拼包方案及自建语音网关 `/asr` / `/nlu` / `/tts` 接口协议；本项目对应源码 [r1-gateway](docker/r1-gateway/) 与端侧引擎均彻底重构去除了激活码与设备锁校验，并新增免网关 `direct_ai` 与原厂 ASR 分流兜底 |
+| **小飞 `EchoService_MOD` / `Unisound_MOD`** | 参考了原厂播放器增强路线、MiPlay 妙播迁移思路及「修改版小讯」语音交互矩阵（多音源点播、雷达/私人FM/歌单/播客、快进快退、播放期免唤醒指令、云端收藏同步、新闻/广播电台与语音报时）；在本项目中已全部重构为本地开源实现并去除授权服务端依赖 |
+| **小智 R1 改造方案** | 参考了喜马拉雅有声书与 NAS 本地有声书 `/api/ab/*` & `/api/abl/*` 协议结构，及 `msgcenter` 唤醒词监听思路（对应 [docker/r1-ximalaya](docker/r1-ximalaya/) 与 [BookAgent.java](echohub/src/main/java/com/r1/hub/ops/BookAgent.java)） |
+| **go-music-api** ([guohuiyuan/go-music-api](https://github.com/guohuiyuan/go-music-api)) | 多平台在线音乐统一聚合 API 与六通道扫码授权（对应 [docker/r1-go-music-api](docker/r1-go-music-api/)） |
+| **NeteaseCloudMusicApi** ([Binaryify/NeteaseCloudMusicApi](https://github.com/Binaryify/NeteaseCloudMusicApi)) | 网易云多容器独立 API 与扫码接口规范（对应 [docker/r1-netease-api](docker/r1-netease-api/)） |
+| **Navidrome** ([navidrome/navidrome](https://github.com/navidrome/navidrome)) | NAS 私有无损曲库与 Subsonic 转流服务（对应 [docker/r1-navidrome](docker/r1-navidrome/)） |
+| **其他多源聚合参考** | [MoTeam-cn/Music-Api](https://github.com/MoTeam-cn/Music-Api)、[cdyUuu/kuwo-music-relay](https://github.com/cdyUuu/kuwo-music-relay)（酷我/多平台代理与流转设计参考） |
 
 ---
 

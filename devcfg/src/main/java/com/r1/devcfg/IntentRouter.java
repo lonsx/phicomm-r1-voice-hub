@@ -83,6 +83,15 @@ final class IntentRouter {
     private static final Pattern P_SET_VOL = Pattern.compile("(?:音量|声音)(?:调[到成至]|设[为定到]?|[到成至])(\\d{1,3}|[一二两三四五六七八九十百]{1,4})%?$|^(?:把)?(?:音量|声音)(\\d{1,3})%?$");
     private static final Pattern P_VOL_UP = Pattern.compile("(?:声音大一点|增大音量|调大音量|大声点|大点声|大声|调大|大一点|放大音量|放大点|音量.{0,3}(?:放大|调大|大点|大))");
     private static final Pattern P_VOL_DOWN = Pattern.compile("(?:声音小一点|减小音量|调小音量|小声点|小点声|小声|调小|小一点|调低|放小|音量.{0,3}(?:放小|调小|调低|小点|小|低))");
+    private static final Pattern P_SEEK_REL = Pattern.compile("(快进|快退)([" + NUM_CHARS + "]{1,3})(?:个)?(分钟|分|秒钟|秒)");
+    private static final Pattern P_SEEK_ABS = Pattern.compile("(?:从|跳到|定位到)([" + NUM_CHARS + "]{1,3})(?:个)?(分钟|分|小时)(?:([" + NUM_CHARS + "]{1,2})秒)?(?:开始)?(?:播放|听)?");
+    private static final Pattern P_PLAYER_INFO = Pattern.compile("(?:查询|查看)?播放信息|这是什么歌|当前(?:正在)?播放什么|现在(?:放|播)的?什么歌|谁唱的");
+    private static final Pattern P_TIME_REPORT = Pattern.compile("(打开|开启|启用|关闭|关掉|停用)(?:语音|整点)报时");
+    private static final Pattern P_SOURCE_SWITCH = Pattern.compile("切换(?:到|为|成)?(QQ音乐|qq音乐|网易云?音乐|酷我音乐|本地音乐|NAS音乐|nas音乐)|(?:音源|音乐源)(?:切|换)(?:成|到|为)?(QQ|qq|网易云?|酷我|本地)");
+    private static final Pattern P_NEWS_NEXT = Pattern.compile("下一条(?:新闻)?|换一条新闻");
+    private static final Pattern P_NEWS_PREV = Pattern.compile("上一条(?:新闻)?|前一条新闻");
+    private static final Pattern P_NEWS_PLAY = Pattern.compile("^(?:帮我|给我)?(?:播放|播报|听|来点|查一下)?(.{0,8}?)(?:新闻热点|热点新闻|今日新闻|最新新闻|新闻)$");
+    private static final Pattern P_RADIO_STATION = Pattern.compile("(中国之声|经济之声|音乐之声|文艺之声)");
 
     private static final Pattern P_TIME = Pattern.compile("(?:几点了|现在几点|现在时间|几点钟)");
 
@@ -212,14 +221,56 @@ final class IntentRouter {
             }
         }
 
+        Decision seek = matchSeek(t);
+        if (seek != null) return seek;
+
+        if (P_PLAYER_INFO.matcher(t).find()) {
+            return hubOp("player.info", null, "");
+        }
+        Matcher mtr = P_TIME_REPORT.matcher(t);
+        if (mtr.find()) {
+            String verb = mtr.group(1);
+            boolean enable = verb.contains("开") || verb.contains("启");
+            JSONObject a = new JSONObject();
+            J.put(a, "enabled", Boolean.valueOf(enable));
+            return hubOp("voice.timeReport.set", a, enable ? "已开启语音报时" : "已关闭语音报时");
+        }
+        Decision sw = matchSourceSwitch(t);
+        if (sw != null) return sw;
+
         // 4. 在线有声书
         if (t.contains("有声书") || t.contains("喜马拉雅") || t.startsWith("听书")) {
             return new Decision(Route.BOOK, "", rawText.trim(), "正在为你查找喜马拉雅有声书", null, false);
         }
 
-        // 5. 收藏 / 播放模式 / 音效 / 蓝牙 / 投屏 / 休眠 / 音色 / 召唤小爱
+        // 4.5 新闻与广播电台（早于点歌，避免"播放科技新闻"等被点歌吞掉）
+        if (P_NEWS_NEXT.matcher(t).find()) {
+            return hubOp("news.next", null, "");
+        }
+        if (P_NEWS_PREV.matcher(t).find()) {
+            return hubOp("news.prev", null, "");
+        }
+        Matcher mrad = P_RADIO_STATION.matcher(t);
+        if (mrad.find()) {
+            String st = mrad.group(1);
+            JSONObject a = new JSONObject();
+            J.put(a, "q", st);
+            return hubOp("radio.play", a, "正在播放" + st);
+        }
+        Matcher mnews = P_NEWS_PLAY.matcher(t);
+        if (mnews.find()) {
+            String topic = mnews.group(1) == null ? "" : mnews.group(1).trim();
+            JSONObject a = new JSONObject();
+            J.put(a, "topic", topic.isEmpty() ? "热点" : topic);
+            return hubOp("news.play", a, "");
+        }
+
+        // 5. 收藏 / 播放模式 / 音效 / 蓝牙 / 投屏 / 休眠 / 音色 / 召唤小爱 / 雷达与播客
         Decision sys = matchSystemAndMedia(t);
         if (sys != null) return sys;
+
+        Decision spMusic = matchSpecialMusic(t);
+        if (spMusic != null) return spMusic;
 
         // 6. 智能家居优先避让 vs 音箱本机氛围灯
         boolean hasRoomOrAppliance = P_SMART_HOME_HINT.matcher(t).find();
@@ -349,11 +400,16 @@ final class IntentRouter {
         boolean wantOff = t.contains("关") || t.contains("停") || t.contains("取消") || t.contains("禁用") || t.contains("退出");
         boolean wantOn = t.contains("开") || t.contains("启") || t.contains("打开") || t.contains("启用");
 
-        // 1. 收藏与播放收藏
+        // 1. 收藏与播放收藏（先判「我喜欢的歌」，避免被本地收藏吞掉）
+        if (t.contains("我喜欢的歌") || "喜欢的歌".equals(t)) {
+            JSONObject a = new JSONObject();
+            J.put(a, "kind", "liked");
+            return hubOp("music.special.play", a, "正在播放我喜欢的歌");
+        }
         if (t.contains("取消收藏") || t.contains("移出收藏") || t.contains("移除收藏")) {
             return new Decision(Route.FAV_CURRENT, "remove", "", "已从收藏中移除", null, false);
         }
-        if (t.contains("播放我的收藏") || t.contains("播放收藏") || t.contains("放收藏") || t.contains("听收藏") || t.contains("我喜欢的歌")) {
+        if (t.contains("播放我的收藏") || t.contains("播放收藏") || t.contains("放收藏") || t.contains("听收藏") || "我的收藏".equals(t)) {
             return hubOp("fav.play", null, "正在播放你的收藏歌单");
         }
         if (t.contains("收藏这首歌") || t.contains("收藏当前") || t.contains("喜欢这首歌") || "收藏".equals(t) || "加收藏".equals(t)) {
@@ -672,6 +728,95 @@ final class IntentRouter {
     private static String normalize(String raw) {
         if (raw == null) return "";
         return raw.trim().replaceAll("[\\s，。！？；,.!?~]+", "");
+    }
+
+    private static Decision matchSeek(String t) {
+        Matcher mr = P_SEEK_REL.matcher(t);
+        if (mr.find()) {
+            boolean forward = "快进".equals(mr.group(1));
+            int num = parseCnOrInt(mr.group(2), -1);
+            String unit = mr.group(3);
+            if (num > 0) {
+                long deltaMs;
+                if (unit.startsWith("秒")) {
+                    deltaMs = num * 1000L;
+                } else {
+                    deltaMs = "半".equals(mr.group(2)) ? 30000L : num * 60000L;
+                }
+                if (!forward) deltaMs = -deltaMs;
+                JSONObject a = new JSONObject();
+                J.put(a, "delta_ms", Long.valueOf(deltaMs));
+                return hubOp("player.seek", a, forward ? "已快进" : "已快退");
+            }
+        }
+        Matcher ma = P_SEEK_ABS.matcher(t);
+        if (ma.find()) {
+            int val = parseCnOrInt(ma.group(1), -1);
+            String unit = ma.group(2);
+            int sec = (ma.group(3) != null) ? parseCnOrInt(ma.group(3), 0) : 0;
+            if (val >= 0) {
+                long ms = ("小时".equals(unit) ? val * 3600000L : ("半".equals(ma.group(1)) ? 30000L : val * 60000L))
+                        + Math.max(0, sec) * 1000L;
+                JSONObject a = new JSONObject();
+                J.put(a, "position_ms", Long.valueOf(ms));
+                return hubOp("player.seek", a, "好的，已跳转播放位置");
+            }
+        }
+        return null;
+    }
+
+    private static Decision matchSourceSwitch(String t) {
+        Matcher m = P_SOURCE_SWITCH.matcher(t);
+        if (!m.find()) return null;
+        String raw = m.group(1) != null ? m.group(1) : m.group(2);
+        if (raw == null) return null;
+        String low = raw.toLowerCase();
+        String src;
+        if (low.contains("qq")) src = "qq";
+        else if (low.contains("网易")) src = "netease";
+        else if (low.contains("酷我")) src = "kuwo";
+        else if (low.contains("本地") || low.contains("nas")) src = "navidrome";
+        else return null;
+        JSONObject a = new JSONObject();
+        J.put(a, "source", src);
+        return hubOp("music.source.switch", a, "");
+    }
+
+    private static Decision matchSpecialMusic(String t) {
+        if (t.contains("每日推荐")) {
+            JSONObject a = new JSONObject();
+            J.put(a, "kind", "daily");
+            return hubOp("music.special.play", a, "正在播放每日推荐");
+        }
+        if (t.contains("私人fm") || t.contains("私人FM") || t.contains("个性电台")) {
+            JSONObject a = new JSONObject();
+            J.put(a, "kind", "fm");
+            return hubOp("music.special.play", a, "正在播放私人FM");
+        }
+        String[] radars = {"私人雷达", "新歌雷达", "时光雷达", "宝藏雷达", "乐迷雷达", "华语私人定制", "神秘雷达"};
+        for (int i = 0; i < radars.length; i++) {
+            if (t.contains(radars[i])) {
+                JSONObject a = new JSONObject();
+                J.put(a, "kind", "radar");
+                J.put(a, "q", radars[i]);
+                return hubOp("music.special.play", a, "正在播放" + radars[i]);
+            }
+        }
+        if (t.contains("播客")) {
+            String kw = t.replaceAll("^(?:我想听|请播|播放|放|听|打开|搜)?(?:网易)?播客", "").trim();
+            JSONObject a = new JSONObject();
+            J.put(a, "kind", "podcast");
+            J.put(a, "q", kw);
+            return hubOp("music.special.play", a, "正在为你查找网易播客");
+        }
+        String cleanRadio = t.replaceAll("^(?:我想听|请播|播放|放|听|来个|打开)", "").trim();
+        if (cleanRadio.endsWith("电台") && cleanRadio.length() >= 3 && cleanRadio.length() <= 10) {
+            JSONObject a = new JSONObject();
+            J.put(a, "kind", "radio");
+            J.put(a, "q", cleanRadio);
+            return hubOp("music.special.play", a, "正在播放" + cleanRadio);
+        }
+        return null;
     }
 
     static int parseCnOrInt(String s, int defVal) {

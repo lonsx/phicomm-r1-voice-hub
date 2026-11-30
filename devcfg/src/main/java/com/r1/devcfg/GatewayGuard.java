@@ -20,11 +20,10 @@ public final class GatewayGuard extends ANTDuplexHandler {
 
     @Override
     public boolean onWakeupResult(ANTHandlerContext ctx, String result) {
-        if (ctx != null && VoiceGateway.isActive(ctx.androidContext())) {
-            return VoiceGateway.onWakeup(ctx, light, ctx.androidContext());
-        }
         if (ctx != null) {
-            VoiceGateway.onFactoryWakeup(ctx, light, ctx.androidContext());
+            if (VoiceGateway.onWakeupResult(ctx, light, ctx.androidContext(), result)) {
+                return true;
+            }
         }
         return super.onWakeupResult(ctx, result);
     }
