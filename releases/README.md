@@ -7,14 +7,18 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v44.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.44`（`hubCode=44`） | `6,959,731 B` | `76620b3970d51840d615a658c92b59c5` |
+| `EchoService_MOD_v45.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.45`（`hubCode=45`） | `6,953,807 B` | `ed5a98c93fbea1dd65e9dabbc60f82de` |
 | `Unisound_MOD_v12.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v12` | `31,216,563 B` | `0dd69a959ccf1b78dadc360edb7e476d` |
 | `R1Console_1.5.9.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.9`（`appCode=9`） | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
-## 更新内容摘要（截至 `v1.3.44` / `v12` / `v1.5.9`）
+## 更新内容摘要（截至 `v1.3.45` / `v12` / `v1.5.9`）
 
+- **简化在线音乐 WebUI 配置（`EchoService_MOD_v45`）**：
+  - 在 **分类 1 在线音乐** 下精简为单层双选：**「多容器 API」** 与 **「聚合音乐 API」**（移除外层二级切换）。
+  - 在 **多容器 API** 模式下，平台容器地址留空并点击「网易云扫码」「QQ 扫码」「酷我扫码登录」时，默认自动走音箱设备直登通道；填入了容器地址则走 Docker API 扫码与接口。
+  - 将网易云多容器卡片按钮文案由「服务授权二维码」统一改为 **「网易云扫码」**。
 - **三分类音源架构 + 原生 `go-music-api` 聚合模式（`EchoService_MOD_v44`）**：
-  - WebUI「设备 → 音源」重排为 **分类 1 在线音乐**（`扫码直登` / `Docker API：分平台多容器` / `Docker API：聚合音乐 API`）、**分类 2 NAS 音乐（Navidrome）**、**分类 3 有声书（在线喜马拉雅）**。
+  - WebUI「设备 → 音源」重排为 **分类 1 在线音乐**（`多容器 API` / `聚合音乐 API`）、**分类 2 NAS 音乐（Navidrome）**、**分类 3 有声书（在线喜马拉雅）**。
   - 原生对接 `go-music-api`（`/api/v1/system/qr_login/:source`、`cookies`、`/api/v1/music/search`、`/url`、`/stream`、`/lyric`、`/ranking/hot`、`/playlist/*`）；无论分平台多容器还是聚合 API 模式均保留扫码登录入口，聚合模式下自动对播放页「调整音乐源」与分平台排序提示「不适用」。
   - `DockerAuthAgent` 改用 `TlsHttp.request` 统一 HTTP/1.1 `POST/GET` 处理，消除 `Go net/http` 短连接下的 `ECONNRESET` 误报。
 - **语音架构重构（`Unisound_MOD_v12` + `EchoService_MOD_v43+`）**：

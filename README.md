@@ -12,8 +12,8 @@
   - **非小爱模式统一意图决策（`IntentRouter`）**：无论语音转文字来自 **原厂云知声 ASR**（未开自建网关）还是 **自建语音网关 / 硅基流动 SenseVoiceSmall**（开启自建网关），识别文本均先经过音箱本地意图决策器直达本地技能；未命中时自动交由 **AI 大模型 API**（OpenAI / DeepSeek / 硅基流动 / Ollama，支持 `[CMD:...]` 指令回流）或自建 `/nlu` 容器；若未启用大模型且未开网关，则完整放行给原厂管线处理。
 - **全本地 Web 控制台（`http://<音箱IP>:8080`）**
   - 原生兼容 Android 5.1 WebView（严格 ES5 + Flexbox），无需部署外部前端或授权服务。
-  - **三分类音源架构 + 双 Docker 路线 + 原生聚合 API**：
-    - **在线音乐**：支持「扫码直登」（免 Docker）与「Docker API」，Docker API 下再细分 **分平台多容器模式**（`r1-netease-api` + `r1-qq-api` + `r1-kuwo-api`）和 **聚合音乐 API 模式**（原生对接 `go-music-api` `/api/v1/*`，含多平台扫码写入 `cookies.json`、`/stream` 代理以及分平台操作「不适用」提示）；
+  - **三分类音源架构 + 双在线模式 + 原生聚合 API**：
+    - **在线音乐**：仅保留 **多容器 API**（`r1-netease-api` + `r1-qq-api` + `r1-kuwo-api`；平台 URL 留空时点击「网易云扫码」「QQ 扫码」等按钮默认自动走音箱直登通道）与 **聚合音乐 API**（原生对接 `go-music-api` `/api/v1/*`，含多平台扫码写入 `cookies.json`、`/stream` 代理以及分平台操作「不适用」提示）；
     - **NAS 音乐**：独立 `Navidrome` 本地曲库配置与搜索优先开关；
     - **有声书**：独立 `r1-ximalaya` 在线选集与断点续播。
   - **硬件与智能家居集成**：20 多种氛围灯效（含音乐律动与开关机）、均衡器/低音增强/响度、蓝牙/DLNA/AirPlay 开关、闹钟、报时、Home Assistant 对话代理与和风天气（含新版 Ed25519 JWT 签名）。
@@ -75,7 +75,7 @@ r1-voice-hub/
 
 | 组件 | 版本 | 文件名 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.44` | `EchoService_MOD_v44.apk` | `6,959,731 B` | `76620b3970d51840d615a658c92b59c5` |
+| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.45` | `EchoService_MOD_v45.apk` | `6,953,807 B` | `ed5a98c93fbea1dd65e9dabbc60f82de` |
 | **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v12` | `Unisound_MOD_v12.apk` | `31,216,563 B` | `0dd69a959ccf1b78dadc360edb7e476d` |
 | **R1Console**（Android 手机伴侣 APP） | `v1.5.9` | `R1Console_1.5.9.apk` | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
