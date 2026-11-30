@@ -86,6 +86,25 @@ public final class DockerAuthAgent {
                     return J.err("", "E_UPSTREAM", d.optString("note", "取二维码失败"), d);
                 }
 
+                if (isKuwoApp(app)) {
+                    boolean wx = "kuwo_wx".equalsIgnoreCase(app);
+                    JSONObject q = get(base, wx ? "/login/qr/wx" : "/login/qr/qq");
+                    String key = pick(q, "key", "qrsig", "identifier");
+                    String img = pick(q, "qr_base64", "img", "image");
+                    if (q != null && q.optBoolean("ok", false) && key.length() > 0 && img.length() > 0) {
+                        J.put(d, "key", key);
+                        J.put(d, "qrsig", key);
+                        J.put(d, "protocol", "kuwo");
+                        attachQrImage(d, img);
+                        J.put(d, "note", wx ? "酷我微信二维码已就绪，请用手机微信扫码确认" : "酷我 QQ 二维码已就绪，请用手机 QQ 扫码确认");
+                        return J.ok("", d);
+                    }
+                    J.put(d, "note", q == null
+                            ? ("无法连接酷我服务 " + base)
+                            : q.optString("msg", "获取酷我二维码失败，请升级 r1-kuwo-api 容器"));
+                    return J.err("", "E_UPSTREAM", d.optString("note", "取酷我二维码失败"), d);
+                }
+
                 if (isQqApp(app)) {
                     String loginType = "wx".equalsIgnoreCase(app) ? "wx" : "qq";
                     JSONObject q = get(base, "/login/qrcode/" + loginType);
@@ -199,6 +218,29 @@ public final class DockerAuthAgent {
                     return J.ok("", d);
                 }
 
+                if (isKuwoApp(app)) {
+                    JSONObject q = get(base, "/login/qr/state?key=" + enc(key));
+                    if (q == null) {
+                        J.put(d, "state", "pending");
+                        J.put(d, "note", "酷我服务暂时未应答，稍后重试");
+                        return J.ok("", d);
+                    }
+                    String st = q.optString("state", "pending");
+                    J.put(d, "state", st);
+                    String msg = q.optString("msg", "");
+                    if (msg.length() > 0) J.put(d, "msg", msg);
+                    String nick = q.optString("nick", "");
+                    String uid = q.optString("uid", "");
+                    if (nick.length() > 0) J.put(d, "nick", nick);
+                    if (uid.length() > 0) J.put(d, "uid", uid);
+                    if ("ok".equals(st)) {
+                        String cookie = q.optString("cookie", "");
+                        AuthAgent.persistLogin("kuwo", cookie, nick, uid, "docker");
+                        if (cookie.length() > 0) J.put(d, "cookie", cookie);
+                    }
+                    return J.ok("", d);
+                }
+
                 if (isQqApp(app)) {
                     String loginType = "wx".equalsIgnoreCase(app) ? "wx" : "qq";
                     JSONObject q = get(base, "/login/qrcode/" + loginType
@@ -289,12 +331,12 @@ public final class DockerAuthAgent {
                     }
                     return J.ok("", d);
                 }
-                if ("kuwo".equalsIgnoreCase(app) || isXimalayaApp(app)) {
+                if (isKuwoApp(app) || isXimalayaApp(app)) {
                     JSONObject h = get(base, "/health");
                     boolean ok = h != null && h.optBoolean("ok", true);
                     boolean isXm = isXimalayaApp(app);
                     J.put(d, "reachable", Boolean.valueOf(ok));
-                    J.put(d, "qr_supported", Boolean.valueOf(isXm && ok));
+                    J.put(d, "qr_supported", Boolean.valueOf(ok && (isXm || h.optBoolean("qr_supported", false))));
                     if (!ok) {
                         J.put(d, "note", (isXm ? "连不上喜马拉雅服务 " : "连不上酷我服务 ") + base);
                         return J.err("", "E_UPSTREAM", "连不上 " + base, d);
@@ -323,13 +365,26 @@ public final class DockerAuthAgent {
         return "qq".equalsIgnoreCase(app) || "qqmusic".equalsIgnoreCase(app) || "wx".equalsIgnoreCase(app);
     }
 
+    private static boolean isKuwoApp(String app) {
+        return "kuwo".equalsIgnoreCase(app) || "kuwo_qq".equalsIgnoreCase(app)
+                || "kuwo_wx".equalsIgnoreCase(app) || "kw".equalsIgnoreCase(app);
+    }
+
     private static boolean isXimalayaApp(String app) {
         return "ximalaya".equalsIgnoreCase(app) || "xmly".equalsIgnoreCase(app) || "book".equalsIgnoreCase(app);
     }
 
+    static JSONObject fetchKuwoStatus(String base) {
+        return fetchRemoteAuthStatus(base, "/auth/status");
+    }
+
     static JSONObject fetchXimalayaStatus(String base) {
+        return fetchRemoteAuthStatus(base, "/api/ab/auth/status");
+    }
+
+    private static JSONObject fetchRemoteAuthStatus(String base, String path) {
         JSONObject row = J.obj();
-        JSONObject st = get(base, "/api/ab/auth/status");
+        JSONObject st = get(base, path);
         if (st == null) {
             J.put(row, "reachable", Boolean.FALSE);
             J.put(row, "logged", Boolean.FALSE);

@@ -2590,7 +2590,17 @@
         } else if (src.id === 'netease') {
           dockBar.appendChild(qrBtn('网易云扫码', 'netease', getUrl, 'netease', 'btn ghost mini'));
         } else {
-          dockBar.appendChild(qrBtn('酷我扫码登录', 'kuwo', function () { return ''; }, false, 'btn ghost mini'));
+          dockBar.appendChild(qrBtn('酷我扫码登录', 'kuwo', getUrl, 'kuwo', 'btn ghost mini'));
+          var kwWxBtn = el('button', 'btn ghost mini', '微信扫码');
+          kwWxBtn.onclick = function () {
+            var u = String(getUrl() || '').replace(/\s/g, '');
+            if (!u) {
+              toast('请先填写 r1-kuwo-api 服务地址，再使用酷我微信扫码；留空可点左侧「酷我扫码登录」走 QQ 授权');
+              return;
+            }
+            startDockerQr('kuwo_wx', getUrl, kwWxBtn, pingHint, 'kuwo');
+          };
+          dockBar.appendChild(kwWxBtn);
         }
         urlField.appendChild(dockBar);
         urlField.appendChild(pingHint);
@@ -3132,6 +3142,10 @@
     function refreshAuthStatus() {
       var stArgs = { agg: currentOnlineMode() === 'docker_agg' || !!aggUrlIn.value };
       if (aggUrlIn.value) stArgs.aggUrl = aggUrlIn.value;
+      if (INPUTS.kuwo && INPUTS.kuwo.url && INPUTS.kuwo.url.value) {
+        stArgs.kuwo = true;
+        stArgs.kuwoUrl = INPUTS.kuwo.url.value;
+      }
       if (abUrl.value) {
         stArgs.ximalaya = true;
         stArgs.bookUrl = abUrl.value;

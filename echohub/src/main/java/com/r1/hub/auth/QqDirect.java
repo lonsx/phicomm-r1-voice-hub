@@ -202,8 +202,50 @@ public final class QqDirect {
                 J.put(d, "cookie", fallback.toString());
                 J.put(d, "note", "已通过 QQ 授权，如歌单需 musickey 可在凭证框补充完整");
             } else {
-                // Kuwo 等其它 QQ OAuth 平台：先保存 QQ OAuth cookies
+                // Kuwo QQ OAuth：换取 authCode 并跟随 i.kuwo.cn 回调拿 .kuwo.cn 会话 Cookie（userid/websig）
+                try {
+                    String pSkey = sess.cookies.get("p_skey");
+                    if (pSkey == null || pSkey.length() == 0) pSkey = sess.cookies.get("skey");
+                    long gtk = hash33(pSkey == null ? "" : pSkey);
+                    String kwCallback = "http://i.kuwo.cn/US/platform/qq.jsp?f=web&callbackUrl="
+                            + TlsHttp.urlEnc("https://www.kuwo.cn/callback");
+                    String form = "response_type=code&client_id=" + AID_KUWO_QQ
+                            + "&redirect_uri=" + TlsHttp.urlEnc(kwCallback)
+                            + "&scope=get_user_info%2Cadd_share&state=state"
+                            + "&switch=&from_ptlogin=1&src=1&update_auth=1&openapi=80901010"
+                            + "&g_tk=" + gtk + "&auth_time=" + System.currentTimeMillis()
+                            + "&ui=" + java.util.UUID.randomUUID().toString().toUpperCase();
+                    Map<String, String> ah = new LinkedHashMap<String, String>();
+                    ah.put("Referer", "https://graph.qq.com/oauth2.0/authorize");
+                    ah.put("Origin", "https://graph.qq.com");
+                    TlsHttp.Resp authResp = TlsHttp.postForm(
+                            "https://graph.qq.com/oauth2.0/authorize", form, ah,
+                            TlsHttp.joinCookies(sess.cookies), false);
+                    sess.cookies.putAll(authResp.cookies);
+                    String authCode = extractQueryParam(authResp.location, "code");
+                    if (authCode.length() > 0) {
+                        String cbUrl = kwCallback + "&code=" + TlsHttp.urlEnc(authCode) + "&state=state";
+                        for (int step = 0; step < 6 && cbUrl.length() > 0; step++) {
+                            TlsHttp.Resp cb = TlsHttp.get(cbUrl, ah, TlsHttp.joinCookies(sess.cookies), false);
+                            sess.cookies.putAll(cb.cookies);
+                            if (cb.code >= 300 && cb.code < 400 && cb.location.length() > 0) {
+                                cbUrl = cb.location;
+                            } else {
+                                break;
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) { }
+
                 JSONObject ko = J.obj();
+                String kwUid = sess.cookies.get("userid");
+                if (kwUid == null || kwUid.length() == 0) kwUid = sess.cookies.get("uid");
+                if (kwUid != null && kwUid.length() > 0) {
+                    J.put(ko, "userid", kwUid);
+                    J.put(d, "uid", kwUid);
+                    J.put(d, "userid", kwUid);
+                }
+                if (sess.cookies.get("websig") != null) J.put(ko, "websig", sess.cookies.get("websig"));
                 J.put(ko, "uin", uin);
                 J.put(ko, "nick", nick == null ? "" : nick);
                 J.put(ko, "p_skey", sess.cookies.get("p_skey") == null ? "" : sess.cookies.get("p_skey"));
@@ -419,9 +461,14 @@ public final class QqDirect {
         try {
             JSONObject o = new JSONObject(s);
             Map<String, String> map = new LinkedHashMap<String, String>();
+            String rawCk = o.optString("raw_cookie", "");
+            if (rawCk.length() > 0 && !"null".equals(rawCk)) {
+                TlsHttp.parseCookieHeader(rawCk, map);
+            }
             java.util.Iterator<String> it = o.keys();
             while (it.hasNext()) {
                 String k = it.next();
+                if ("raw_cookie".equals(k) || "cookie".equals(k)) continue;
                 String v = o.optString(k, "");
                 if (v.length() > 0 && !"null".equals(v)) map.put(k, v);
             }

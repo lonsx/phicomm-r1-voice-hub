@@ -7,12 +7,16 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v49.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.49`（`hubCode=49`） | `6,986,507 B` | `7322c969ebc5a6dc2a9694c27a341761` |
+| `EchoService_MOD_v50.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.50`（`hubCode=50`） | `6,992,071 B` | `c7b7f2366d9fc5d4cdf50b9016ff479b` |
 | `Unisound_MOD_v14.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v14` | `31,222,891 B` | `eb6d29f309443d82f0d5386800d5ff7f` |
 | `R1Console_1.5.9.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.9`（`appCode=9`） | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
-## 更新内容摘要（截至 `v1.3.49` / `v14` / `v1.5.9`）
+## 更新内容摘要（截至 `v1.3.50` / `v14` / `v1.5.9`）
 
+- **`r1-kuwo-api` 扫码登录与携权高音质解析全面增强（`EchoService_MOD_v50` + `docker/r1-kuwo-api`）**：
+  - `r1-kuwo-api` 新增官方 QQ OAuth（`pt_3rd_aid=100243533`）与微信扫码（`appid=wx41c1275bb3e28427`）双通道登录、`/data/cookie.json` 持久化、`GET /auth/status`、`POST /auth/logout`、`POST /auth/cookie`、`GET /toplist`（热歌/新歌/飙升榜）及 `newlyric.kuwo.cn` XOR+zlib 逐字歌词兜底。
+  - 播放链路升级为携用户登录 Cookie/`uid`/`sid` 的 `https://mobi.kuwo.cn/mobi.s` 主通道（支持 `320kmp3`/`192kmp3`/`128kmp3`/`flac`/`2000kflac`）+ `antiserver.kuwo.cn/anti.s` 兜底，搜索升级为 `www.kuwo.cn/search/searchMusicBykeyWord` 主用接口。
+  - `DockerAuthAgent`、`AuthAgent`、`QqDirect`、`MusicAgent` 与 WebUI「酷我音乐」卡片打通：填入 `r1-kuwo-api` 地址后可点「酷我扫码登录」（QQ）或「微信扫码」直连容器扫码与同步登录态，地址留空自动退回设备直登；所有酷我请求均随带用户 Cookie。
 - **`r1-qq-api` 切换为 `L-1124/QQMusicApi` 官方内核 + `EchoHub` 原生兼容（`EchoService_MOD_v49` + `docker/r1-qq-api`）**：
   - `docker/r1-qq-api` 改基于 `L-1124/QQMusicApi`（`v0.9.0` 官方 FastAPI Web 镜像，含完整 `zzc` 请求签名、QIMEI 设备指纹持久化、QRC 解密、SQLite 凭证池与自动续期，并在 `./data` / `./qq-data` 持久化状态），配合极薄 R1 兼容适配层继续提供 `:3300`、`/health`、`/stream`、`/lyric`、`/user/songlist` 与 JSON Cookie 自动转换。
   - `DockerAuthAgent`、`MusicAgent`、`QqDirect` 与 `DirectMusicProxy` 同步兼容上游 `L-1124/QQMusicApi` 原生整数扫码状态码（`0/1/2/3/4`）、`num` 搜索分页参数、`MP3_320`/`MP3_128`/`AAC_192` 音质枚举以及标准 HTTP Cookie 头转换。

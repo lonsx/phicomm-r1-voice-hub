@@ -1210,6 +1210,34 @@ function caseXimalayaQr() {
   ok(!!title && title.textContent.indexOf('喜马拉雅') >= 0, '弹层标题显示「喜马拉雅」');
 }
 
+function caseKuwoDockerQr() {
+  console.log('\n[20] 酷我音乐：填入 r1-kuwo-api 后支持 QQ 扫码与微信扫码');
+  const ctx = boot({
+    'music.online.mode': 'docker_split',
+    'music.kuwo.mode': 'docker',
+    'music.kuwo.api': 'http://192.168.1.20:3301'
+  }, {});
+  openMusicPage(ctx);
+  ctx.sandbox.__flush();
+
+  const it = ctx.document.getElementById('item-kuwo');
+  const btns = it.querySelectorAll('button');
+  const qqBtn = btns.find(b => (b.textContent || '').trim() === '酷我扫码登录');
+  const wxBtn = btns.find(b => (b.textContent || '').trim() === '微信扫码');
+  ok(!!qqBtn && !!wxBtn, '酷我卡片存在「酷我扫码登录」与「微信扫码」按钮');
+
+  qqBtn.click();
+  ctx.sandbox.__flush();
+  ok((ctx.backend.ops || []).indexOf('auth.docker.qr.get') >= 0, '填好酷我地址点击「酷我扫码登录」发出 auth.docker.qr.get');
+  const closeBtn = ctx.document.body.querySelector('.qrMask button');
+  if (closeBtn) closeBtn.click();
+
+  wxBtn.click();
+  ctx.sandbox.__flush();
+  const mask = ctx.document.body.querySelector('.qrMask');
+  ok(!!mask && !!mask.querySelector('img'), '填好酷我地址点击「微信扫码」弹出二维码弹层');
+}
+
 /* ---------------------------------- 跑 ---------------------------------- */
 console.log('WebUI 结构断言（离线，不连设备）');
 console.log('源文件: ' + path.relative(ROOT, path.join(WEB, 'app.js')));
@@ -1220,7 +1248,7 @@ const CASES = [
   caseModeToggleLive, caseSaveModes, caseQrLayerRenders, caseQrFallback,
   caseNoWrongWording, caseOrderLoad, caseSettingsEnhanced, caseMoreFeaturesSheet,
   caseXiaofeiDeviceControls, caseUiFixesAndAdb, caseAggregateModeAndQuickSources,
-  caseXimalayaQr
+  caseXimalayaQr, caseKuwoDockerQr
 ];
 
 for (const c of CASES) {

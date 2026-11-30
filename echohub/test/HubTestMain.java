@@ -676,6 +676,48 @@ public final class HubTestMain {
             ex.getResponseBody().write(b);
             ex.close();
         });
+        gmServer.createContext("/health", ex -> {
+            byte[] b = "{\"ok\":true,\"service\":\"r1-kuwo-api\",\"qr_supported\":true,\"logged\":false}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/login/qr/qq", ex -> {
+            byte[] b = "{\"ok\":true,\"type\":\"qq\",\"key\":\"KWQQ1\",\"qrsig\":\"KWQQ1\",\"qr_base64\":\"iVBORw0KGgo=\"}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/login/qr/wx", ex -> {
+            byte[] b = "{\"ok\":true,\"type\":\"wx\",\"key\":\"KWWX1\",\"qrsig\":\"KWWX1\",\"qr_base64\":\"iVBORw0KGgo=\"}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/login/qr/state", ex -> {
+            byte[] b = "{\"ok\":true,\"state\":\"ok\",\"uid\":\"556677\",\"nick\":\"KwVipUser\",\"cookie\":\"userid=556677; websig=KWSIG1\"}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/auth/status", ex -> {
+            byte[] b = "{\"ok\":true,\"logged\":true,\"hasCookie\":true,\"uid\":\"556677\",\"nick\":\"KwVipUser\"}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/auth/logout", ex -> {
+            byte[] b = "{\"ok\":true,\"logged\":false}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
         gmServer.start();
         try {
             String gmBase = "http://127.0.0.1:" + gmPort;
@@ -779,8 +821,27 @@ public final class HubTestMain {
                     "ok".equals(oqq3.getJSONObject("data").optString("state"))
                     && "12345678".equals(oqq3.getJSONObject("data").optString("uid")));
 
-            sendText(out, "{\"id\":\"qq4\",\"op\":\"auth.logout\",\"args\":{\"source\":\"qq\"}}");
+            sendText(out, "{\"id\":\"qq4\",\"op\":\"auth.logout\",\"args\":{\"app\":\"qq\"}}");
             readReply(in, "qq4");
+
+            sendText(out, "{\"id\":\"kw1\",\"op\":\"auth.docker.ping\",\"args\":{\"app\":\"kuwo\",\"url\":\"" + gmBase + "\"}}");
+            JSONObject okw1 = readReply(in, "kw1");
+            check("r1-kuwo-api ping 识别 qr_supported=true", okw1.optBoolean("ok")
+                    && okw1.getJSONObject("data").optBoolean("qr_supported"));
+
+            sendText(out, "{\"id\":\"kw2\",\"op\":\"auth.docker.qr.get\",\"args\":{\"app\":\"kuwo_wx\",\"url\":\"" + gmBase + "\"}}");
+            JSONObject okw2 = readReply(in, "kw2");
+            check("r1-kuwo-api 微信扫码返回二维码", okw2.optBoolean("ok")
+                    && okw2.getJSONObject("data").optString("image", "").startsWith("data:image/"));
+
+            sendText(out, "{\"id\":\"kw3\",\"op\":\"auth.docker.qr.state\",\"args\":{\"app\":\"kuwo\",\"url\":\"" + gmBase + "\",\"key\":\"KWQQ1\"}}");
+            JSONObject okw3 = readReply(in, "kw3");
+            check("r1-kuwo-api 扫码成功返回 nick/uid 并持久化", okw3.optBoolean("ok")
+                    && "ok".equals(okw3.getJSONObject("data").optString("state"))
+                    && "KwVipUser".equals(okw3.getJSONObject("data").optString("nick")));
+
+            sendText(out, "{\"id\":\"kw4\",\"op\":\"auth.logout\",\"args\":{\"app\":\"kuwo\",\"url\":\"" + gmBase + "\"}}");
+            readReply(in, "kw4");
         } finally {
             gmServer.stop(0);
         }

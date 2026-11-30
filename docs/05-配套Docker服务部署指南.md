@@ -9,7 +9,7 @@
 | [docker/r1-navidrome](../docker/r1-navidrome/) | `r1-navidrome` | `4533` | Navidrome 私有本地无损曲库独立编排（自动转 MP3） | **按需单启**（使用 NAS 本地音乐库时） |
 | [docker/r1-netease-api](../docker/r1-netease-api/) | `r1-netease-api` | `3000` | 网易云音乐独立容器 API 编排 | **可选**（多容器模式按需单启，也可留空直登） |
 | [docker/r1-qq-api](../docker/r1-qq-api/) | `r1-qq-api` | `3300` | 基于 `L-1124/QQMusicApi` 官方内核的 QQ 音乐服务 + R1 兼容适配层（支持 `zzc` 签名、QIMEI 指纹、QQ/微信/App 扫码及凭证刷新） | **可选**（多容器模式按需单启，也可留空直登） |
-| [docker/r1-kuwo-api](../docker/r1-kuwo-api/) | `r1-kuwo-api` | `3301` | 酷我音乐 REST 代理与 HTTP Range 流服务（源码构建，ARM64 友好） | **可选**（音箱默认直连酷我接口） |
+| [docker/r1-kuwo-api](../docker/r1-kuwo-api/) | `r1-kuwo-api` | `3301` | 酷我音乐增强代理（QQ/微信双通道扫码、`/data/cookie.json` 持久化、`mobi.s` 携权高音质解析、榜单/逐字歌词、Range 流） | **可选**（留空直连 / 填地址支持扫码与统一代理） |
 | [docker/r1-go-music-api](../docker/r1-go-music-api/) | `r1-go-music-api` | `3302` | 多平台聚合音乐 API（基于 `guohuiyuan/go-music-api`，支持统一搜索/转流/多平台扫码） | **可选**（选「聚合音乐 API」模式时需要） |
 | [docker/r1-music-stack](../docker/r1-music-stack/) | `r1-navidrome` / `r1-netease-api` / `r1-qq-api` / `r1-kuwo-api` / `r1-ximalaya` | `4533` / `3000` / `3300` / `3301` / `8091` | 一站式音乐与有声书容器编排栈（统一 `r1-` 容器前缀；以上各单容器目录亦均可独立启停） | **整栈或单容器按需选用** |
 
@@ -94,9 +94,9 @@ curl "http://<宿主机IP>:8091/api/ab/search?q=%E4%B8%89%E4%BD%93&n=3"
 
 接入 R1：打开 WebUI → **设备 → 音源 → 分类 1 · 在线音乐（多容器 API）** → 将 QQ 音乐地址填入 `http://<宿主机IP>:3300` → 点击 **「QQ 扫码」/「微信扫码」** 并保存（若留空地址点击「QQ 扫码」则走音箱直登通道）。
 
-### 3.2 `r1-kuwo-api`（自研源码构建酷我服务 · 默认端口 `3301`）
+### 3.2 `r1-kuwo-api`（自研增强版酷我服务 · 默认端口 `3301`）
 
-音箱内置 `MusicAgent` 已可直接请求酷我搜索与解析；针对需要统一在 NAS 侧集中代理、解决 Android 5.1 HTTPS 播放兼容性或与第三方播放器共用的场景，项目提供 [docker/r1-kuwo-api](../docker/r1-kuwo-api/)：
+参考 `guohuiyuan/go-music-api`（`music-lib/kuwo`）等开源实现重构，提供 [docker/r1-kuwo-api](../docker/r1-kuwo-api/)：支持官方 QQ / 微信双通道扫码登录与 `./data/cookie.json` 持久化，并在登录后携用户酷我会员 Cookie 解析高音质与账号授权曲目：
 
 - **构建启动**：
   ```bash
@@ -104,10 +104,14 @@ curl "http://<宿主机IP>:8091/api/ab/search?q=%E4%B8%89%E4%BD%93&n=3"
   docker compose up -d --build
   ```
 - **提供端点**：
-  - `GET /search?q=<关键字>&limit=20`（兼容 `/cloudsearch`、`/kuwo/search`）
-  - `GET /url?id=<rid>&br=192kmp3`（支持 `320kmp3` / `192kmp3` / `128kmp3` 降级）
-  - `GET|HEAD /stream?id=<rid>&br=192kmp3`（HTTP `206` Range 音频流代理）
-  - `GET /lyric?id=<rid>`、`GET /health`
+  - `GET /search?q=<关键字>&limit=20`（主用 `www.kuwo.cn/search/searchMusicBykeyWord` + `r.s` 兜底）
+  - `GET /url?id=<rid>&br=320kmp3`（主用 `mobi.kuwo.cn/mobi.s` 携用户 `uid`/`sid`/`Cookie` 解析，支持 `320kmp3` / `192kmp3` / `128kmp3` / `flac` / `2000kflac`，`antiserver.kuwo.cn/anti.s` 兜底）
+  - `GET|HEAD /stream?id=<rid>&br=320kmp3`（HTTP `206` Range 音频流代理）
+  - `GET /toplist?id=16&limit=30`（酷我榜单：`16` 热歌 / `17` 新歌 / `93` 飙升）
+  - `GET /lyric?id=<rid>`（支持 `m.kuwo.cn` 与 `newlyric.kuwo.cn` XOR+zlib 歌词解码兜底）
+  - `GET /login/qr/qq`、`GET /login/qr/wx`、`GET /login/qr/state?key=...`、`GET /auth/status`、`POST /auth/logout`、`POST /auth/cookie`、`GET /health`
+
+> 说明：酷我仅向**已登录且拥有对应会员权益的本人账号**授权 VIP / 无损音频流；`r1-kuwo-api` 通过官方扫码链路携带用户账号 Cookie 鉴权，不包含任何破解或绕过付费校验机制。
 
 #### `r1-go-music-api`（单容器聚合音乐 API · 默认端口 `3302`）
 

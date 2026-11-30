@@ -51,10 +51,14 @@ services:
     restart: unless-stopped
     ports:
       - "3301:3301"
+    volumes:
+      - ./kuwo-data:/data
     environment:
       - TZ=Asia/Shanghai
-      - KUWO_DEFAULT_BR=192kmp3
+      - DATA_DIR=/data
+      - KUWO_DEFAULT_BR=320kmp3
       - PROXY_AUDIO=1
+      - KUWO_COOKIE=
 
   ximalaya:
     build: ../r1-ximalaya/service

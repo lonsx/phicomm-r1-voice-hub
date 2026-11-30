@@ -791,8 +791,9 @@ public final class MusicAgent {
     private static JSONArray searchKuwo(String q, int limit) throws Exception {
         String mode = ConfigAgent.str("music.kuwo.mode", "device");
         String api = normBase(ConfigAgent.getStr("music.kuwo.api"));
+        String ck = com.r1.hub.auth.QqDirect.toHttpCookie(ConfigAgent.getStr("music.kuwo.cookie"));
         if ("docker".equals(mode) && api.length() > 0) {
-            JSONObject res = dockerGet(api + "/search?q=" + TlsHttp.urlEnc(q) + "&limit=" + limit, "");
+            JSONObject res = dockerGet(api + "/search?q=" + TlsHttp.urlEnc(q) + "&limit=" + limit, ck);
             JSONArray songs = res == null ? null : res.optJSONArray("songs");
             JSONArray out = new JSONArray();
             if (songs != null) {
@@ -816,10 +817,10 @@ public final class MusicAgent {
             }
             if (out.length() > 0) return out;
         }
-        String url = "http://search.kuwo.cn/r.s?all=" + TlsHttp.urlEnc(q)
-                + "&ft=music&itemset=web_2013&client=kt&pn=0&rn=" + limit
-                + "&rformat=json&encoding=utf8&vipver=1";
-        TlsHttp.Resp r = TlsHttp.get(url, null, "", true);
+        String url = "http://www.kuwo.cn/search/searchMusicBykeyWord?vipver=1&client=kt&ft=music"
+                + "&cluster=0&strategy=2012&encoding=utf8&rformat=json&mobi=1&issubtitle=1"
+                + "&show_copyright_off=1&pn=0&rn=" + limit + "&all=" + TlsHttp.urlEnc(q);
+        TlsHttp.Resp r = TlsHttp.get(url, null, ck, true);
         String txt = r.text().trim();
         JSONArray out = new JSONArray();
         if (txt.length() == 0) return out;
@@ -1047,16 +1048,36 @@ public final class MusicAgent {
     private static String resolveKuwoUrl(String id) throws Exception {
         String mode = ConfigAgent.str("music.kuwo.mode", "device");
         String api = normBase(ConfigAgent.getStr("music.kuwo.api"));
+        String rawCk = ConfigAgent.getStr("music.kuwo.cookie");
+        String ck = com.r1.hub.auth.QqDirect.toHttpCookie(rawCk);
         if ("docker".equals(mode) && api.length() > 0) {
-            JSONObject r = dockerGet(api + "/url?id=" + TlsHttp.urlEnc(id), "");
+            JSONObject r = dockerGet(api + "/url?id=" + TlsHttp.urlEnc(id), ck);
             String u = r == null ? "" : r.optString("url", "").trim();
             if (u.startsWith("http://") || u.startsWith("https://")) return u;
         }
-        String[] brs = {"192kmp3", "128kmp3"};
+        String uid = ConfigAgent.getStr("auth.kuwo.uid");
+        if (uid.length() == 0) uid = "C_APK_guanwang_" + System.currentTimeMillis();
+        String[] mobiBrs = {"320kmp3", "192kmp3", "128kmp3"};
+        for (int i = 0; i < mobiBrs.length; i++) {
+            try {
+                String mu = "https://mobi.kuwo.cn/mobi.s?f=web&source=kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk"
+                        + "&from=PC&type=convert_url_with_sign&br=" + mobiBrs[i]
+                        + "&rid=" + TlsHttp.urlEnc(id) + "&user=" + TlsHttp.urlEnc(uid);
+                TlsHttp.Resp mr = TlsHttp.get(mu, null, ck, true);
+                String mt = mr.text().trim();
+                if (mt.startsWith("{")) {
+                    JSONObject mo = new JSONObject(mt);
+                    JSONObject md = mo.optJSONObject("data");
+                    String u = md == null ? "" : md.optString("url", "").trim();
+                    if (u.startsWith("http://") || u.startsWith("https://")) return u;
+                }
+            } catch (Throwable ignored) { }
+        }
+        String[] brs = {"320kmp3", "192kmp3", "128kmp3"};
         for (int i = 0; i < brs.length; i++) {
             String url = "http://antiserver.kuwo.cn/anti.s?rid=MUSIC_" + TlsHttp.urlEnc(id)
                     + "&response=url&type=convert_url3&br=" + brs[i];
-            TlsHttp.Resp r = TlsHttp.get(url, null, "", true);
+            TlsHttp.Resp r = TlsHttp.get(url, null, ck, true);
             String txt = r.text().trim();
             if (txt.startsWith("{")) {
                 JSONObject o = new JSONObject(txt);

@@ -6,9 +6,13 @@ services:
     restart: unless-stopped
     ports:
       - "3301:3301"
+    volumes:
+      - ./data:/data
     environment:
       - TZ=Asia/Shanghai
-      - KUWO_DEFAULT_BR=192kmp3
+      - DATA_DIR=/data
+      - KUWO_DEFAULT_BR=320kmp3
       - PROXY_AUDIO=1
+      - KUWO_COOKIE=
     labels:
       - "com.centurylinklabs.watchtower.enable=false"

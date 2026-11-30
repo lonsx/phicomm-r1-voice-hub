@@ -26,7 +26,7 @@ public final class AuthAgent {
         String a = app.trim().toLowerCase();
         if (a.startsWith("agg:")) a = a.substring(4);
         if ("qqmusic".equals(a) || "qq".equals(a) || "wx".equals(a) || "qq_wx".equals(a)) return "qq";
-        if ("kuwo_qq".equals(a) || "kuwo".equals(a)) return "kuwo";
+        if ("kuwo_qq".equals(a) || "kuwo_wx".equals(a) || "kuwo".equals(a) || "kw".equals(a)) return "kuwo";
         if ("kugou".equals(a)) return "kugou";
         if ("soda".equals(a)) return "soda";
         if ("bilibili".equals(a)) return "bilibili";
@@ -103,7 +103,20 @@ public final class AuthAgent {
                 JSONObject d = J.obj();
                 J.put(d, "netease", platformStatus("netease", verify));
                 J.put(d, "qq", platformStatus("qq", verify));
-                J.put(d, "kuwo", platformStatus("kuwo", false));
+                JSONObject kwSt = platformStatus("kuwo", false);
+                String kwApi = DockerAuthAgent.normBase(args.optString("kuwoUrl", ConfigAgent.getStr("music.kuwo.api")));
+                if (kwApi.length() > 0 && ("docker".equals(ConfigAgent.str("music.kuwo.mode", "device"))
+                        || args.optBoolean("kuwo", false))) {
+                    JSONObject remoteKw = DockerAuthAgent.fetchKuwoStatus(kwApi);
+                    if (remoteKw.optBoolean("logged", false) && !kwSt.optBoolean("logged", false)) {
+                        J.put(kwSt, "logged", Boolean.TRUE);
+                        J.put(kwSt, "hasCookie", Boolean.TRUE);
+                        J.put(kwSt, "uid", remoteKw.optString("uid", ""));
+                        J.put(kwSt, "nick", remoteKw.optString("nick", ""));
+                    }
+                    J.put(kwSt, "dockerReachable", Boolean.valueOf(remoteKw.optBoolean("reachable", false)));
+                }
+                J.put(d, "kuwo", kwSt);
                 String aggApi = args.optString("aggUrl", "").trim();
                 if (aggApi.length() == 0) aggApi = ConfigAgent.getStr("music.agg.api");
                 aggApi = DockerAuthAgent.normBase(aggApi);
@@ -136,6 +149,8 @@ public final class AuthAgent {
                     if (clearAgg && aggApi.length() > 0) {
                         DockerAuthAgent.clearAggCookies(aggApi, "");
                     }
+                    String kwBaseAll = DockerAuthAgent.normBase(ConfigAgent.getStr("music.kuwo.api"));
+                    if (kwBaseAll.length() > 0) DockerAuthAgent.post(kwBaseAll, "/auth/logout", "");
                 } else {
                     String canon = canonicalSrc(app);
                     if ("ximalaya".equals(canon)) {
@@ -145,6 +160,10 @@ public final class AuthAgent {
                         }
                     } else if ("netease".equals(canon) || "qq".equals(canon) || "kuwo".equals(canon)) {
                         clearKeys(vals, canon);
+                        if ("kuwo".equals(canon)) {
+                            String kwBase = DockerAuthAgent.normBase(args.optString("url", ConfigAgent.getStr("music.kuwo.api")));
+                            if (kwBase.length() > 0) DockerAuthAgent.post(kwBase, "/auth/logout", "");
+                        }
                     } else {
                         J.put(vals, "auth." + canon + ".nick", "");
                         J.put(vals, "auth." + canon + ".uid", "");
@@ -195,10 +214,10 @@ public final class AuthAgent {
         if (cookie != null && cookie.length() > 0) J.put(vals, "music." + src + ".cookie", cookie);
         if (nick != null) J.put(vals, "auth." + src + ".nick", nick);
         if (uid != null) J.put(vals, "auth." + src + ".uid", uid);
-        if ("device".equals(forceMode) && ("netease".equals(src) || "qq".equals(src))) {
+        if ("device".equals(forceMode) && ("netease".equals(src) || "qq".equals(src) || "kuwo".equals(src))) {
             J.put(vals, "music." + src + ".mode", "device");
             J.put(vals, "music." + src + ".enabled", Boolean.TRUE);
-        } else if ("docker".equals(forceMode) && ("netease".equals(src) || "qq".equals(src))) {
+        } else if ("docker".equals(forceMode) && ("netease".equals(src) || "qq".equals(src) || "kuwo".equals(src))) {
             J.put(vals, "music." + src + ".mode", "docker");
             J.put(vals, "music." + src + ".enabled", Boolean.TRUE);
         }
