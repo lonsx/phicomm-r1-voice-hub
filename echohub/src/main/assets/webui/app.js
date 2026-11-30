@@ -820,8 +820,8 @@
     });
   }
 
-  // ---- 2. 音乐搜索（聚合 / 分源 + 播放全部 / 插队 / 收藏） ----
-  var searchState = { src: 'all', kw: '', list: [] };
+  // ---- 2. 音乐搜索（聚合 / 分源 + 喜马拉雅有声书 + 播放全部 / 插队 / 收藏） ----
+  var searchState = { src: 'all', kw: '', list: [], books: [] };
 
   function openMusicSearch() {
     var box = $('subBody');
@@ -829,20 +829,27 @@
     box.innerHTML = '';
 
     var topCard = el('div', 'card');
+    var bar = el('div', 'searchBar');
+    bar.style.marginTop = '10px';
+    var inp = mkInput('text', 'musicSearchInput',
+      searchState.src === 'ximalaya' ? '输入书名 / 专辑，如：三体 / 郭德纲' : '输入歌名 / 歌手');
+    inp.value = searchState.kw || '';
+    var sBtn = el('button', 'btn', '搜索');
+
     var srcRow = mkChips([
       { v: 'all', t: '全网聚合' },
       { v: 'netease', t: '网易云' },
       { v: 'qq', t: 'QQ 音乐' },
       { v: 'kuwo', t: '酷我' },
-      { v: 'navidrome', t: '本地库' }
-    ], function (v) { searchState.src = v; }, searchState.src);
+      { v: 'navidrome', t: '本地库' },
+      { v: 'ximalaya', t: '喜马拉雅' }
+    ], function (v) {
+      searchState.src = v;
+      inp.placeholder = (v === 'ximalaya') ? '输入书名 / 专辑，如：三体 / 郭德纲' : '输入歌名 / 歌手';
+      renderResults();
+    }, searchState.src);
     topCard.appendChild(srcRow);
 
-    var bar = el('div', 'searchBar');
-    bar.style.marginTop = '10px';
-    var inp = mkInput('text', 'musicSearchInput', '输入歌名 / 歌手');
-    inp.value = searchState.kw || '';
-    var sBtn = el('button', 'btn', '搜索');
     bar.appendChild(inp);
     bar.appendChild(sBtn);
     topCard.appendChild(bar);
@@ -869,7 +876,108 @@
     resCard.appendChild(listWrap);
     box.appendChild(resCard);
 
+    function openBookEpisodes(bk) {
+      var bname = bk.title || bk.name || '未知专辑';
+      var bid = bk.id || bk.albumId || '';
+      listWrap.innerHTML = '';
+      listWrap.appendChild(el('div', 'empty', '正在加载「' + bname + '」剧集列表…'));
+      send('book.episodes', { albumId: bid, page: 1, size: 30 }, function (ok2, d2, err2) {
+        listWrap.innerHTML = '';
+        allBtn.style.display = 'none';
+        var backLk = el('button', 'btn ghost sm', '← 返回专辑列表');
+        backLk.style.marginBottom = '8px';
+        backLk.onclick = function () { renderResults(); };
+        listWrap.appendChild(backLk);
+        if (!ok2) {
+          listWrap.appendChild(el('div', 'hint eff warn', (d2 && d2.msg) || errText(err2, 'book.episodes')));
+          return;
+        }
+        var eps = (d2 && d2.episodes) || [];
+        hdLbl.textContent = bname + '（' + eps.length + ' 集）';
+        if (!eps.length) {
+          listWrap.appendChild(el('div', 'empty', '该专辑暂无可播放分集'));
+          return;
+        }
+        for (var ei = 0; ei < eps.length; ei++) {
+          (function (ep, idx) {
+            var row = el('div', 'songRow');
+            row.appendChild(el('span', 'songIdx', String(idx + 1)));
+            var main = el('div', 'songMain');
+            main.appendChild(el('div', 'songTitle', ep.title || ('第 ' + (idx + 1) + ' 集')));
+            var meta = el('div', 'songMeta');
+            meta.appendChild(el('span', 'srcTag', '喜马拉雅'));
+            meta.appendChild(document.createTextNode(bname));
+            main.appendChild(meta);
+            var playEp = function () {
+              var u = ep.url || ep.playUrl || '';
+              send('book.play', {
+                albumId: bid,
+                album: bname,
+                epIndex: idx,
+                episodes: eps,
+                url: u,
+                title: ep.title || bname,
+                author: bname
+              }, function (ok3, d3, err3) {
+                if (!ok3) toast('播放失败：' + ((d3 && d3.msg) || errText(err3, 'book.play')));
+                else { toast('开始播放：' + (ep.title || bname)); setTimeout(refreshPlay, 400); }
+              });
+            };
+            main.onclick = playEp;
+            row.appendChild(main);
+            var acts = el('div', 'songActs');
+            var ebtn = el('button', 'actBtn pri', '播放');
+            ebtn.type = 'button';
+            ebtn.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); playEp(); };
+            acts.appendChild(ebtn);
+            row.appendChild(acts);
+            listWrap.appendChild(row);
+          })(eps[ei], ei);
+        }
+      });
+    }
+
+    function renderBookResults() {
+      listWrap.innerHTML = '';
+      allBtn.style.display = 'none';
+      var books = searchState.books || [];
+      hdLbl.textContent = books.length ? ('有声书结果（' + books.length + ' 项）') : '喜马拉雅有声书';
+      if (!books.length) {
+        listWrap.appendChild(el('div', 'empty', searchState.kw
+          ? '未搜到相关有声书，请确认「设备 → 音源 → 有声书」已启用并填写服务地址'
+          : '输入书名或主播名搜喜马拉雅专辑'));
+        return;
+      }
+      for (var bi = 0; bi < books.length; bi++) {
+        (function (bk, idx) {
+          var row = el('div', 'songRow');
+          row.appendChild(el('span', 'songIdx', String(idx + 1)));
+          var bname = bk.title || bk.name || '未知专辑';
+          var main = el('div', 'songMain');
+          main.appendChild(el('div', 'songTitle', bname));
+          var meta = el('div', 'songMeta');
+          meta.appendChild(el('span', 'srcTag', '喜马拉雅'));
+          var subTxt = bk.intro || bk.anchor || bk.author || (bk.tracks ? (bk.tracks + ' 集') : '点击选集播放');
+          meta.appendChild(document.createTextNode(String(subTxt).slice(0, 40)));
+          main.appendChild(meta);
+          main.onclick = function () { openBookEpisodes(bk); };
+          row.appendChild(main);
+          var acts = el('div', 'songActs');
+          var bplay = el('button', 'actBtn pri', '选集');
+          bplay.type = 'button';
+          bplay.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); openBookEpisodes(bk); };
+          acts.appendChild(bplay);
+          row.appendChild(acts);
+          listWrap.appendChild(row);
+        })(books[bi], bi);
+      }
+    }
+
     function renderResults() {
+      if (searchState.src === 'ximalaya') {
+        renderBookResults();
+        return;
+      }
       listWrap.innerHTML = '';
       var arr = searchState.list || [];
       allBtn.style.display = arr.length ? 'inline-block' : 'none';
@@ -889,11 +997,29 @@
 
     function runSearch() {
       var kw = String(inp.value || '').trim();
-      if (!kw) { toast('请输入搜索关键词'); return; }
+      if (!kw) { toast(searchState.src === 'ximalaya' ? '请输入书名关键词' : '请输入搜索关键词'); return; }
       searchState.kw = kw;
       sBtn.disabled = true;
       sBtn.textContent = '搜索中…';
       listWrap.innerHTML = '';
+      if (searchState.src === 'ximalaya') {
+        listWrap.appendChild(el('div', 'empty', '正在检索喜马拉雅有声书…'));
+        send('book.search', { q: kw, n: 15 }, function (ok, d, err) {
+          sBtn.disabled = false;
+          sBtn.textContent = '搜索';
+          if (!ok) {
+            listWrap.innerHTML = '';
+            allBtn.style.display = 'none';
+            hdLbl.textContent = '喜马拉雅有声书';
+            listWrap.appendChild(el('div', 'hint eff warn', (d && d.msg) || errText(err, 'book.search')));
+            searchState.books = [];
+            return;
+          }
+          searchState.books = (d && d.books) || [];
+          renderResults();
+        });
+        return;
+      }
       listWrap.appendChild(el('div', 'empty', '正在跨源检索中…'));
       send('music.search', { q: kw, source: searchState.src, limit: 25 }, function (ok, d, err) {
         sBtn.disabled = false;
@@ -2940,89 +3066,9 @@
       });
     };
 
-    var abSearchRow = el('div', 'row2');
-    abSearchRow.style.marginTop = '10px';
-    var abQuery = mkInput('text', 'ab-query', '搜书名，如：三体 / 郭德纲');
-    abQuery.style.flex = '1';
-    var abGo = el('button', 'btn sm', '搜喜马拉雅');
-    abGo.style.flex = 'none';
-    abSearchRow.appendChild(abQuery);
-    abSearchRow.appendChild(abGo);
-    ab.appendChild(abSearchRow);
-    var abRes = el('div', '');
-    ab.appendChild(abRes);
-    abGo.onclick = function () {
-      var q = (abQuery.value || '').trim();
-      if (!q) { toast('请输入书名'); return; }
-      abGo.disabled = true;
-      abRes.innerHTML = '';
-      abRes.appendChild(el('div', 'hint', '搜索中…'));
-      saveCfg({ 'book.url': abUrl.value, 'book.enabled': true }, null, function () {
-        send('book.search', { q: q, n: 10 }, function (ok, d, err) {
-          abGo.disabled = false;
-          abRes.innerHTML = '';
-          if (!ok) {
-            abRes.appendChild(el('div', 'hint eff warn', (d && d.msg) || errText(err, 'book.search')));
-            return;
-          }
-          var books = (d && d.books) || [];
-          if (!books.length) {
-            abRes.appendChild(el('div', 'hint', '未搜到相关专辑'));
-            return;
-          }
-          for (var bi = 0; bi < books.length; bi++) {
-            (function (bk) {
-              var brow = el('div', 'li');
-              var bname = bk.title || bk.name || '未知专辑';
-              var bid = bk.id || bk.albumId || '';
-              brow.appendChild(el('span', 'n', bname));
-              var bplay = el('button', 'btn sm', '选集');
-              bplay.onclick = function () {
-                bplay.disabled = true;
-                send('book.episodes', { albumId: bid, page: 1, size: 20 }, function (ok2, d2, err2) {
-                  bplay.disabled = false;
-                  if (!ok2) { toast((d2 && d2.msg) || errText(err2, 'book.episodes')); return; }
-                  var eps = (d2 && d2.episodes) || [];
-                  abRes.innerHTML = '';
-                  var backLk = el('button', 'btn ghost sm', '返回专辑结果');
-                  backLk.onclick = function () { abGo.click(); };
-                  abRes.appendChild(backLk);
-                  if (!eps.length) {
-                    abRes.appendChild(el('div', 'hint', '该专辑暂无分集'));
-                    return;
-                  }
-                  for (var ei = 0; ei < eps.length; ei++) {
-                    (function (ep, idx) {
-                      var erow = el('div', 'li');
-                      erow.appendChild(el('span', 'n', ep.title || ('第 ' + (idx + 1) + ' 集')));
-                      var ebtn = el('button', 'btn sm', '播放');
-                      ebtn.onclick = function () {
-                        var u = ep.url || ep.playUrl || '';
-                        send('book.play', {
-                          albumId: bid,
-                          album: bname,
-                          epIndex: idx,
-                          episodes: eps,
-                          url: u,
-                          title: ep.title || bname,
-                          author: bname
-                        }, function (ok3) {
-                          toast(ok3 ? ('开始播放：' + (ep.title || bname)) : '播放失败');
-                        });
-                      };
-                      erow.appendChild(ebtn);
-                      abRes.appendChild(erow);
-                    })(eps[ei], ei);
-                  }
-                });
-              };
-              brow.appendChild(bplay);
-              abRes.appendChild(brow);
-            })(books[bi]);
-          }
-        });
-      });
-    };
+    var abTip = el('div', 'hint', '配置并开启后，可在「音乐 → 更多功能 → 音乐搜索 → 喜马拉雅」搜索专辑选集播放，或直接语音说「听有声书三体」。');
+    abTip.style.marginTop = '8px';
+    ab.appendChild(abTip);
     box.appendChild(ab);
 
     /* ---------- 保存 ---------- */

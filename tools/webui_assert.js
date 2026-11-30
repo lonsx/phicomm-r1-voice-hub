@@ -420,6 +420,12 @@ function makeBackend(cfg, opts) {
     if (op === 'music.search') {
       return { ok: true, data: { q: args.q, items: [{ id: '101', title: '晴天', artist: '周杰伦', source: 'netease', sourceName: '网易云' }] } };
     }
+    if (op === 'book.search') {
+      return { ok: true, data: { books: [{ id: 'xm1', title: '三体广播剧', anchor: '喜马拉雅官方', tracks: 50 }] } };
+    }
+    if (op === 'book.episodes') {
+      return { ok: true, data: { episodes: [{ title: '第1集 科学边界', url: 'http://example.invalid/ep1.mp3' }] } };
+    }
     if (op === 'music.hot') {
       return { ok: true, data: { source: args.source, board: args.board, items: [{ id: '201', title: '热榜曲目', artist: '歌手A', source: args.source || 'netease' }] } };
     }
@@ -1238,6 +1244,43 @@ function caseKuwoDockerQr() {
   ok(!!mask && !!mask.querySelector('img'), '填好酷我地址点击「微信扫码」弹出二维码弹层');
 }
 
+function caseXimalayaSearchInMusicPage() {
+  console.log('\n[21] 音乐搜索支持「喜马拉雅」搜书选集（音源设置页不再内嵌搜索框）');
+  const ctxSet = boot({});
+  openMusicPage(ctxSet);
+  ok(!ctxSet.document.getElementById('ab-query'), '音源设置页分类 3 不再显示 #ab-query 搜索框');
+
+  const ctx = boot({});
+  ctx.document.getElementById('btnMore').click();
+  ctx.sandbox.__flush();
+  ctx.document.getElementById('tile-search').click();
+  ctx.sandbox.__flush();
+
+  const chips = ctx.document.getElementById('subBody').querySelectorAll('button');
+  const xmChip = chips.find(b => (b.textContent || '').trim() === '喜马拉雅');
+  ok(!!xmChip, '音乐搜索页芯片栏包含「喜马拉雅」');
+  xmChip.click();
+  ctx.sandbox.__flush();
+
+  const sIn = ctx.document.getElementById('musicSearchInput');
+  sIn.value = '三体';
+  const sBtn = ctx.document.getElementById('subBody').querySelectorAll('button')
+    .find(b => (b.textContent || '').trim() === '搜索');
+  sBtn.click();
+  ctx.sandbox.__flush();
+
+  ok((ctx.backend.ops || []).indexOf('book.search') >= 0, '在音乐搜索选「喜马拉雅」后搜索调用 book.search');
+  const epBtn = ctx.document.getElementById('subBody').querySelectorAll('button')
+    .find(b => (b.textContent || '').trim() === '选集');
+  ok(!!epBtn, '渲染专辑列表并显示「选集」按钮');
+  epBtn.click();
+  ctx.sandbox.__flush();
+  ok((ctx.backend.ops || []).indexOf('book.episodes') >= 0, '点击「选集」调用 book.episodes');
+  const playBtn = ctx.document.getElementById('subBody').querySelectorAll('button')
+    .find(b => (b.textContent || '').trim() === '播放');
+  ok(!!playBtn, '剧集列表显示「播放」按钮');
+}
+
 /* ---------------------------------- 跑 ---------------------------------- */
 console.log('WebUI 结构断言（离线，不连设备）');
 console.log('源文件: ' + path.relative(ROOT, path.join(WEB, 'app.js')));
@@ -1248,7 +1291,7 @@ const CASES = [
   caseModeToggleLive, caseSaveModes, caseQrLayerRenders, caseQrFallback,
   caseNoWrongWording, caseOrderLoad, caseSettingsEnhanced, caseMoreFeaturesSheet,
   caseXiaofeiDeviceControls, caseUiFixesAndAdb, caseAggregateModeAndQuickSources,
-  caseXimalayaQr, caseKuwoDockerQr
+  caseXimalayaQr, caseKuwoDockerQr, caseXimalayaSearchInMusicPage
 ];
 
 for (const c of CASES) {

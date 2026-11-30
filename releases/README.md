@@ -7,12 +7,15 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v50.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.50`（`hubCode=50`） | `6,992,071 B` | `c7b7f2366d9fc5d4cdf50b9016ff479b` |
+| `EchoService_MOD_v51.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.51`（`hubCode=51`） | `6,998,835 B` | `76a2cf8465526c520b3a8535e0ff7ca7` |
 | `Unisound_MOD_v14.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v14` | `31,222,891 B` | `eb6d29f309443d82f0d5386800d5ff7f` |
 | `R1Console_1.5.9.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.9`（`appCode=9`） | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
-## 更新内容摘要（截至 `v1.3.50` / `v14` / `v1.5.9`）
+## 更新内容摘要（截至 `v1.3.51` / `v14` / `v1.5.9`）
 
+- **喜马拉雅搜书入口整合至「音乐搜索」（`EchoService_MOD_v51`）**：
+  - 移除「设备 → 音源 → 分类 3 · 有声书」设置页内嵌的搜书框与选集列表，仅保留服务配置、扫码授权与导引提示。
+  - 在「音乐 → 更多功能 → 音乐搜索」芯片栏新增 **「喜马拉雅」** 选项卡，统一支持搜书（`book.search`）、查看专辑剧集（`book.episodes`）与直接点播（`book.play`）。
 - **`r1-kuwo-api` 扫码登录与携权高音质解析全面增强（`EchoService_MOD_v50` + `docker/r1-kuwo-api`）**：
   - `r1-kuwo-api` 新增官方 QQ OAuth（`pt_3rd_aid=100243533`）与微信扫码（`appid=wx41c1275bb3e28427`）双通道登录、`/data/cookie.json` 持久化、`GET /auth/status`、`POST /auth/logout`、`POST /auth/cookie`、`GET /toplist`（热歌/新歌/飙升榜）及 `newlyric.kuwo.cn` XOR+zlib 逐字歌词兜底。
   - 播放链路升级为携用户登录 Cookie/`uid`/`sid` 的 `https://mobi.kuwo.cn/mobi.s` 主通道（支持 `320kmp3`/`192kmp3`/`128kmp3`/`flac`/`2000kflac`）+ `antiserver.kuwo.cn/anti.s` 兜底，搜索升级为 `www.kuwo.cn/search/searchMusicBykeyWord` 主用接口。
