@@ -5,6 +5,8 @@ RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ \
 
 WORKDIR /app
 COPY app.py /app/app.py
+# Ensure app.py is readable even if copied from a host with restrictive umask
+RUN chmod 644 /app/app.py
 
 EXPOSE 8091
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8091"]
