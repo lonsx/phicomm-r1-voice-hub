@@ -75,7 +75,7 @@ r1-voice-hub/
 
 | 组件 | 版本 | 文件名 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.48` | `EchoService_MOD_v48.apk` | `6,986,231 B` | `c7b4e1fcdd1452bc64edd6cac9dec749` |
+| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.49` | `EchoService_MOD_v49.apk` | `6,986,507 B` | `7322c969ebc5a6dc2a9694c27a341761` |
 | **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v14` | `Unisound_MOD_v14.apk` | `31,222,891 B` | `eb6d29f309443d82f0d5386800d5ff7f` |
 | **R1Console**（Android 手机伴侣 APP） | `v1.5.9` | `R1Console_1.5.9.apk` | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
@@ -102,6 +102,7 @@ r1-voice-hub/
 | **小智 R1 改造方案** | 参考了喜马拉雅有声书与 NAS 本地有声书 `/api/ab/*` & `/api/abl/*` 协议结构，及 `msgcenter` 唤醒词监听思路（对应 [docker/r1-ximalaya](docker/r1-ximalaya/) 与 [BookAgent.java](echohub/src/main/java/com/r1/hub/ops/BookAgent.java)） |
 | **go-music-api** ([guohuiyuan/go-music-api](https://github.com/guohuiyuan/go-music-api)) | 多平台在线音乐统一聚合 API 与六通道扫码授权（对应 [docker/r1-go-music-api](docker/r1-go-music-api/)） |
 | **NeteaseCloudMusicApi** ([Binaryify/NeteaseCloudMusicApi](https://github.com/Binaryify/NeteaseCloudMusicApi)) | 网易云多容器独立 API 与扫码接口规范（对应 [docker/r1-netease-api](docker/r1-netease-api/)） |
+| **QQMusicApi** ([L-1124/QQMusicApi](https://github.com/L-1124/QQMusicApi)) | QQ 音乐官方协议级容器引擎（`zzc` 签名、QIMEI 设备指纹、QRC 解密、凭证自动刷新与 QQ/微信/App 扫码；[docker/r1-qq-api](docker/r1-qq-api/) 已切换为其核心驱动并保留 R1 兼容层） |
 | **Navidrome** ([navidrome/navidrome](https://github.com/navidrome/navidrome)) | NAS 私有无损曲库与 Subsonic 转流服务（对应 [docker/r1-navidrome](docker/r1-navidrome/)） |
 | **其他多源聚合参考** | [MoTeam-cn/Music-Api](https://github.com/MoTeam-cn/Music-Api)、[cdyUuu/kuwo-music-relay](https://github.com/cdyUuu/kuwo-music-relay)（酷我/多平台代理与流转设计参考） |
 

@@ -117,10 +117,11 @@ public final class DirectMusicProxy {
         if ("docker".equals(mode)) {
             String base = normBase(ConfigAgent.str("music.qq.api", ""));
             if (base.length() == 0) return "";
-            String[] fts = {"14", "12", "13"};
+            String httpCk = QqDirect.toHttpCookie(cookie);
+            String[] fts = {"12", "13", "14"};
             for (int i = 0; i < fts.length; i++) {
                 JSONObject r = DockerAuthAgent.get(base, "/song/" + TlsHttp.urlEnc(id)
-                        + "/url?file_type=" + fts[i] + "&media_mid=" + TlsHttp.urlEnc(mmid));
+                        + "/url?file_type=" + fts[i] + "&media_mid=" + TlsHttp.urlEnc(mmid), httpCk);
                 String purl = extractQqPurl(r);
                 if (purl.length() > 0) return "http://ws.stream.qqmusic.qq.com/" + purl;
             }

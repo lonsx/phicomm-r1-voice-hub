@@ -8,7 +8,7 @@
 | [docker/r1-ximalaya](../docker/r1-ximalaya/) | `r1-ximalaya` | `8091` | 喜马拉雅在线（含扫码登录）+ NAS 本地有声书服务（兼容小智 `/api/ab/*` & `/api/abl/*`） | **使用有声书时推荐** |
 | [docker/r1-navidrome](../docker/r1-navidrome/) | `r1-navidrome` | `4533` | Navidrome 私有本地无损曲库独立编排（自动转 MP3） | **按需单启**（使用 NAS 本地音乐库时） |
 | [docker/r1-netease-api](../docker/r1-netease-api/) | `r1-netease-api` | `3000` | 网易云音乐独立容器 API 编排 | **可选**（多容器模式按需单启，也可留空直登） |
-| [docker/r1-qq-api](../docker/r1-qq-api/) | `r1-qq-api` | `3300` | QQ 音乐 REST 代理与 QQ/微信双通道扫码（源码构建，ARM64 友好） | **可选**（音箱支持设备直登 / 自建 Docker） |
+| [docker/r1-qq-api](../docker/r1-qq-api/) | `r1-qq-api` | `3300` | 基于 `L-1124/QQMusicApi` 官方内核的 QQ 音乐服务 + R1 兼容适配层（支持 `zzc` 签名、QIMEI 指纹、QQ/微信/App 扫码及凭证刷新） | **可选**（多容器模式按需单启，也可留空直登） |
 | [docker/r1-kuwo-api](../docker/r1-kuwo-api/) | `r1-kuwo-api` | `3301` | 酷我音乐 REST 代理与 HTTP Range 流服务（源码构建，ARM64 友好） | **可选**（音箱默认直连酷我接口） |
 | [docker/r1-go-music-api](../docker/r1-go-music-api/) | `r1-go-music-api` | `3302` | 多平台聚合音乐 API（基于 `guohuiyuan/go-music-api`，支持统一搜索/转流/多平台扫码） | **可选**（选「聚合音乐 API」模式时需要） |
 | [docker/r1-music-stack](../docker/r1-music-stack/) | `r1-navidrome` / `r1-netease-api` / `r1-qq-api` / `r1-kuwo-api` / `r1-ximalaya` | `4533` / `3000` / `3300` / `3301` / `8091` | 一站式音乐与有声书容器编排栈（统一 `r1-` 容器前缀；以上各单容器目录亦均可独立启停） | **整栈或单容器按需选用** |
@@ -71,24 +71,28 @@ curl "http://<宿主机IP>:8091/api/ab/search?q=%E4%B8%89%E4%BD%93&n=3"
 
 ## 三、音乐源 Docker 服务与编排栈
 
-### 3.1 `r1-qq-api`（自研源码构建 QQ 音乐服务 · 默认端口 `3300`）
+### 3.1 `r1-qq-api`（基于 `L-1124/QQMusicApi` 的 QQ 音乐服务 · 默认端口 `3300`）
 
-[docker/r1-qq-api](../docker/r1-qq-api/) 基于 `python:3.11-slim` + FastAPI 源码构建（兼容 x86_64 与 ARM64 NAS），完整实现 `EchoHub` 所需的 QQ 音乐搜索、播放 `vkey` 解析与 QQ/微信双通道扫码接口：
+[docker/r1-qq-api](../docker/r1-qq-api/) 基于 [L-1124/QQMusicApi](https://github.com/L-1124/QQMusicApi)（`v0.9.0` 官方 FastAPI Web 镜像架构 + `python:3.12-slim`）源码构建，并通过极薄 R1 兼容适配层挂载 `/health`、`/stream`、`/lyric`、`/user/songlist` 与 JSON `Cookie` 自动归一化：
 
 - **构建启动**：
   ```bash
   cd docker/r1-qq-api
   docker compose up -d --build
   ```
-- **核心端点**：
+- **核心优势（vs 简化自研代理）**：
+  - 完整 **QQ 音乐 `zzc` 签名 + QIMEI 设备指纹持久化（`./data:/app/web/data`）**，显著提升高码率 / VIP 曲目解析与搜索抗风控稳定性；
+  - 支持 **QQ / 微信 / QQ 音乐 App 扫码**、短信验证码登录、SQLite 多账号凭证池与自动 `refresh_credential` 续期，以及 QRC 逐字歌词解密与全量榜单/雷达/推荐接口；
+  - 同时若你在局域网已有原生未改动的 `L-1124/QQMusicApi` Web 容器（默认 `:8080`），新版 `EchoHub`（`v1.3.49+`）也已原生兼容其整数扫码状态码（`0/1/2/3/4`）与标准 `Cookie` 认证，可直接填写使用。
+- **核心兼容端点**：
   - `GET /recommend/get_recommend_newsong` / `GET /health`：健康检查与 Docker 服务探测（`auth.docker.ping`）。
-  - `GET /search/general_search?keyword=<关键字>&page=1&limit=20`：曲库搜索。
-  - `GET /song/get_cdn_dispatch` & `GET /song/{mid}/url?file_type=12&media_mid=<mmid>`：解析 CDN 与播放 `purl`。
-  - `GET /login/qrcode/qq` & `GET /login/qrcode/qq/status?identifier=<id>`：QQ 扫码登录并换取 `musicid`/`musickey`。
+  - `GET /search/general_search?keyword=<关键字>&page=1&num=20`（自动兼容 `?limit=` / `?q=`）：曲库搜索。
+  - `GET /song/get_cdn_dispatch` & `GET /song/{mid}/url?file_type=12&media_mid=<mmid>`：解析 CDN 与播放 `purl`（支持 `320k MP3` / `128k MP3` / `AAC` / `FLAC` 等）。
+  - `GET /login/qrcode/qq` & `GET /login/qrcode/qq/status?identifier=<id>`：QQ 扫码登录并换取完整 `Credential` 凭据。
   - `GET /login/qrcode/wx` & `GET /login/qrcode/wx/status?identifier=<id>`：微信扫码登录 QQ 音乐并换取凭证。
   - `GET|HEAD /stream?mid=<mid>&file_type=12`：HTTP `206` Range 音频流代理。
 
-接入 R1：打开 WebUI → **音乐 → 音源设置 → QQ 音乐** → 选择 **「自建 Docker API」** → 地址填入 `http://<宿主机IP>:3300` → 点击 **「QQ 扫码」/「微信扫码」** 并保存。
+接入 R1：打开 WebUI → **设备 → 音源 → 分类 1 · 在线音乐（多容器 API）** → 将 QQ 音乐地址填入 `http://<宿主机IP>:3300` → 点击 **「QQ 扫码」/「微信扫码」** 并保存（若留空地址点击「QQ 扫码」则走音箱直登通道）。
 
 ### 3.2 `r1-kuwo-api`（自研源码构建酷我服务 · 默认端口 `3301`）
 

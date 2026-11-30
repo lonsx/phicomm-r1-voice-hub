@@ -7,12 +7,15 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v48.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.48`（`hubCode=48`） | `6,986,231 B` | `c7b4e1fcdd1452bc64edd6cac9dec749` |
+| `EchoService_MOD_v49.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.49`（`hubCode=49`） | `6,986,507 B` | `7322c969ebc5a6dc2a9694c27a341761` |
 | `Unisound_MOD_v14.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v14` | `31,222,891 B` | `eb6d29f309443d82f0d5386800d5ff7f` |
 | `R1Console_1.5.9.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.9`（`appCode=9`） | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
-## 更新内容摘要（截至 `v1.3.48` / `v14` / `v1.5.9`）
+## 更新内容摘要（截至 `v1.3.49` / `v14` / `v1.5.9`）
 
+- **`r1-qq-api` 切换为 `L-1124/QQMusicApi` 官方内核 + `EchoHub` 原生兼容（`EchoService_MOD_v49` + `docker/r1-qq-api`）**：
+  - `docker/r1-qq-api` 改基于 `L-1124/QQMusicApi`（`v0.9.0` 官方 FastAPI Web 镜像，含完整 `zzc` 请求签名、QIMEI 设备指纹持久化、QRC 解密、SQLite 凭证池与自动续期，并在 `./data` / `./qq-data` 持久化状态），配合极薄 R1 兼容适配层继续提供 `:3300`、`/health`、`/stream`、`/lyric`、`/user/songlist` 与 JSON Cookie 自动转换。
+  - `DockerAuthAgent`、`MusicAgent`、`QqDirect` 与 `DirectMusicProxy` 同步兼容上游 `L-1124/QQMusicApi` 原生整数扫码状态码（`0/1/2/3/4`）、`num` 搜索分页参数、`MP3_320`/`MP3_128`/`AAC_192` 音质枚举以及标准 HTTP Cookie 头转换。
 - **免唤醒指令与扩展语音能力全量上线（`EchoService_MOD_v48` + `Unisound_MOD_v14`）**：
   - **免唤醒直控**：`GatewayGuard.onWakeupResult` / `VoiceGateway.onWakeupResult` 解析 `local_asr`，将非用户主唤醒词的固定切歌/音量控制命令直接交由 `IntentRouter` 静默执行（不打断当前音乐、不播报「我在」、不进入唤醒后 ASR 录音）。
   - **播放进度与状态**：新增 `player.seek` 相对/绝对快进快退（`快进1分钟`、`快退30秒`、`从2分30秒开始播放`）、`player.info`（`这是什么歌`/`查询播放信息`）与语音指令开关语音报时（`打开/关闭语音报时`）。

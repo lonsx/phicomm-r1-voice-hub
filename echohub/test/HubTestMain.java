@@ -653,6 +653,29 @@ public final class HubTestMain {
             ex.getResponseBody().write(b);
             ex.close();
         });
+        gmServer.createContext("/login/qrcode/qq", ex -> {
+            byte[] b = "{\"code\":0,\"msg\":\"ok\",\"data\":{\"qr_type\":\"qq\",\"identifier\":\"L1124ID\",\"mimetype\":\"image/png\",\"data\":\"iVBORw0KGgo=\",\"img\":\"data:image/png;base64,iVBORw0KGgo=\"}}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/login/qrcode/qq/status", ex -> {
+            String q = String.valueOf(ex.getRequestURI().getQuery());
+            String qqResp;
+            if (q.contains("ID_WAIT")) {
+                qqResp = "{\"code\":0,\"msg\":\"ok\",\"data\":{\"event\":1,\"done\":false,\"identifier\":\"ID_WAIT\",\"login_type\":\"qq\"}}";
+            } else if (q.contains("ID_SCAN")) {
+                qqResp = "{\"code\":0,\"msg\":\"ok\",\"data\":{\"event\":2,\"done\":false,\"identifier\":\"ID_SCAN\",\"login_type\":\"qq\"}}";
+            } else {
+                qqResp = "{\"code\":0,\"msg\":\"ok\",\"data\":{\"event\":0,\"done\":true,\"identifier\":\"L1124ID\",\"login_type\":\"qq\",\"credential\":{\"musicid\":12345678,\"musickey\":\"QMK_TEST\",\"str_musicid\":\"12345678\",\"nick\":\"L1124User\"}}}";
+            }
+            byte[] b = qqResp.getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
         gmServer.start();
         try {
             String gmBase = "http://127.0.0.1:" + gmPort;
@@ -737,6 +760,27 @@ public final class HubTestMain {
             java.util.List<String> parsedNews = com.r1.hub.ops.NewsAgent.parseRssTitles(
                     "<rss><channel><item><title><![CDATA[科技头条新闻测试]]></title></item></channel></rss>", 5);
             check("NewsAgent RSS 标题解析正常", parsedNews.size() == 1 && "科技头条新闻测试".equals(parsedNews.get(0)));
+
+            String qqCookieHdr = com.r1.hub.auth.QqDirect.toHttpCookie("{\"musicid\":123456,\"musickey\":\"MK\"}");
+            check("QqDirect.toHttpCookie 转换 JSON 为 Cookie 头",
+                    qqCookieHdr.contains("musicid=123456") && qqCookieHdr.contains("musickey=MK"));
+
+            sendText(out, "{\"id\":\"qq1\",\"op\":\"auth.docker.qr.state\",\"args\":{\"app\":\"qq\",\"url\":\"" + gmBase + "\",\"key\":\"ID_WAIT\"}}");
+            JSONObject oqq1 = readReply(in, "qq1");
+            check("L-1124 QQ扫码 event=1 -> pending", "pending".equals(oqq1.getJSONObject("data").optString("state")));
+
+            sendText(out, "{\"id\":\"qq2\",\"op\":\"auth.docker.qr.state\",\"args\":{\"app\":\"qq\",\"url\":\"" + gmBase + "\",\"key\":\"ID_SCAN\"}}");
+            JSONObject oqq2 = readReply(in, "qq2");
+            check("L-1124 QQ扫码 event=2 -> scanned", "scanned".equals(oqq2.getJSONObject("data").optString("state")));
+
+            sendText(out, "{\"id\":\"qq3\",\"op\":\"auth.docker.qr.state\",\"args\":{\"app\":\"qq\",\"url\":\"" + gmBase + "\",\"key\":\"L1124ID\"}}");
+            JSONObject oqq3 = readReply(in, "qq3");
+            check("L-1124 QQ扫码 event=0 -> ok 且提取整数 musicid",
+                    "ok".equals(oqq3.getJSONObject("data").optString("state"))
+                    && "12345678".equals(oqq3.getJSONObject("data").optString("uid")));
+
+            sendText(out, "{\"id\":\"qq4\",\"op\":\"auth.logout\",\"args\":{\"source\":\"qq\"}}");
+            readReply(in, "qq4");
         } finally {
             gmServer.stop(0);
         }

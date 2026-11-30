@@ -206,14 +206,17 @@ public final class DockerAuthAgent {
                     if (q != null) {
                         JSONObject data = q.optJSONObject("data");
                         String ev = data == null ? q.optString("event", "") : data.optString("event", "");
-                        if (ev.length() > 0) {
+                        boolean hasEvent = data != null ? data.has("event") : q.has("event");
+                        int evInt = data != null ? data.optInt("event", Integer.MIN_VALUE) : q.optInt("event", Integer.MIN_VALUE);
+                        boolean isDone = data != null && data.optBoolean("done", false);
+                        if (ev.length() > 0 || hasEvent || isDone) {
                             String state;
-                            if ("done".equalsIgnoreCase(ev)) state = "ok";
-                            else if ("scan".equalsIgnoreCase(ev) || "scanned".equalsIgnoreCase(ev)) state = "scanned";
-                            else if ("wait".equalsIgnoreCase(ev) || "pending".equalsIgnoreCase(ev)) state = "pending";
+                            if ("done".equalsIgnoreCase(ev) || isDone || (hasEvent && evInt == 0)) state = "ok";
+                            else if ("scan".equalsIgnoreCase(ev) || "scanned".equalsIgnoreCase(ev) || (hasEvent && evInt == 2)) state = "scanned";
+                            else if ("wait".equalsIgnoreCase(ev) || "pending".equalsIgnoreCase(ev) || (hasEvent && evInt == 1)) state = "pending";
                             else state = "expired";
                             J.put(d, "state", state);
-                            J.put(d, "msg", ev);
+                            J.put(d, "msg", ev.length() > 0 ? ev : state);
                             if ("ok".equals(state) && data != null) {
                                 JSONObject cred = data.optJSONObject("credential");
                                 String credStr = cred != null ? cred.toString() : data.optString("cookie", "");
@@ -447,14 +450,19 @@ public final class DockerAuthAgent {
     }
 
     public static JSONObject get(String base, String path) {
-        return request("GET", base, path, null);
+        return request("GET", base, path, null, "os=android; appver=1.0.0");
+    }
+
+    public static JSONObject get(String base, String path, String cookie) {
+        String ck = (cookie != null && cookie.trim().length() > 0) ? cookie : "os=android; appver=1.0.0";
+        return request("GET", base, path, null, ck);
     }
 
     public static JSONObject post(String base, String path, String jsonBody) {
-        return request("POST", base, path, jsonBody == null ? "" : jsonBody);
+        return request("POST", base, path, jsonBody == null ? "" : jsonBody, "os=android; appver=1.0.0");
     }
 
-    private static JSONObject request(String method, String base, String path, String jsonBody) {
+    private static JSONObject request(String method, String base, String path, String jsonBody, String cookie) {
         try {
             URI u = new URI(base + path);
             String scheme = u.getScheme() == null ? "http" : u.getScheme();
@@ -471,7 +479,7 @@ public final class DockerAuthAgent {
             hdrs.put("Accept", "application/json");
             TlsHttp.Resp r = TlsHttp.request(method, base + path, payload,
                     payload != null && payload.length > 0 ? "application/json; charset=UTF-8" : null,
-                    hdrs, "os=android; appver=1.0.0", true, TIMEOUT_MS);
+                    hdrs, cookie, true, TIMEOUT_MS);
             String body = r.text().trim();
             if (body.length() == 0) return null;
             return new JSONObject(body);

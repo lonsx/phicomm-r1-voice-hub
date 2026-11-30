@@ -649,7 +649,8 @@ public final class MusicAgent {
         JSONArray list = null;
         if ("docker".equals(mode) && api.length() > 0) {
             JSONObject res = dockerGet(api + "/search/general_search?keyword="
-                    + TlsHttp.urlEnc(q) + "&page=1&limit=" + limit, "");
+                    + TlsHttp.urlEnc(q) + "&page=1&limit=" + limit + "&num=" + limit,
+                    com.r1.hub.auth.QqDirect.toHttpCookie(ck));
             JSONObject d = res == null ? null : res.optJSONObject("data");
             JSONObject song = d == null ? null : d.optJSONObject("song");
             list = song == null ? null : song.optJSONArray("items");
@@ -986,14 +987,15 @@ public final class MusicAgent {
         String ck = ConfigAgent.getStr("music.qq.cookie");
 
         String host = "http://ws.stream.qqmusic.qq.com/";
+        String httpCk = com.r1.hub.auth.QqDirect.toHttpCookie(ck);
         if ("docker".equals(mode) && api.length() > 0) {
             JSONObject cdn = dockerGet(api + "/song/get_cdn_dispatch", "");
             String sip0 = extractFirstSip(cdn);
             if (sip0.length() > 0) host = sip0;
-            String[] fts = {"12", "0"};
+            String[] fts = {"12", "13", "14", "0"};
             for (int i = 0; i < fts.length; i++) {
                 JSONObject r = dockerGet(api + "/song/" + TlsHttp.urlEnc(mid)
-                        + "/url?file_type=" + fts[i] + "&media_mid=" + TlsHttp.urlEnc(mmid), ck);
+                        + "/url?file_type=" + fts[i] + "&media_mid=" + TlsHttp.urlEnc(mmid), httpCk);
                 String purl = extractQqPurl(r);
                 if (purl.length() > 0) return buildQqPlayUrl(host, purl);
             }

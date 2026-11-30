@@ -412,7 +412,7 @@ public final class QqDirect {
         return (v == null || v.length() == 0) ? defVal : v;
     }
 
-    private static String toHttpCookie(String cookieJson) {
+    public static String toHttpCookie(String cookieJson) {
         if (cookieJson == null || cookieJson.trim().length() == 0) return "";
         String s = cookieJson.trim();
         if (!s.startsWith("{")) return s;
