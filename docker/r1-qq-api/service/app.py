@@ -146,6 +146,9 @@ def build_app() -> Any:
     settings.security.cors_enabled = True
     if not settings.security.cors_allow_origins:
         settings.security.cors_allow_origins = ["*"]
+    # allow_credentials + wildcard origin is forbidden by CORS spec; disable credentials
+    # since this is an internal LAN API and credentials are not needed
+    settings.security.cors_allow_credentials = False
     settings.security.rate_limit_enabled = False
     Path(settings.client.device_path).parent.mkdir(parents=True, exist_ok=True)
     Path(settings.credential.store.path).parent.mkdir(parents=True, exist_ok=True)
