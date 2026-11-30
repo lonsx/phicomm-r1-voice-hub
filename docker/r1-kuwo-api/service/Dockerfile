@@ -5,7 +5,8 @@ RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ \
 
 WORKDIR /app
 COPY app.py /app/app.py
-RUN mkdir -p /data
+# Ensure app.py is readable even if copied from a host with restrictive umask
+RUN chmod 644 /app/app.py && mkdir -p /data
 
 ENV DATA_DIR=/data
 EXPOSE 3301
