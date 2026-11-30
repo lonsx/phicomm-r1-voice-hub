@@ -75,8 +75,8 @@ r1-voice-hub/
 
 | 组件 | 版本 | 文件名 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.46` | `EchoService_MOD_v46.apk` | `6,960,199 B` | `c6bd6323ba2b78d3bf0198e99d4e7ba3` |
-| **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v12` | `Unisound_MOD_v12.apk` | `31,216,563 B` | `0dd69a959ccf1b78dadc360edb7e476d` |
+| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.47` | `EchoService_MOD_v47.apk` | `6,961,647 B` | `a132a3cd579d473324a971fc9e93c5ed` |
+| **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v13` | `Unisound_MOD_v13.apk` | `31,216,583 B` | `5db1bcc4a427fd4ff9be6e3539989639` |
 | **R1Console**（Android 手机伴侣 APP） | `v1.5.9` | `R1Console_1.5.9.apk` | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
 ---

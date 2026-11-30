@@ -958,7 +958,7 @@ final class VoiceGateway {
     static boolean playTtsSync(Object ctx, String text) {
         if (text == null || text.isEmpty()) return false;
         if (ctx != null && gwUrl.isEmpty()) initFromPrefs(ctx);
-        if (!gwUrl.isEmpty()) {
+        if (!"direct_ai".equals(gwMode) && !gwUrl.isEmpty()) {
             boolean ok = previewTts(ctx, J.put(J.obj(), "text", text)).optBoolean("ok", false);
             if (ok) return true;
         }

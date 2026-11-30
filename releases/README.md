@@ -7,12 +7,15 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v46.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.46`（`hubCode=46`） | `6,960,199 B` | `c6bd6323ba2b78d3bf0198e99d4e7ba3` |
-| `Unisound_MOD_v12.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v12` | `31,216,563 B` | `0dd69a959ccf1b78dadc360edb7e476d` |
+| `EchoService_MOD_v47.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.47`（`hubCode=47`） | `6,961,647 B` | `a132a3cd579d473324a971fc9e93c5ed` |
+| `Unisound_MOD_v13.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v13` | `31,216,583 B` | `5db1bcc4a427fd4ff9be6e3539989639` |
 | `R1Console_1.5.9.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.9`（`appCode=9`） | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
-## 更新内容摘要（截至 `v1.3.46` / `v12` / `v1.5.9`）
+## 更新内容摘要（截至 `v1.3.47` / `v13` / `v1.5.9`）
 
+- **语音设置免网关模式优化（`EchoService_MOD_v47` + `Unisound_MOD_v13`）**：
+  - WebUI「设备 → 语音设置」切换到 **「免网关 · 本机直连大模型」** 时，自动隐藏仅在容器网关下生效的 **③ 语音合成 TTS（Edge-TTS / 讯飞三件套 / 音色试听）** 与「测试网关连通」按钮，只保留硅基流动 ASR 与连续对话轮数配置。
+  - `VoiceGateway.playTtsSync` 显式判断 `!"direct_ai".equals(gwMode)`，确保免网关模式下即使用户旧配置中残留了 `gwUrl` 也强制走音箱本地离线 TTS 播报。
 - **喜马拉雅有声书扫码登录（`EchoService_MOD_v46` + `r1-ximalaya`）**：
   - `r1-ximalaya` 新增 `/api/ab/qr/get`、`/api/ab/qr/state`、`/api/ab/auth/status` 与 `/api/ab/auth/logout`，扫码后 VIP 登录态持久化保存至容器 `/data/cookie.json`。
   - `DockerAuthAgent`、`AuthAgent` 与 WebUI **分类 3 · 有声书** 新增 **「喜马拉雅扫码」** 按钮、实时登录态显示与退出登录入口。

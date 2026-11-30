@@ -3803,11 +3803,10 @@
     var c1 = el('div', 'card');
     c1.appendChild(el('div', 'hd', '自建语音网关（参考老汪方案）'));
     c1.appendChild(mkGuide(
-      '<b>看不懂需要填哪几个 API？这里一共有 3 处（关掉下方开关则全部不用填）：</b><br>'
-      + '1. <b>网关服务地址</b>（必选）：局域网 NAS 部署的 <code>r1-gateway</code> 容器（如 <code>http://192.168.1.12:8090</code>）。<br>'
-      + '2. <b>语音识别 ASR（硅基流动 API Key）</b>：把人声转文字（SenseVoiceSmall 免费）；<b>留空</b>则自动改用第 3 项的讯飞听写。<br>'
-      + '3. <b>语音合成 TTS（默认 Edge-TTS 免密钥 + 可选讯飞三件套）</b>：微软 Edge-TTS 完全免费免填 Key；下方讯飞 AppID/APIKey/APISecret 只作 Edge 故障备用与 ASR 备用，<b>可全部留空</b>。<br>'
-      + '<span style="color:#58D68D">当前已集成自建语音网关拾音采集与转发引擎（无激活码校验）：支持唤醒防抖、四麦转单声道 WAV 上传 /asr、/nlu 分发与 /tts 语音播报；关闭下方开关仍可保留原厂云知声 ASR + 本地技能意图决策 + 已配置的 AI 大模型兜底。</span>',
+      '<b>看不懂需要填哪些项？按模式拆解如下（关掉下方开关则全部不用填）：</b><br>'
+      + '· <b>免网关 · 本机直连</b>：只需填写下方<b>硅基流动 ASR Key</b>，并在「AI 大模型」页配好模型；<b>播报直接使用音箱本地离线音色</b>，无需 Edge/讯飞 TTS。<br>'
+      + '· <b>Docker 容器网关（r1-gateway）</b>：填入局域网容器地址（如 <code>http://192.168.1.12:8090</code>），可选硅基流动或讯飞识别，并使用微软 Edge-TTS（免密钥）或讯飞 TTS 播报。<br>'
+      + '<span style="color:#58D68D">关闭下方开关时仍可保留原厂云知声 ASR + 本地意图决策 + 已配置的 AI 大模型兜底（未配大模型则放行回原厂）。</span>',
       true
     ));
 
@@ -3851,36 +3850,23 @@
     var asrSel = mkSelect('asr-model', [
       { v: 'FunAudioLLM/SenseVoiceSmall', t: '硅基流动 SenseVoiceSmall（默认推荐 · 免费）' },
       { v: 'TeleAI/TeleSpeechASR', t: '硅基流动 TeleSpeechASR（中文方言增强）' },
-      { v: 'xfyun', t: '仅使用讯飞语音听写（下方填讯飞三件套）' }
+      { v: 'xfyun', t: '仅使用讯飞语音听写（容器网关模式下可用）' }
     ]);
     gwBody.appendChild(labelWithInput('ASR 识别模型', asrSel));
-    var sfKey = mkInput('password', 'sf-key', 'sk-...（cloud.siliconflow.cn 获取，留空=走讯飞）');
-    gwBody.appendChild(labelWithInput('硅基流动 API Key（可选）', sfKey));
-    gwBody.appendChild(mkGuide(
+    var sfKey = mkInput('password', 'sf-key', 'sk-...（cloud.siliconflow.cn 获取）');
+    gwBody.appendChild(labelWithInput('硅基流动 API Key（ASR 必填/网关可选）', sfKey));
+    var asrGwGuide = mkGuide(
       '<b>语音识别说明：</b><br>'
       + '主力：<b>硅基流动 SenseVoiceSmall</b>（免费，需实名认证）。API Key 获取：<code>cloud.siliconflow.cn</code> 控制台 - API 密钥。<b>留空 = 识别走讯飞备用</b>。<br>'
       + '备用：<b>讯飞语音听写</b>，与下方语音合成密钥共用一套（同一 AppID，需在讯飞控制台开通「语音听写」服务；新用户礼包最高 50 万次/年 + 每日 500 次）。'
-    ));
-
-    /* ---- ③ 语音合成 TTS ---- */
-    gwBody.appendChild(el('div', 'subhd', '③ 语音合成 TTS（文字转声音）'));
-    var engSel = mkSelect('tts-engine', [
-      { v: 'edge', t: '微软 Edge-TTS（主力 · 免费免密钥）' },
-      { v: 'xf', t: '科大讯飞在线语音合成（需填下方三件套）' }
-    ]);
-    gwBody.appendChild(labelWithInput('默认合成引擎', engSel));
-
-    var xfApp = mkInput('text', 'xf-appid', '不用讯飞可留空');
-    gwBody.appendChild(labelWithInput('讯飞 AppID（备用识别/合成，可选）', xfApp));
-    var xfKey = mkInput('password', 'xf-apikey', '不用讯飞可留空');
-    gwBody.appendChild(labelWithInput('讯飞 APIKey（可选）', xfKey));
-    var xfSec = mkInput('password', 'xf-apisecret', '不用讯飞可留空');
-    gwBody.appendChild(labelWithInput('讯飞 APISecret（可选）', xfSec));
-    gwBody.appendChild(mkGuide(
-      '<b>语音合成与讯飞密钥说明：</b><br>'
-      + '主引擎为<b>微软 Edge-TTS</b>（免费、免配置）。此处填讯飞密钥后，Edge 故障时自动切换讯飞发音人（每日 500 次免费额度），并同时兼作 ASR 备用识别。<br>'
-      + '密钥获取：<code>xfyun.cn</code> 控制台 - 在线语音合成服务页（创建应用并领取免费额度后，若兼作 ASR 备用还需在同一应用开通语音听写）。<b>三项全部留空 = 仅使用 Edge-TTS</b>。'
-    ));
+    );
+    gwBody.appendChild(asrGwGuide);
+    var asrDirectGuide = mkGuide(
+      '<b>免网关 · 本机直连说明：</b><br>'
+      + '本模式直接把四麦录音上传到<b>硅基流动</b>识别，再走本地意图决策 /「AI 大模型」页配置的模型，并用<b>音箱本地离线音色</b>播报回复，<b>无需 Edge-TTS 或讯飞 TTS</b>（已自动隐藏相关选项）。'
+    );
+    asrDirectGuide.style.display = 'none';
+    gwBody.appendChild(asrDirectGuide);
 
     var crIn = mkSelect('chat-rounds', [
       { v: '1', t: '1 轮（单次问答结束）' },
@@ -3895,18 +3881,41 @@
     crF.appendChild(crIn);
     gwBody.appendChild(crF);
 
+    /* ---- ③ 语音合成 TTS（仅容器网关生效，免网关模式自动隐藏） ---- */
+    var gwTtsWrap = el('div', '');
+    gwTtsWrap.id = 'gwTtsWrap';
+    gwTtsWrap.appendChild(el('div', 'subhd', '③ 语音合成 TTS（仅容器网关模式生效）'));
+    var engSel = mkSelect('tts-engine', [
+      { v: 'edge', t: '微软 Edge-TTS（主力 · 免费免密钥）' },
+      { v: 'xf', t: '科大讯飞在线语音合成（需填下方三件套）' }
+    ]);
+    gwTtsWrap.appendChild(labelWithInput('默认合成引擎', engSel));
+
+    var xfApp = mkInput('text', 'xf-appid', '不用讯飞可留空');
+    gwTtsWrap.appendChild(labelWithInput('讯飞 AppID（备用识别/合成，可选）', xfApp));
+    var xfKey = mkInput('password', 'xf-apikey', '不用讯飞可留空');
+    gwTtsWrap.appendChild(labelWithInput('讯飞 APIKey（可选）', xfKey));
+    var xfSec = mkInput('password', 'xf-apisecret', '不用讯飞可留空');
+    gwTtsWrap.appendChild(labelWithInput('讯飞 APISecret（可选）', xfSec));
+    gwTtsWrap.appendChild(mkGuide(
+      '<b>语音合成与讯飞密钥说明：</b><br>'
+      + '主引擎为<b>微软 Edge-TTS</b>（免费、免配置）。此处填讯飞密钥后，Edge 故障时自动切换讯飞发音人（每日 500 次免费额度），并同时兼作 ASR 备用识别。<br>'
+      + '密钥获取：<code>xfyun.cn</code> 控制台 - 在线语音合成服务页（创建应用并领取免费额度后，若兼作 ASR 备用还需在同一应用开通语音听写）。<b>三项全部留空 = 仅使用 Edge-TTS</b>。'
+    ));
+
     var edgeSel = mkSelect('edge-voice', EDGE_VOICES);
-    gwBody.appendChild(labelWithInput('Edge-TTS 音色', edgeSel));
+    gwTtsWrap.appendChild(labelWithInput('Edge-TTS 音色', edgeSel));
 
     var xfSel = mkSelect('xf-voice', XF_VOICES);
-    gwBody.appendChild(labelWithInput('讯飞发音人（备用音色）', xfSel));
+    gwTtsWrap.appendChild(labelWithInput('讯飞发音人（备用音色）', xfSel));
 
     var pRow = el('div', 'row2');
     var bPrevEdge = el('button', 'btn ghost', '试听 Edge 音色');
     var bPrevXf = el('button', 'btn ghost', '试听讯飞音色');
     pRow.appendChild(bPrevEdge);
     pRow.appendChild(bPrevXf);
-    gwBody.appendChild(pRow);
+    gwTtsWrap.appendChild(pRow);
+    gwBody.appendChild(gwTtsWrap);
 
     c1.appendChild(gwBody);
     box.appendChild(c1);
@@ -3915,6 +3924,7 @@
     var gwActRow = el('div', 'row2');
     var bSave = el('button', 'btn', '保存全部网关配置');
     var bGwPing = el('button', 'btn ghost', '测试网关连通');
+    bGwPing.id = 'bGwPing';
     gwActRow.appendChild(bSave);
     gwActRow.appendChild(bGwPing);
     box.appendChild(gwActRow);
@@ -3944,10 +3954,16 @@
 
     function syncGwModeUi(mode) {
       if (mode !== 'direct_ai') mode = 'gateway';
+      var isGw = (mode === 'gateway');
       gwModeSel.value = mode;
-      gwUrlWrap.style.display = (mode === 'gateway') ? '' : 'none';
-      if (mode === 'direct_ai') {
-        gwModeHint.textContent = '免部署 Docker 容器：直接使用下方硅基流动 API Key 识别人声，再调用「AI 大模型」页配置的模型对话，并用音箱本地语音播报回复。';
+      gwUrlWrap.style.display = isGw ? '' : 'none';
+      gwTtsWrap.style.display = isGw ? '' : 'none';
+      bGwPing.style.display = isGw ? '' : 'none';
+      asrGwGuide.style.display = isGw ? '' : 'none';
+      asrDirectGuide.style.display = isGw ? 'none' : '';
+      if (!isGw) {
+        gwPingOut.textContent = '';
+        gwModeHint.textContent = '免部署 Docker 容器：直接使用下方硅基流动 API Key 识别人声，再调用「AI 大模型」页配置的模型对话，并用音箱本地离线音色播报回复。';
       } else {
         gwModeHint.textContent = '需在局域网 NAS/PC 运行 r1-gateway 容器，支持完整四麦 ASR + 多模型 + Edge/讯飞 TTS + Home Assistant。';
       }

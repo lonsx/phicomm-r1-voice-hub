@@ -1119,11 +1119,21 @@ function caseUiFixesAndAdb() {
 
   const gwModeSel = ctx.document.getElementById('gw-mode');
   const gwUrlWrap = ctx.document.getElementById('gwUrlWrap');
-  ok(!!gwModeSel && !!gwUrlWrap, '自建语音页包含网关模式选择与容器地址块');
+  const gwTtsWrap = ctx.document.getElementById('gwTtsWrap');
+  const bGwPing = ctx.document.getElementById('bGwPing');
+  const crSel = ctx.document.getElementById('chat-rounds');
+  ok(!!gwModeSel && !!gwUrlWrap && !!gwTtsWrap && !!bGwPing, '自建语音页包含网关模式、容器地址、TTS 区块与连通按钮');
   gwModeSel.value = 'direct_ai';
   if (gwModeSel.onchange) gwModeSel.onchange();
   ctx.sandbox.__flush();
   eq(gwUrlWrap.style.display, 'none', 'direct_ai 模式隐藏容器地址块');
+  eq(gwTtsWrap.style.display, 'none', 'direct_ai 模式隐藏 Edge/讯飞 TTS 区块');
+  eq(bGwPing.style.display, 'none', 'direct_ai 模式隐藏网关连通按钮');
+  ok(crSel && crSel.parentNode.style.display !== 'none', 'direct_ai 模式仍保留连续对话轮数选择');
+  gwModeSel.value = 'gateway';
+  if (gwModeSel.onchange) gwModeSel.onchange();
+  ctx.sandbox.__flush();
+  ok(gwTtsWrap.style.display !== 'none' && bGwPing.style.display !== 'none', '切回 gateway 模式恢复显示 TTS 区块与连通按钮');
 
   // 5. 设备维护页：Web ADB 命令行窗口
   openMenuRow(ctx, '设备维护');
