@@ -30,6 +30,7 @@ public final class AuthAgent {
         if ("kugou".equals(a)) return "kugou";
         if ("soda".equals(a)) return "soda";
         if ("bilibili".equals(a)) return "bilibili";
+        if ("ximalaya".equals(a) || "xmly".equals(a) || "book".equals(a)) return "ximalaya";
         return "netease";
     }
 
@@ -37,6 +38,7 @@ public final class AuthAgent {
         String s = canonicalSrc(app);
         if ("qq".equals(s)) return "QQ 音乐";
         if ("kuwo".equals(s)) return "酷我音乐";
+        if ("ximalaya".equals(s)) return "喜马拉雅";
         return "网易云音乐";
     }
 
@@ -109,6 +111,10 @@ public final class AuthAgent {
                         || args.optBoolean("agg", false))) {
                     J.put(d, "agg", DockerAuthAgent.fetchAggCookieStatus(aggApi));
                 }
+                String bookUrl = DockerAuthAgent.normBase(args.optString("bookUrl", ConfigAgent.getStr("book.url")));
+                if (bookUrl.length() > 0 && (args.optBoolean("ximalaya", false) || ConfigAgent.getBool("book.enabled"))) {
+                    J.put(d, "ximalaya", DockerAuthAgent.fetchXimalayaStatus(bookUrl));
+                }
                 return J.ok("", d);
             }
         });
@@ -132,13 +138,18 @@ public final class AuthAgent {
                     }
                 } else {
                     String canon = canonicalSrc(app);
-                    if ("netease".equals(canon) || "qq".equals(canon) || "kuwo".equals(canon)) {
+                    if ("ximalaya".equals(canon)) {
+                        String bookBase = DockerAuthAgent.normBase(args.optString("url", ConfigAgent.getStr("book.url")));
+                        if (bookBase.length() > 0) {
+                            DockerAuthAgent.post(bookBase, "/api/ab/auth/logout", "");
+                        }
+                    } else if ("netease".equals(canon) || "qq".equals(canon) || "kuwo".equals(canon)) {
                         clearKeys(vals, canon);
                     } else {
                         J.put(vals, "auth." + canon + ".nick", "");
                         J.put(vals, "auth." + canon + ".uid", "");
                     }
-                    if (clearAgg && aggApi.length() > 0) {
+                    if (clearAgg && aggApi.length() > 0 && !"ximalaya".equals(canon)) {
                         DockerAuthAgent.clearAggCookies(aggApi, canon);
                     }
                 }

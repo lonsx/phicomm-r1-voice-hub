@@ -7,12 +7,15 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v45.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.45`（`hubCode=45`） | `6,953,807 B` | `ed5a98c93fbea1dd65e9dabbc60f82de` |
+| `EchoService_MOD_v46.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.46`（`hubCode=46`） | `6,960,199 B` | `c6bd6323ba2b78d3bf0198e99d4e7ba3` |
 | `Unisound_MOD_v12.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v12` | `31,216,563 B` | `0dd69a959ccf1b78dadc360edb7e476d` |
 | `R1Console_1.5.9.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.9`（`appCode=9`） | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
-## 更新内容摘要（截至 `v1.3.45` / `v12` / `v1.5.9`）
+## 更新内容摘要（截至 `v1.3.46` / `v12` / `v1.5.9`）
 
+- **喜马拉雅有声书扫码登录（`EchoService_MOD_v46` + `r1-ximalaya`）**：
+  - `r1-ximalaya` 新增 `/api/ab/qr/get`、`/api/ab/qr/state`、`/api/ab/auth/status` 与 `/api/ab/auth/logout`，扫码后 VIP 登录态持久化保存至容器 `/data/cookie.json`。
+  - `DockerAuthAgent`、`AuthAgent` 与 WebUI **分类 3 · 有声书** 新增 **「喜马拉雅扫码」** 按钮、实时登录态显示与退出登录入口。
 - **简化在线音乐 WebUI 配置（`EchoService_MOD_v45`）**：
   - 在 **分类 1 在线音乐** 下精简为单层双选：**「多容器 API」** 与 **「聚合音乐 API」**（移除外层二级切换）。
   - 在 **多容器 API** 模式下，平台容器地址留空并点击「网易云扫码」「QQ 扫码」「酷我扫码登录」时，默认自动走音箱设备直登通道；填入了容器地址则走 Docker API 扫码与接口。

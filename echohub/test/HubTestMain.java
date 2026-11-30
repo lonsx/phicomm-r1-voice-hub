@@ -625,6 +625,34 @@ public final class HubTestMain {
             ex.getResponseBody().write(b);
             ex.close();
         });
+        gmServer.createContext("/api/ab/qr/get", ex -> {
+            byte[] b = "{\"ok\":true,\"key\":\"XMKEY1\",\"qrId\":\"XMKEY1\",\"qr_base64\":\"iVBORw0KGgo=\"}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/api/ab/qr/state", ex -> {
+            byte[] b = "{\"ok\":true,\"state\":\"ok\",\"uid\":\"8899\",\"nick\":\"XmUser\",\"cookie\":\"1&_token=8899&abc\"}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/api/ab/auth/status", ex -> {
+            byte[] b = "{\"ok\":true,\"logged\":true,\"hasCookie\":true,\"uid\":\"8899\",\"nick\":\"XmUser\"}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/api/ab/auth/logout", ex -> {
+            byte[] b = "{\"ok\":true,\"logged\":false}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
         gmServer.start();
         try {
             String gmBase = "http://127.0.0.1:" + gmPort;
@@ -671,6 +699,27 @@ public final class HubTestMain {
             JSONObject ogm7 = readReply(in, "gm7");
             check("聚合模式 music.lyrics 拉取聚合歌词成功",
                     ogm7.optBoolean("ok") && ogm7.getJSONObject("data").optInt("count") == 1);
+
+            sendText(out, "{\"id\":\"xm1\",\"op\":\"auth.docker.qr.get\",\"args\":{\"app\":\"ximalaya\",\"url\":\"" + gmBase + "\"}}");
+            JSONObject oxm1 = readReply(in, "xm1");
+            check("喜马拉雅生成二维码 image", oxm1.optBoolean("ok")
+                    && oxm1.getJSONObject("data").optString("image", "").startsWith("data:image/png;base64,"));
+
+            sendText(out, "{\"id\":\"xm2\",\"op\":\"auth.docker.qr.state\",\"args\":{\"app\":\"ximalaya\",\"key\":\"XMKEY1\",\"url\":\"" + gmBase + "\"}}");
+            JSONObject oxm2 = readReply(in, "xm2");
+            check("喜马拉雅扫码轮询成功并返回 nick", oxm2.optBoolean("ok")
+                    && "ok".equals(oxm2.getJSONObject("data").optString("state"))
+                    && "XmUser".equals(oxm2.getJSONObject("data").optString("nick")));
+
+            sendText(out, "{\"id\":\"xm3\",\"op\":\"auth.status\",\"args\":{\"ximalaya\":true,\"bookUrl\":\"" + gmBase + "\"}}");
+            JSONObject oxm3 = readReply(in, "xm3");
+            check("auth.status 返回 ximalaya 已登录状态", oxm3.optBoolean("ok")
+                    && oxm3.getJSONObject("data").getJSONObject("ximalaya").optBoolean("logged"));
+
+            sendText(out, "{\"id\":\"xm4\",\"op\":\"auth.logout\",\"args\":{\"app\":\"ximalaya\",\"url\":\"" + gmBase + "\"}}");
+            JSONObject oxm4 = readReply(in, "xm4");
+            check("auth.logout 支持 ximalaya", oxm4.optBoolean("ok")
+                    && "ximalaya".equals(oxm4.getJSONObject("data").optString("app")));
 
             sendText(out, "{\"id\":\"gm8\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"music.online.mode\":\"device\",\"music.agg.api\":\"\"}}}");
             readReply(in, "gm8");

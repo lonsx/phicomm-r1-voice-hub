@@ -15,7 +15,7 @@
   - **三分类音源架构 + 双在线模式 + 原生聚合 API**：
     - **在线音乐**：仅保留 **多容器 API**（`r1-netease-api` + `r1-qq-api` + `r1-kuwo-api`；平台 URL 留空时点击「网易云扫码」「QQ 扫码」等按钮默认自动走音箱直登通道）与 **聚合音乐 API**（原生对接 `go-music-api` `/api/v1/*`，含多平台扫码写入 `cookies.json`、`/stream` 代理以及分平台操作「不适用」提示）；
     - **NAS 音乐**：独立 `Navidrome` 本地曲库配置与搜索优先开关；
-    - **有声书**：独立 `r1-ximalaya` 在线选集与断点续播。
+    - **有声书**：独立 `r1-ximalaya` 在线选集、断点续播与「喜马拉雅扫码」登录（VIP 凭证持久化在容器 `/data/cookie.json`）。
   - **硬件与智能家居集成**：20 多种氛围灯效（含音乐律动与开关机）、均衡器/低音增强/响度、蓝牙/DLNA/AirPlay 开关、闹钟、报时、Home Assistant 对话代理与和风天气（含新版 Ed25519 JWT 签名）。
   - **内置 Web ADB 控制台**：浏览器直接执行 Shell / 查看设备日志 / 安装管理。
 - **Android 手机端控制台（`R1Console`）**
@@ -75,7 +75,7 @@ r1-voice-hub/
 
 | 组件 | 版本 | 文件名 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.45` | `EchoService_MOD_v45.apk` | `6,953,807 B` | `ed5a98c93fbea1dd65e9dabbc60f82de` |
+| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.46` | `EchoService_MOD_v46.apk` | `6,960,199 B` | `c6bd6323ba2b78d3bf0198e99d4e7ba3` |
 | **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v12` | `Unisound_MOD_v12.apk` | `31,216,563 B` | `0dd69a959ccf1b78dadc360edb7e476d` |
 | **R1Console**（Android 手机伴侣 APP） | `v1.5.9` | `R1Console_1.5.9.apk` | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 

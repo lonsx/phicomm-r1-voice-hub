@@ -1175,6 +1175,29 @@ function caseAggregateModeAndQuickSources() {
   ok(!!mask && !!mask.querySelector('img'), '聚合模式下扫码同样弹出二维码 <img> 弹层');
 }
 
+function caseXimalayaQr() {
+  console.log('\n[19] 有声书：喜马拉雅扫码按钮与弹窗流程');
+  const ctxEmpty = boot({});
+  openMusicPage(ctxEmpty);
+  const btnEmpty = ctxEmpty.document.getElementById('abQrBtn');
+  ok(!!btnEmpty && (btnEmpty.textContent || '').trim() === '喜马拉雅扫码', '分类 3 有声书内存在「喜马拉雅扫码」按钮');
+  btnEmpty.click();
+  ctxEmpty.sandbox.__flush();
+  ok((ctxEmpty.backend.ops || []).indexOf('auth.docker.qr.get') < 0, '未填喜马拉雅地址时不发 auth.docker.qr.get');
+
+  const ctx = boot({ 'book.url': 'http://192.168.1.20:8091' });
+  openMusicPage(ctx);
+  ctx.sandbox.__flush();
+  const btn = ctx.document.getElementById('abQrBtn');
+  btn.click();
+  ctx.sandbox.__flush();
+  ok((ctx.backend.ops || []).indexOf('auth.docker.qr.get') >= 0, '填好地址点击「喜马拉雅扫码」发出 auth.docker.qr.get');
+  const mask = ctx.document.body.querySelector('.qrMask');
+  ok(!!mask && !!mask.querySelector('img'), '弹出喜马拉雅二维码 <img> 弹层');
+  const title = mask ? mask.querySelector('.qrTitle') : null;
+  ok(!!title && title.textContent.indexOf('喜马拉雅') >= 0, '弹层标题显示「喜马拉雅」');
+}
+
 /* ---------------------------------- 跑 ---------------------------------- */
 console.log('WebUI 结构断言（离线，不连设备）');
 console.log('源文件: ' + path.relative(ROOT, path.join(WEB, 'app.js')));
@@ -1184,7 +1207,8 @@ const CASES = [
   caseDockerQrRoute, caseDockerQrFail, caseDockerPingAndAuthStatus,
   caseModeToggleLive, caseSaveModes, caseQrLayerRenders, caseQrFallback,
   caseNoWrongWording, caseOrderLoad, caseSettingsEnhanced, caseMoreFeaturesSheet,
-  caseXiaofeiDeviceControls, caseUiFixesAndAdb, caseAggregateModeAndQuickSources
+  caseXiaofeiDeviceControls, caseUiFixesAndAdb, caseAggregateModeAndQuickSources,
+  caseXimalayaQr
 ];
 
 for (const c of CASES) {

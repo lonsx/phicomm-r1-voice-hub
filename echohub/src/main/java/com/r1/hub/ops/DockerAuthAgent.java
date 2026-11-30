@@ -68,6 +68,24 @@ public final class DockerAuthAgent {
                     return J.err("", "E_UPSTREAM", d.optString("note", "取二维码失败"), d);
                 }
 
+                if (isXimalayaApp(app)) {
+                    JSONObject q = get(base, "/api/ab/qr/get");
+                    String key = pick(q, "key", "qrId");
+                    String img = pick(q, "qr_base64", "img", "image");
+                    if (q != null && q.optBoolean("ok", false) && key.length() > 0 && img.length() > 0) {
+                        J.put(d, "key", key);
+                        J.put(d, "qrsig", key);
+                        J.put(d, "protocol", "ximalaya");
+                        attachQrImage(d, img);
+                        J.put(d, "note", "喜马拉雅二维码已就绪，请用手机 App 扫码确认");
+                        return J.ok("", d);
+                    }
+                    J.put(d, "note", q == null
+                            ? ("无法连接喜马拉雅服务 " + base)
+                            : q.optString("msg", q.optString("error", "获取喜马拉雅二维码失败，请检查 r1-ximalaya 版本")));
+                    return J.err("", "E_UPSTREAM", d.optString("note", "取二维码失败"), d);
+                }
+
                 if (isQqApp(app)) {
                     String loginType = "wx".equalsIgnoreCase(app) ? "wx" : "qq";
                     JSONObject q = get(base, "/login/qrcode/" + loginType);
@@ -159,6 +177,28 @@ public final class DockerAuthAgent {
                     return J.ok("", d);
                 }
 
+                if (isXimalayaApp(app)) {
+                    JSONObject q = get(base, "/api/ab/qr/state?key=" + enc(key));
+                    if (q == null) {
+                        J.put(d, "state", "pending");
+                        J.put(d, "note", "喜马拉雅服务暂时未应答，稍后重试");
+                        return J.ok("", d);
+                    }
+                    String st = q.optString("state", "pending");
+                    J.put(d, "state", st);
+                    String msg = q.optString("msg", "");
+                    if (msg.length() > 0) J.put(d, "msg", msg);
+                    String nick = q.optString("nick", "");
+                    String uid = q.optString("uid", "");
+                    if (nick.length() > 0) J.put(d, "nick", nick);
+                    if (uid.length() > 0) J.put(d, "uid", uid);
+                    if ("ok".equals(st)) {
+                        String cookie = q.optString("cookie", "");
+                        if (cookie.length() > 0) J.put(d, "cookie", cookie);
+                    }
+                    return J.ok("", d);
+                }
+
                 if (isQqApp(app)) {
                     String loginType = "wx".equalsIgnoreCase(app) ? "wx" : "qq";
                     JSONObject q = get(base, "/login/qrcode/" + loginType
@@ -246,13 +286,14 @@ public final class DockerAuthAgent {
                     }
                     return J.ok("", d);
                 }
-                if ("kuwo".equalsIgnoreCase(app)) {
+                if ("kuwo".equalsIgnoreCase(app) || isXimalayaApp(app)) {
                     JSONObject h = get(base, "/health");
                     boolean ok = h != null && h.optBoolean("ok", true);
+                    boolean isXm = isXimalayaApp(app);
                     J.put(d, "reachable", Boolean.valueOf(ok));
-                    J.put(d, "qr_supported", Boolean.FALSE);
+                    J.put(d, "qr_supported", Boolean.valueOf(isXm && ok));
                     if (!ok) {
-                        J.put(d, "note", "连不上酷我服务 " + base);
+                        J.put(d, "note", (isXm ? "连不上喜马拉雅服务 " : "连不上酷我服务 ") + base);
                         return J.err("", "E_UPSTREAM", "连不上 " + base, d);
                     }
                     return J.ok("", d);
@@ -277,6 +318,26 @@ public final class DockerAuthAgent {
 
     private static boolean isQqApp(String app) {
         return "qq".equalsIgnoreCase(app) || "qqmusic".equalsIgnoreCase(app) || "wx".equalsIgnoreCase(app);
+    }
+
+    private static boolean isXimalayaApp(String app) {
+        return "ximalaya".equalsIgnoreCase(app) || "xmly".equalsIgnoreCase(app) || "book".equalsIgnoreCase(app);
+    }
+
+    static JSONObject fetchXimalayaStatus(String base) {
+        JSONObject row = J.obj();
+        JSONObject st = get(base, "/api/ab/auth/status");
+        if (st == null) {
+            J.put(row, "reachable", Boolean.FALSE);
+            J.put(row, "logged", Boolean.FALSE);
+            return row;
+        }
+        J.put(row, "reachable", Boolean.TRUE);
+        J.put(row, "logged", Boolean.valueOf(st.optBoolean("logged", false)));
+        J.put(row, "hasCookie", Boolean.valueOf(st.optBoolean("hasCookie", false)));
+        J.put(row, "uid", st.optString("uid", ""));
+        J.put(row, "nick", st.optString("nick", ""));
+        return row;
     }
 
     private static boolean isGoMusic(String app, JSONObject args) {

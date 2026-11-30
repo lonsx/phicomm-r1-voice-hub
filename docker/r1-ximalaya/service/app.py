@@ -41,7 +41,10 @@ UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
 
 DATA_DIR.mkdir(parents=True, exist_ok=True)
 PROGRESS_FILE = DATA_DIR / "progress.json"
+COOKIE_FILE = DATA_DIR / "cookie.json"
 
+# qrId -> (created_monotonic, {cookie_name: cookie_val})
+_QR_SESSIONS: Dict[str, tuple] = {}
 # trackId -> (expire_monotonic, {"url": str, "title": str, "duration": int})
 _TRACK_CACHE: Dict[str, tuple] = {}
 _TRACK_CACHE_TTL = 1800.0
@@ -63,10 +66,42 @@ def _clean_text(s: Any) -> str:
     return re.sub(r"<[^>]+>", "", txt).strip()
 
 
+def _load_cookie_info() -> Dict[str, Any]:
+    if COOKIE_FILE.exists():
+        try:
+            d = json.loads(COOKIE_FILE.read_text("utf-8"))
+            if isinstance(d, dict) and str(d.get("cookie") or "").strip():
+                return d
+        except Exception:
+            pass
+    if XMLY_COOKIE:
+        return {"cookie": XMLY_COOKIE, "uid": "", "nick": "", "source": "env"}
+    return {"cookie": "", "uid": "", "nick": "", "source": ""}
+
+
+def _save_cookie_info(cookie: str, uid: str = "", nick: str = "", source: str = "qr") -> None:
+    tmp = DATA_DIR / "cookie.json.tmp"
+    payload = {
+        "cookie": cookie.strip(),
+        "uid": str(uid or "").strip(),
+        "nick": str(nick or "").strip(),
+        "source": source if cookie.strip() else "",
+        "ts": int(time.time()),
+    }
+    tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), "utf-8")
+    tmp.replace(COOKIE_FILE)
+    _TRACK_CACHE.clear()
+
+
+def _get_active_cookie() -> str:
+    return str(_load_cookie_info().get("cookie") or "").strip()
+
+
 def _xmly_headers(referer: str = "https://www.ximalaya.com/") -> Dict[str, str]:
     h = {"User-Agent": UA, "Referer": referer}
-    if XMLY_COOKIE:
-        h["Cookie"] = XMLY_COOKIE
+    c = _get_active_cookie()
+    if c:
+        h["Cookie"] = c
     return h
 
 
@@ -153,7 +188,7 @@ async def _resolve_track_url(track_id: str) -> Optional[str]:
                 return play
 
         # 带 Cookie 时尝试新版音频接口作为备胎
-        if XMLY_COOKIE:
+        if _get_active_cookie():
             r2 = await client.get(
                 f"https://www.ximalaya.com/revision/play/v1/audio?id={track_id}&ptype=1",
                 headers=_xmly_headers(),
@@ -427,6 +462,113 @@ async def ab_resume():
     return {"ok": True, "latest": prog.get("_latest")}
 
 
+@app.get("/api/ab/qr/get")
+async def ab_qr_get():
+    url = "https://passport.ximalaya.com/web/qrCode/gen?level=L"
+    try:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+            resp = await client.get(url, headers={"User-Agent": UA, "Referer": "https://www.ximalaya.com/"})
+            resp.raise_for_status()
+            data = resp.json()
+    except Exception as e:
+        log.warning("ab/qr/get failed: %s", e)
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
+
+    qr_id = str(data.get("qrId") or "").strip()
+    img = str(data.get("img") or "").strip()
+    if data.get("ret") != 0 or not qr_id or not img:
+        return JSONResponse(
+            {"ok": False, "ret": data.get("ret"), "msg": data.get("msg") or "生成喜马拉雅二维码失败"},
+            status_code=502,
+        )
+
+    now = time.monotonic()
+    for k in [k for k, v in _QR_SESSIONS.items() if now - v[0] > 600]:
+        _QR_SESSIONS.pop(k, None)
+    _QR_SESSIONS[qr_id] = (now, dict(resp.cookies))
+    return {"ok": True, "key": qr_id, "qrId": qr_id, "qr_base64": img}
+
+
+@app.get("/api/ab/qr/state")
+async def ab_qr_state(key: str = Query(""), qrId: str = Query("")):
+    qid = (key or qrId).strip()
+    if not qid:
+        return JSONResponse({"ok": False, "state": "error", "msg": "缺少 key/qrId"}, status_code=400)
+
+    sess = _QR_SESSIONS.get(qid)
+    jar: Dict[str, str] = dict(sess[1]) if sess else {}
+    ts = int(time.time() * 1000)
+    url = f"https://passport.ximalaya.com/web/qrCode/check/{quote(qid)}/{ts}"
+    try:
+        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+            resp = await client.get(
+                url,
+                headers={"User-Agent": UA, "Referer": "https://www.ximalaya.com/"},
+                cookies=jar,
+            )
+            resp.raise_for_status()
+            data = resp.json()
+            for ck, cv in resp.cookies.items():
+                jar[ck] = cv
+            if qid in _QR_SESSIONS:
+                _QR_SESSIONS[qid] = (_QR_SESSIONS[qid][0], jar)
+
+            ret = data.get("ret")
+            msg = str(data.get("msg") or "").strip()
+            has_token = any("token" in k.lower() for k in jar.keys())
+            if ret == 0 and (has_token or jar):
+                cookie_str = "; ".join(f"{k}={v}" for k, v in jar.items())
+                uid = ""
+                nick = ""
+                tok = jar.get("1&_token", "")
+                if "&" in tok:
+                    uid = tok.split("&", 1)[0]
+                try:
+                    uinfo = await client.get(
+                        "https://www.ximalaya.com/revision/my/getCurrentUserInfo",
+                        headers={"User-Agent": UA, "Referer": "https://www.ximalaya.com/", "Cookie": cookie_str},
+                    )
+                    if uinfo.status_code == 200:
+                        ud = uinfo.json().get("data") or {}
+                        if isinstance(ud, dict):
+                            uid = str(ud.get("uid") or uid).strip()
+                            nick = str(ud.get("nickName") or ud.get("nickname") or "").strip()
+                except Exception:
+                    pass
+                _save_cookie_info(cookie_str, uid=uid, nick=nick, source="qr")
+                _QR_SESSIONS.pop(qid, None)
+                return {"ok": True, "state": "ok", "uid": uid, "nick": nick, "cookie": cookie_str}
+
+            if ret == 32000:
+                return {"ok": True, "state": "pending", "ret": ret, "msg": msg or "等待扫码"}
+            if ret == 32002 or (ret == 0 and data.get("status") == 1):
+                return {"ok": True, "state": "scanned", "ret": ret, "msg": msg or "已扫码，请在手机确认"}
+            return {"ok": True, "state": "expired", "ret": ret, "msg": msg or "二维码已失效"}
+    except Exception as e:
+        log.warning("ab/qr/state failed qid=%s: %s", qid, e)
+        return {"ok": True, "state": "pending", "msg": str(e)}
+
+
+@app.get("/api/ab/auth/status")
+async def ab_auth_status():
+    info = _load_cookie_info()
+    has = bool(str(info.get("cookie") or "").strip())
+    return {
+        "ok": True,
+        "logged": has,
+        "hasCookie": has,
+        "uid": str(info.get("uid") or ""),
+        "nick": str(info.get("nick") or ""),
+        "source": str(info.get("source") or ""),
+    }
+
+
+@app.api_route("/api/ab/auth/logout", methods=["GET", "POST"])
+async def ab_auth_logout():
+    _save_cookie_info("", uid="", nick="", source="")
+    return {"ok": True, "logged": False}
+
+
 @app.get("/health")
 async def health():
     return {
@@ -434,4 +576,5 @@ async def health():
         "service": "r1-ximalaya",
         "proxy_audio": PROXY_AUDIO,
         "local_books": len(_scan_local_books()),
+        "logged": bool(_get_active_cookie()),
     }

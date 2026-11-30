@@ -2849,10 +2849,44 @@
 
     var abBtnRow = el('div', 'row2');
     var abTest = el('button', 'btn ghost', '测试连通性');
+    var abQr = el('button', 'btn ghost', '喜马拉雅扫码');
+    abQr.id = 'abQrBtn';
     abBtnRow.appendChild(abTest);
+    abBtnRow.appendChild(abQr);
     ab.appendChild(abBtnRow);
+    var abAuthBar = el('div', 'row2');
+    abAuthBar.style.marginTop = '6px';
+    var abAuthTxt = el('span', 'hint', '');
+    abAuthTxt.id = 'auth-st-ximalaya';
+    var abLogoutBtn = el('button', 'btn ghost mini', '退出登录');
+    abLogoutBtn.style.display = 'none';
+    abLogoutBtn.onclick = function () {
+      abLogoutBtn.disabled = true;
+      send('auth.logout', { app: 'ximalaya', url: abUrl.value }, function (ok) {
+        abLogoutBtn.disabled = false;
+        if (ok) {
+          toast('已清除喜马拉雅登录态');
+          refreshAuthStatus();
+        }
+      });
+    };
+    abAuthBar.appendChild(abAuthTxt);
+    abAuthBar.appendChild(abLogoutBtn);
+    ab.appendChild(abAuthBar);
     var abOut = el('div', 'hint', '');
     ab.appendChild(abOut);
+    abQr.onclick = function () {
+      var u = String(abUrl.value || '').replace(/\s/g, '');
+      if (!u) {
+        abOut.textContent = '请先填写喜马拉雅服务地址（r1-ximalaya）';
+        abOut.className = 'hint eff warn';
+        toast('请先填写喜马拉雅服务地址');
+        return;
+      }
+      saveCfg({ 'book.url': abUrl.value }, null, function () {
+        startDockerQr('ximalaya', function () { return abUrl.value; }, abQr, abOut, 'ximalaya');
+      });
+    };
     abTest.onclick = function () {
       abTest.disabled = true;
       abOut.textContent = '正在测试…';
@@ -3073,6 +3107,10 @@
     function refreshAuthStatus() {
       var stArgs = { agg: currentOnlineMode() === 'docker_agg' || !!aggUrlIn.value };
       if (aggUrlIn.value) stArgs.aggUrl = aggUrlIn.value;
+      if (abUrl.value) {
+        stArgs.ximalaya = true;
+        stArgs.bookUrl = abUrl.value;
+      }
       send('auth.status', stArgs, function (ok, d) {
         if (!ok || !d) return;
         var keys = ['netease', 'qq', 'kuwo'];
@@ -3090,6 +3128,17 @@
           }
         }
         renderAggAuthList(d.agg || null);
+        var xm = d.ximalaya;
+        if (xm && xm.logged) {
+          abAuthTxt.textContent = '已登录' + (xm.nick ? '：' + xm.nick : (xm.uid ? '（' + xm.uid + '）' : '（Cookie 有效）'));
+          abLogoutBtn.style.display = '';
+        } else if (abUrl.value) {
+          abAuthTxt.textContent = '未登录（免费专辑可直接收听，VIP 需扫码）';
+          abLogoutBtn.style.display = 'none';
+        } else {
+          abAuthTxt.textContent = '';
+          abLogoutBtn.style.display = 'none';
+        }
       });
     }
     refreshAuthStatus();
@@ -3178,6 +3227,7 @@
       if (a === 'kugou') return '酷狗音乐';
       if (a === 'soda') return '汽水音乐';
       if (a === 'bilibili') return '哔哩哔哩';
+      if (a === 'ximalaya' || a === 'xmly' || a === 'book') return '喜马拉雅';
       return 'QQ 音乐';
     }
 
@@ -3250,6 +3300,9 @@
           ? ('已向聚合音乐服务请求扫码，但未返回二维码。<br>'
             + '请检查：① <code>go-music-api</code> 地址是否可达；② 服务版本是否支持该平台扫码。<br><br>'
             + '也可在顶部切回<b>多容器 API</b>，平台地址留空即可走直登扫码。')
+          : protocol === 'ximalaya'
+          ? ('已向 <code>r1-ximalaya</code> 服务请求扫码，但未返回二维码。<br>'
+            + '请检查：① 喜马拉雅服务地址是否可达；② <code>r1-ximalaya</code> 是否已更新至支持 <code>/api/ab/qr/get</code> 的版本。')
           : ('已按「在线音源服务」方式去取二维码，但服务没有返回。<br>' +
             '请检查：① 服务地址是否可达；② 该 docker 版是否支持扫码接口<br>' +
             '（<code>/login/qr/key</code>、<code>/login/qrcode/qq</code>）。<br><br>' +
