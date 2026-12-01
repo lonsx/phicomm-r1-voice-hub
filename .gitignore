@@ -8,4 +8,3 @@ __pycache__/
 orig_apks/
 tools/vendor/
 releases/*.apk
-releases/*.tar.gz
