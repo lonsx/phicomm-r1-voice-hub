@@ -90,7 +90,7 @@ python3 tools/janus_pack_v2.py --dex "$FRONT" --apk "$ORIG_APK" \
     --require-class com.phicomm.speaker.device.custom.handler.PhicommReminderHandler \
     --require-class com.phicomm.speaker.device.custom.handler.PhicommMusicScheduleHandler \
     --require-class com.phicomm.speaker.device.custom.handler.PhicommExternalMusicHandler \
-    --out releases/Unisound_MOD_v12.apk
+    --out releases/Unisound_MOD_v15.apk
 
 echo
 echo "== 完成 =="

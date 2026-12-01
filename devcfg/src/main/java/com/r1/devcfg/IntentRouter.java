@@ -70,35 +70,35 @@ final class IntentRouter {
 
     private static final String NUM_CHARS = "\\d一二两三四五六七八九十百半";
 
-    private static final Pattern P_EXIT_1 = Pattern.compile("(?:退出|退下)(?!(?:播放|音乐|歌)).{0,4}$");
-    private static final Pattern P_EXIT_2 = Pattern.compile("(?:结束|退出)(?:对话|聊天)|^(?:再见|拜拜|闭嘴)$|^没(?:有)?叫你.{0,3}$");
+    private static final Pattern P_EXIT_1 = Pattern.compile("^(?:请|我要|好了)?(?:退出|退下)(?!(?:播放|音乐|歌|休眠)).{0,3}$");
+    private static final Pattern P_EXIT_2 = Pattern.compile("^(?:请|我要|好了)?(?:结束|退出)(?:对话|聊天)(?:吧)?$|^(?:再见|拜拜|闭嘴)$|^没(?:有)?叫你.{0,3}$");
 
-    private static final Pattern P_ALARM_DISMISS = Pattern.compile("(?:关闭|停止|取消|关掉)闹钟|^别响了$");
-    private static final Pattern P_STOP = Pattern.compile("(?:退出|停止|关闭|结束)播放|^停止$|^别唱了$|^闭声$");
-    private static final Pattern P_PAUSE = Pattern.compile("暂停");
-    private static final Pattern P_RESUME = Pattern.compile("(?:继续|恢复).{0,2}(?:播放|播)");
-    private static final Pattern P_NEXT = Pattern.compile("(?:下一首|换一首|下一曲|切歌)");
-    private static final Pattern P_PREV = Pattern.compile("(?:上一首|前一首|上一曲)");
+    private static final Pattern P_ALARM_DISMISS = Pattern.compile("^(?:请|帮我|给我)?(?:关闭|停止|取消|关掉)闹钟(?:吧)?$|^别响了$");
+    private static final Pattern P_STOP = Pattern.compile("^(?:请|帮我|给我|把(?:当前)?(?:音乐|歌|歌曲))?(?:退出|停止|关闭|结束)播放(?:音乐|歌曲|吧|了)?$|^停止(?:吧)?$|^别唱了$|^闭声$");
+    private static final Pattern P_PAUSE = Pattern.compile("^(?:请|帮我|给我|先)?(?:把(?:当前)?(?:音乐|歌|歌曲|播放))?暂停(?:播放|音乐|歌曲|一下|吧|了)?$|^暂停(?:播放|音乐|歌曲|一下|吧)?$");
+    private static final Pattern P_RESUME = Pattern.compile("^(?:请|帮我|给我)?(?:继续|恢复).{0,2}(?:播放|播)(?:音乐|歌曲|吧)?$|^继续(?:播|播放|吧)?$");
+    private static final Pattern P_NEXT = Pattern.compile("^(?:请|帮我|给我|播放|放|换|切|来)?(?:下一首|换一首|下一曲|切歌|切一首)(?:吧|歌)?$");
+    private static final Pattern P_PREV = Pattern.compile("^(?:请|帮我|给我|播放|放|换|切|来)?(?:上一首|前一首|上一曲|回到上一首)(?:吧|歌)?$");
 
-    private static final Pattern P_SET_VOL = Pattern.compile("(?:音量|声音)(?:调[到成至]|设[为定到]?|[到成至])(\\d{1,3}|[一二两三四五六七八九十百]{1,4})%?$|^(?:把)?(?:音量|声音)(\\d{1,3})%?$");
-    private static final Pattern P_VOL_UP = Pattern.compile("(?:声音大一点|增大音量|调大音量|大声点|大点声|大声|调大|大一点|放大音量|放大点|音量.{0,3}(?:放大|调大|大点|大))");
-    private static final Pattern P_VOL_DOWN = Pattern.compile("(?:声音小一点|减小音量|调小音量|小声点|小点声|小声|调小|小一点|调低|放小|音量.{0,3}(?:放小|调小|调低|小点|小|低))");
-    private static final Pattern P_SEEK_REL = Pattern.compile("(快进|快退)([" + NUM_CHARS + "]{1,3})(?:个)?(分钟|分|秒钟|秒)");
-    private static final Pattern P_SEEK_ABS = Pattern.compile("(?:从|跳到|定位到)([" + NUM_CHARS + "]{1,3})(?:个)?(分钟|分|小时)(?:([" + NUM_CHARS + "]{1,2})秒)?(?:开始)?(?:播放|听)?");
-    private static final Pattern P_PLAYER_INFO = Pattern.compile("(?:查询|查看)?播放信息|这是什么歌|当前(?:正在)?播放什么|现在(?:放|播)的?什么歌|谁唱的");
-    private static final Pattern P_TIME_REPORT = Pattern.compile("(打开|开启|启用|关闭|关掉|停用)(?:语音|整点)报时");
-    private static final Pattern P_SOURCE_SWITCH = Pattern.compile("切换(?:到|为|成)?(QQ音乐|qq音乐|网易云?音乐|酷我音乐|本地音乐|NAS音乐|nas音乐)|(?:音源|音乐源)(?:切|换)(?:成|到|为)?(QQ|qq|网易云?|酷我|本地)");
-    private static final Pattern P_NEWS_NEXT = Pattern.compile("下一条(?:新闻)?|换一条新闻");
-    private static final Pattern P_NEWS_PREV = Pattern.compile("上一条(?:新闻)?|前一条新闻");
-    private static final Pattern P_NEWS_PLAY = Pattern.compile("^(?:帮我|给我)?(?:播放|播报|听|来点|查一下)?(.{0,8}?)(?:新闻热点|热点新闻|今日新闻|最新新闻|新闻)$");
-    private static final Pattern P_RADIO_STATION = Pattern.compile("(中国之声|经济之声|音乐之声|文艺之声)");
+    private static final Pattern P_SET_VOL = Pattern.compile("^(?:请|帮我|给我|把)?(?:音量|声音)(?:调[到成至]|设[为定到]?|[到成至])(\\d{1,3}|[一二两三四五六七八九十百]{1,4})%?$|^(?:把)?(?:音量|声音)(\\d{1,3})%?$");
+    private static final Pattern P_VOL_UP = Pattern.compile("^(?:请|帮我|给我|把)?(?:音量|声音)(?:调大|放大|增大|升高|大一点|大点)(?:一点|一些|点|吧)?$|^(?:增大音量|调大音量|放大音量|声音大一点|大声一点|大声点|大点声|音量大点|音量大|声音大)(?:吧)?$");
+    private static final Pattern P_VOL_DOWN = Pattern.compile("^(?:请|帮我|给我|把)?(?:音量|声音)(?:调小|放小|减小|调低|降低|小一点|小点|低一点|低点)(?:一点|一些|点|吧)?$|^(?:减小音量|调小音量|放小音量|调低音量|声音小一点|小声一点|小声点|小点声|音量小点|音量小|声音小)(?:吧)?$");
+    private static final Pattern P_SEEK_REL = Pattern.compile("^(?:请|帮我|把(?:当前)?(?:音乐|歌))?(快进|快退)([" + NUM_CHARS + "]{1,3})(?:个)?(分钟|分|秒钟|秒)(?:吧)?$");
+    private static final Pattern P_SEEK_ABS = Pattern.compile("^(?:请|帮我)?(?:从|跳到|定位到)([" + NUM_CHARS + "]{1,3})(?:个)?(分钟|分|小时)(?:([" + NUM_CHARS + "]{1,2})秒)?(?:开始)?(?:播放|听)?(?:吧)?$");
+    private static final Pattern P_PLAYER_INFO = Pattern.compile("^(?:请)?(?:查询|查看)?播放信息$|^(?:请问)?这是什么歌$|^(?:请问)?当前(?:正在)?播放什么$|^(?:请问)?现在(?:放|播)的?什么歌$|^谁唱的$");
+    private static final Pattern P_TIME_REPORT = Pattern.compile("^(?:请|帮我)?(打开|开启|启用|关闭|关掉|停用)(?:语音|整点)报时(?:吧)?$");
+    private static final Pattern P_SOURCE_SWITCH = Pattern.compile("^(?:请|帮我)?切换(?:到|为|成)?(QQ音乐|qq音乐|网易云?音乐|酷我音乐|本地音乐|NAS音乐|nas音乐)(?:吧)?$|^(?:请|帮我)?(?:把)?(?:音源|音乐源)(?:切|换)(?:成|到|为)?(QQ|qq|网易云?|酷我|本地)(?:吧)?$");
+    private static final Pattern P_NEWS_NEXT = Pattern.compile("^(?:请|帮我|给我)?(?:下一条(?:新闻)?|换一条新闻)(?:吧)?$");
+    private static final Pattern P_NEWS_PREV = Pattern.compile("^(?:请|帮我|给我)?(?:上一条(?:新闻)?|前一条新闻)(?:吧)?$");
+    private static final Pattern P_NEWS_PLAY = Pattern.compile("^(?:帮我|给我)?(?:播放|播报|听|来点)(.{0,8}?)(?:新闻热点|热点新闻|今日新闻|最新新闻|新闻)$|^(?:新闻热点|热点新闻|今日新闻|最新新闻)$");
+    private static final Pattern P_RADIO_STATION = Pattern.compile("^(?:帮我|给我|请)?(?:打开|收听|播放|放|听)(?:一下)?(中国之声|经济之声|音乐之声|文艺之声)(?:电台|广播)?(?:吧)?$|^(中国之声|经济之声|音乐之声|文艺之声)$");
 
-    private static final Pattern P_TIME = Pattern.compile("(?:几点了|现在几点|现在时间|几点钟)");
+    private static final Pattern P_TIME = Pattern.compile("^(?:请问)?(?:现在)?(?:几点了|现在几点|现在时间|几点钟)(?:啊|呀|了|吗)?$");
 
-    private static final Pattern P_SLEEP_CANCEL = Pattern.compile("(?:取消|关闭|清除)(?:睡眠)?定时");
+    private static final Pattern P_SLEEP_CANCEL = Pattern.compile("^(?:请|帮我)?(?:取消|关闭|清除)(?:睡眠)?定时(?:吧)?$");
     private static final Pattern P_SLEEP_SET = Pattern.compile(
-            "([" + NUM_CHARS + "]{1,3})(?:个)?(分钟|小时)(?:之|以)?后(?:关闭|停止|停播|关机|睡眠|休息|定时)|"
-                    + "定时([" + NUM_CHARS + "]{1,3})(?:个)?(分钟|小时)");
+            "^(?:请|帮我)?([" + NUM_CHARS + "]{1,3})(?:个)?(分钟|小时)(?:之|以)?后(?:关闭|停止|停播|关机|睡眠|休息|定时)(?:播放)?(?:吧)?$|"
+                    + "^(?:请|帮我)?定时([" + NUM_CHARS + "]{1,3})(?:个)?(分钟|小时)(?:吧)?$");
 
     private static final Pattern P_REMIND_REL_MIN = Pattern.compile(
             "(?:([" + NUM_CHARS + "]{1,3})分钟|半(?:个)?小时)(?:之|以)?后提醒我?(.*)");
@@ -118,18 +118,31 @@ final class IntentRouter {
             "氛围灯|音箱灯|灯效|灯光|彩灯|呼吸灯|彩虹灯|流光|跑马灯|极光|律动|"
                     + "^(?:打开|开启|关闭|关掉|熄灭)?(?:开|关)灯$");
     private static final Pattern P_LIGHT_BRIGHTNESS = Pattern.compile("(?:灯光|氛围灯|灯)?亮度.{0,4}?([" + NUM_CHARS + "]{1,4})%?");
-    private static final Pattern P_WEATHER = Pattern.compile("(?:天气|气温|温度|预报|下雨|下雪|带伞|几度)");
+    private static final Pattern P_WEATHER = Pattern.compile("(?:天气|气温|预报|下雨|下雪|带伞|几度|多少度|冷不冷|热不热|(?:今天|明天|后天|现在|最近|室外|外面).*温度)");
+    private static final Pattern P_NON_WEATHER_TEMP = Pattern.compile("人体|体温|水温|显卡|CPU|处理器|电脑|电池|空调|冰箱|烤箱|发烧|摄氏|华氏");
 
     private static final Pattern P_MUSIC_RANDOM = Pattern.compile(
             "^(?:随机|随便|随).{0,4}(?:播|放|听|来)|^唱[个首]歌|^来(?:点|首|一首)?(?:音乐|歌曲)|"
                     + "^播放(?:音乐|歌曲)|^(?:来|放)首?[个]?歌(?:曲)?$|^点歌$|^放歌$");
-    private static final Pattern P_MUSIC_QUERY = Pattern.compile(
-            "^(?:我想听|我想|给我放|帮我放|放一下|播放|放首|放|来首|来|听|唱首|唱个|唱)(.{1,25}?)(?:这首歌|的歌|的歌声|的歌曲|的音乐|歌曲|音乐|专辑)?$");
+    private static final Pattern P_MUSIC_QUERY_EXPLICIT = Pattern.compile(
+            "^(?:我想听|我想唱|我想放|给我放|帮我放|请放|放一下|播放|放一首|放首|来一首|来首|点一首|点首|唱一首|唱首|唱个)(.{1,25}?)(?:这首歌|的歌|的歌声|的歌曲|的音乐|歌曲|音乐|专辑)?$");
+    private static final Pattern P_MUSIC_QUERY_WITH_SUFFIX = Pattern.compile(
+            "^(?:放|来|听|唱)(.{1,25}?)(?:这首歌|的歌|的歌声|的歌曲|的音乐|歌曲|音乐|专辑)$");
+    private static final Pattern P_MUSIC_LISTEN_SHORT = Pattern.compile("^听(.{1,12})$");
+    private static final Pattern P_LISTEN_NOT_MUSIC = Pattern.compile("^(?:说|起来|见|到|懂|不懂|不清|我说|你|他|她|讲|课|写)");
     private static final Pattern P_MUSIC_NOUN = Pattern.compile(
             "^([\\u4e00-\\u9fa5A-Za-z0-9 ]{2,12}?)(?:的)?(?:歌|歌曲|音乐)$");
-    private static final Pattern P_NON_MUSIC = Pattern.compile("故事|笑话|段子|新闻|天气|古诗|诗歌|百科|怎么|为什么|什么意思");
+    private static final Pattern P_NON_MUSIC = Pattern.compile(
+            "故事|笑话|段子|新闻|天气|古诗|诗歌|百科|怎么|为什么|为啥|是什么|什么是|什么叫|什么意思|是谁|谁是|有哪些|有什么|多少|哪里|在哪|如何|原理|区别|介绍|科普|吗$|呢$|么$");
+    private static final Pattern P_META_QUESTION = Pattern.compile(
+            "是什么|什么是|什么叫|什么意思|为什么|为啥|怎么回事|怎么用|怎么办|怎么设置|怎么开启|怎么打开|怎么关闭|怎样|如何|"
+                    + "原理|区别|含义|解释|介绍|科普|是不是|能不能|可不可以|有没有|有哪些|有什么|谁是|是谁|哪个|多少|多大|多高|多长|多远|"
+                    + "吗$|呢$|么$");
+    private static final Pattern P_BOOK_CMD = Pattern.compile(
+            "^听书.*|^(?:请|帮我|给我)?(?:我想听|想听|播放|播|放|听|来一本|来一集|查|搜|找).*(?:有声书|喜马拉雅)");
 
-    private static final Pattern P_LLM_CMD = Pattern.compile("\\[CMD:([a-zA-Z_]+)(?:\\|([^\\]]*))?\\]");
+    // 指令标签仅在回复最前面才视为可控动作（避免大模型正文科普 "[CMD:...]" 时误执行）
+    private static final Pattern P_LLM_CMD = Pattern.compile("^\\s*\\[CMD:([a-zA-Z_]+)(?:\\|([^\\]]*))?\\]");
 
     private static final Map<String, String> COLOR_HEX = new LinkedHashMap<String, String>();
     static {
@@ -159,18 +172,25 @@ final class IntentRouter {
         return decideAt(rawText, hasHaConfig, false, now);
     }
 
+    private static final Pattern P_WEATHER_META_EXCLUDE = Pattern.compile("是什么|什么是|什么叫|什么意思|为什么|为啥|原理|区别|介绍|科普|怎么形成|怎么预测");
+
+    private static boolean isMetaQuestion(String t) {
+        return P_META_QUESTION.matcher(t).find();
+    }
+
+    /** 普通问答禁止大模型借 [CMD:...] 回流执行设备动作。 */
+    static boolean allowsLlmDeviceCommand(String rawText) {
+        String t = normalize(rawText);
+        return !t.isEmpty() && !isMetaQuestion(t);
+    }
+
     static Decision decideAt(String rawText, boolean hasHaConfig, boolean hasWeatherConfig, Calendar now) {
         String t = normalize(rawText);
         if (t.isEmpty()) {
             return new Decision(Route.FALLBACK, "", "", "", null, true);
         }
 
-        // 1. 退出对话
-        if (P_EXIT_1.matcher(t).find() || P_EXIT_2.matcher(t).find()) {
-            return new Decision(Route.LOCAL_ACTION, "exit_chat", "", "好的，有需要随时叫我", null, false);
-        }
-
-        // 2. 睡眠定时 / 闹钟提醒 / 查时间（优先于“停止播放”，避免“30分钟后停止播放”被立即停播拦截）
+        // 1. 睡眠定时 / 闹钟提醒 / 查时间 / 播放信息（优先且形态明确）
         Decision sleep = matchSleepTimer(t);
         if (sleep != null) return sleep;
 
@@ -184,113 +204,131 @@ final class IntentRouter {
             return new Decision(Route.REPLY, "", "", "现在是" + h + "点" + minStr + "分", null, false);
         }
 
-        // 3. 闹钟关闭 / 播控 / 音量
-        if (P_ALARM_DISMISS.matcher(t).find()) {
-            return new Decision(Route.LOCAL_ACTION, "alarm_dismiss", "", "闹钟已关闭", null, false);
-        }
-        if (P_STOP.matcher(t).find()) {
-            return new Decision(Route.LOCAL_ACTION, "stop", "", "已停止播放", null, false);
-        }
-        if (P_PAUSE.matcher(t).find()) {
-            return new Decision(Route.LOCAL_ACTION, "pause", "", "已暂停播放", null, false);
-        }
-        if (P_RESUME.matcher(t).find()) {
-            return new Decision(Route.LOCAL_ACTION, "resume", "", "已恢复播放", null, false);
-        }
-        if (P_NEXT.matcher(t).find()) {
-            return new Decision(Route.LOCAL_ACTION, "next", "", "已切换到下一首", null, false);
-        }
-        if (P_PREV.matcher(t).find()) {
-            return new Decision(Route.LOCAL_ACTION, "prev", "", "已切换到上一首", null, false);
-        }
-
-        if (P_VOL_UP.matcher(t).find()) {
-            return new Decision(Route.LOCAL_ACTION, "volume_up", "", "音量已调大", null, false);
-        }
-        if (P_VOL_DOWN.matcher(t).find()) {
-            return new Decision(Route.LOCAL_ACTION, "volume_down", "", "音量已调小", null, false);
-        }
-        Matcher mv = P_SET_VOL.matcher(t);
-        if (mv.find()) {
-            String rawVol = mv.group(1) != null ? mv.group(1) : mv.group(2);
-            int pct = parseCnOrInt(rawVol, -1);
-            if (pct >= 0 && pct <= 100) {
-                JSONObject args = new JSONObject();
-                J.put(args, "volume", Integer.valueOf(pct));
-                return new Decision(Route.LOCAL_ACTION, "set_volume", "", "好的，音量已调到" + pct + "%", args, false);
-            }
-        }
-
-        Decision seek = matchSeek(t);
-        if (seek != null) return seek;
-
         if (P_PLAYER_INFO.matcher(t).find()) {
             return hubOp("player.info", null, "");
         }
-        Matcher mtr = P_TIME_REPORT.matcher(t);
-        if (mtr.find()) {
-            String verb = mtr.group(1);
-            boolean enable = verb.contains("开") || verb.contains("启");
-            JSONObject a = new JSONObject();
-            J.put(a, "enabled", Boolean.valueOf(enable));
-            return hubOp("voice.timeReport.set", a, enable ? "已开启语音报时" : "已关闭语音报时");
-        }
-        Decision sw = matchSourceSwitch(t);
-        if (sw != null) return sw;
 
-        // 4. 在线有声书
-        if (t.contains("有声书") || t.contains("喜马拉雅") || t.startsWith("听书")) {
-            return new Decision(Route.BOOK, "", rawText.trim(), "正在为你查找喜马拉雅有声书", null, false);
-        }
-
-        // 4.5 新闻与广播电台（早于点歌，避免"播放科技新闻"等被点歌吞掉）
-        if (P_NEWS_NEXT.matcher(t).find()) {
-            return hubOp("news.next", null, "");
-        }
-        if (P_NEWS_PREV.matcher(t).find()) {
-            return hubOp("news.prev", null, "");
-        }
-        Matcher mrad = P_RADIO_STATION.matcher(t);
-        if (mrad.find()) {
-            String st = mrad.group(1);
-            JSONObject a = new JSONObject();
-            J.put(a, "q", st);
-            return hubOp("radio.play", a, "正在播放" + st);
-        }
-        Matcher mnews = P_NEWS_PLAY.matcher(t);
-        if (mnews.find()) {
-            String topic = mnews.group(1) == null ? "" : mnews.group(1).trim();
-            JSONObject a = new JSONObject();
-            J.put(a, "topic", topic.isEmpty() ? "热点" : topic);
-            return hubOp("news.play", a, "");
-        }
-
-        // 5. 收藏 / 播放模式 / 音效 / 蓝牙 / 投屏 / 休眠 / 音色 / 召唤小爱 / 雷达与播客
-        Decision sys = matchSystemAndMedia(t);
-        if (sys != null) return sys;
-
-        Decision spMusic = matchSpecialMusic(t);
-        if (spMusic != null) return spMusic;
-
-        // 6. 智能家居优先避让 vs 音箱本机氛围灯
+        boolean metaQuestion = isMetaQuestion(t);
         boolean hasRoomOrAppliance = P_SMART_HOME_HINT.matcher(t).find();
-        if (!hasRoomOrAppliance && P_SPEAKER_LIGHT.matcher(t).find()) {
-            Decision light = matchLight(t);
-            if (light != null) return light;
+
+        if (!metaQuestion) {
+            // 2. 退出对话
+            if (P_EXIT_1.matcher(t).find() || P_EXIT_2.matcher(t).find()) {
+                return new Decision(Route.LOCAL_ACTION, "exit_chat", "", "好的，有需要随时叫我", null, false);
+            }
+
+            // 3. 闹钟关闭 / 播控 / 音量
+            if (P_ALARM_DISMISS.matcher(t).find()) {
+                return new Decision(Route.LOCAL_ACTION, "alarm_dismiss", "", "闹钟已关闭", null, false);
+            }
+            if (P_STOP.matcher(t).find()) {
+                return new Decision(Route.LOCAL_ACTION, "stop", "", "已停止播放", null, false);
+            }
+            if (P_PAUSE.matcher(t).find()) {
+                return new Decision(Route.LOCAL_ACTION, "pause", "", "已暂停播放", null, false);
+            }
+            if (P_RESUME.matcher(t).find()) {
+                return new Decision(Route.LOCAL_ACTION, "resume", "", "已恢复播放", null, false);
+            }
+            if (P_NEXT.matcher(t).find()) {
+                return new Decision(Route.LOCAL_ACTION, "next", "", "已切换到下一首", null, false);
+            }
+            if (P_PREV.matcher(t).find()) {
+                return new Decision(Route.LOCAL_ACTION, "prev", "", "已切换到上一首", null, false);
+            }
+
+            if (P_VOL_UP.matcher(t).find()) {
+                return new Decision(Route.LOCAL_ACTION, "volume_up", "", "音量已调大", null, false);
+            }
+            if (P_VOL_DOWN.matcher(t).find()) {
+                return new Decision(Route.LOCAL_ACTION, "volume_down", "", "音量已调小", null, false);
+            }
+            Matcher mv = P_SET_VOL.matcher(t);
+            if (mv.find()) {
+                String rawVol = mv.group(1) != null ? mv.group(1) : mv.group(2);
+                int pct = parseCnOrInt(rawVol, -1);
+                if (pct >= 0 && pct <= 100) {
+                    JSONObject args = new JSONObject();
+                    J.put(args, "volume", Integer.valueOf(pct));
+                    return new Decision(Route.LOCAL_ACTION, "set_volume", "", "好的，音量已调到" + pct + "%", args, false);
+                }
+            }
+
+            Decision seek = matchSeek(t);
+            if (seek != null) return seek;
+
+            Matcher mtr = P_TIME_REPORT.matcher(t);
+            if (mtr.find()) {
+                String verb = mtr.group(1);
+                boolean enable = verb.contains("开") || verb.contains("启");
+                JSONObject a = new JSONObject();
+                J.put(a, "enabled", Boolean.valueOf(enable));
+                return hubOp("voice.timeReport.set", a, enable ? "已开启语音报时" : "已关闭语音报时");
+            }
+            Decision sw = matchSourceSwitch(t);
+            if (sw != null) return sw;
+
+            // 4. 在线有声书
+            if (P_BOOK_CMD.matcher(t).find()) {
+                return new Decision(Route.BOOK, "", rawText.trim(), "正在为你查找喜马拉雅有声书", null, false);
+            }
+
+            // 4.5 新闻与广播电台（早于点歌，避免"播放科技新闻"等被点歌吞掉）
+            if (P_NEWS_NEXT.matcher(t).find()) {
+                return hubOp("news.next", null, "");
+            }
+            if (P_NEWS_PREV.matcher(t).find()) {
+                return hubOp("news.prev", null, "");
+            }
+            Matcher mrad = P_RADIO_STATION.matcher(t);
+            if (mrad.find()) {
+                String st = mrad.group(1) != null ? mrad.group(1) : mrad.group(2);
+                JSONObject a = new JSONObject();
+                J.put(a, "q", st);
+                return hubOp("radio.play", a, "正在播放" + st);
+            }
+            Matcher mnews = P_NEWS_PLAY.matcher(t);
+            if (mnews.find()) {
+                String topic = (mnews.groupCount() >= 1 && mnews.group(1) != null)
+                        ? mnews.group(1).trim() : "";
+                JSONObject a = new JSONObject();
+                J.put(a, "topic", topic.isEmpty() ? "热点" : topic);
+                return hubOp("news.play", a, "");
+            }
+
+            // 5. 收藏 / 播放模式 / 音效 / 蓝牙 / 投屏 / 休眠 / 音色 / 召唤小爱 / 雷达与播客
+            Decision sys = matchSystemAndMedia(t);
+            if (sys != null) return sys;
+
+            Decision spMusic = matchSpecialMusic(t);
+            if (spMusic != null) return spMusic;
+
+            // 6. 音箱本机氛围灯（智能家居设备避让）
+            if (!hasRoomOrAppliance && P_SPEAKER_LIGHT.matcher(t).find()) {
+                Decision light = matchLight(t);
+                if (light != null) return light;
+            }
         }
+
+        // 7. 智能家居直连 & 天气查询（允许"客厅温度多少"、"明天北京会下雨吗"等真实查询句）
         if (hasHaConfig && hasRoomOrAppliance && P_SMART_HOME_VERB.matcher(t).find()) {
             return new Decision(Route.HOME_ASSISTANT, "", rawText.trim(), "", null, true);
         }
-        if (hasWeatherConfig && !hasRoomOrAppliance && P_WEATHER.matcher(t).find()) {
+        if (hasWeatherConfig && !hasRoomOrAppliance
+                && P_WEATHER.matcher(t).find()
+                && !P_NON_WEATHER_TEMP.matcher(t).find()
+                && !P_WEATHER_META_EXCLUDE.matcher(t).find()) {
             Decision w = matchWeather(t);
             if (w != null) return w;
         }
 
-        // 7. 点歌（避免故事/笑话/天气/诗词被“听/来”误吸）
-        Decision music = matchMusic(t);
-        if (music != null) return music;
+        // 8. 点歌（仅非疑问句，避免"我想知道大模型是什么"被"我想"误吸）
+        if (!metaQuestion) {
+            Decision music = matchMusic(t);
+            if (music != null) return music;
+        }
 
-        // 8. 兜底交给容器 /nlu 或免网关大模型
+        // 9. 兜底交给容器 /nlu 或免网关大模型
         return new Decision(Route.FALLBACK, "", rawText.trim(), "", null, true);
     }
 
@@ -430,17 +468,17 @@ final class IntentRouter {
             return hubOp("player.mode.set", a, "已切换为随机播放模式");
         }
 
-        // 3. 音效（低音 / 响度 / 均衡器 / 预设）
-        if (t.contains("低音增强") || t.contains("重低音")) {
+        // 3. 音效（低音 / 响度 / 均衡器 / 预设，需明确动作词）
+        if ((wantOn || wantOff) && (t.contains("低音增强") || t.contains("重低音"))) {
             return boolOp("sound.bass.enable", !wantOff, wantOff ? "已关闭低音增强" : "已开启低音增强");
         }
-        if (t.contains("响度增强") || t.contains("响度")) {
+        if ((wantOn || wantOff) && (t.contains("响度增强") || t.contains("响度"))) {
             return boolOp("sound.loudness.enable", !wantOff, wantOff ? "已关闭响度增强" : "已开启响度增强");
         }
-        if (t.contains("均衡器")) {
+        if ((wantOn || wantOff) && t.contains("均衡器")) {
             return boolOp("sound.eq.enable", !wantOff, wantOff ? "已关闭均衡器" : "已开启均衡器");
         }
-        if (t.contains("音效")) {
+        if (t.contains("音效") && (wantOn || t.contains("切") || t.contains("换") || t.contains("设") || t.contains("调"))) {
             String[] presets = {"流行", "摇滚", "爵士", "古典", "民谣", "舞曲", "重金属", "人声", "正常", "默认"};
             for (int i = 0; i < presets.length; i++) {
                 if (t.contains(presets[i])) {
@@ -451,25 +489,26 @@ final class IntentRouter {
             }
         }
 
-        // 4. 蓝牙 / 投屏（DLNA / AirPlay / 小米妙播）
+        // 4. 蓝牙 / 投屏（DLNA / AirPlay / 小米妙播，需明确开关动词）
         if (t.contains("蓝牙") && (wantOn || wantOff)) {
             return boolOp("bt.enable", !wantOff, wantOff ? "已关闭蓝牙" : "已开启蓝牙");
         }
-        if (t.contains("妙播") || t.toLowerCase().contains("miplay")) {
+        if ((wantOn || wantOff) && (t.contains("妙播") || t.toLowerCase().contains("miplay"))) {
             return boolOp("cast.miplay.open", !wantOff, wantOff ? "已关闭小米妙播" : "已开启小米妙播");
         }
-        if (t.toLowerCase().contains("dlna")) {
+        if ((wantOn || wantOff) && t.toLowerCase().contains("dlna")) {
             return boolOp("cast.dlna", !wantOff, wantOff ? "已关闭 DLNA 投屏" : "已开启 DLNA 投屏");
         }
-        if (t.toLowerCase().contains("airplay") || t.contains("隔空播放")) {
+        if ((wantOn || wantOff) && (t.toLowerCase().contains("airplay") || t.contains("隔空播放"))) {
             return boolOp("cast.airplay", !wantOff, wantOff ? "已关闭 AirPlay 投屏" : "已开启 AirPlay 投屏");
         }
 
         // 5. 休眠 / 麦克风 / 音色 / 小爱同学
-        if ((t.contains("进入休眠") || t.contains("开启休眠") || "休眠".equals(t)) && !t.contains("定时")) {
+        if (!t.contains("定时") && !t.contains("电脑") && !t.contains("手机")
+                && t.matches("^(?:请|帮我|让音箱|把音箱)?(?:进入|开启|打开|开始)休眠(?:模式)?$|^休眠$")) {
             return boolOp("voice.dormant.toggle", true, "好的，音箱即将进入休眠");
         }
-        if (t.contains("退出休眠") || t.contains("关闭休眠")) {
+        if (t.matches("^(?:请|帮我|让音箱|把音箱)?(?:退出|关闭|结束)休眠(?:模式)?$")) {
             return boolOp("voice.dormant.toggle", false, "已退出休眠模式");
         }
         if ((t.contains("关闭麦克风") || t.contains("禁用麦克风") || t.contains("关掉麦克风"))) {
@@ -689,11 +728,27 @@ final class IntentRouter {
         if (P_MUSIC_RANDOM.matcher(t).find()) {
             return new Decision(Route.MUSIC, "", "", "", null, false);
         }
-        Matcher m = P_MUSIC_QUERY.matcher(t);
+        Matcher m = P_MUSIC_QUERY_EXPLICIT.matcher(t);
         if (m.find()) {
             String q = cleanMusicQuery(m.group(1));
             if (isGenericMusicWord(q)) q = "";
             return new Decision(Route.MUSIC, "", q, "", null, false);
+        }
+        Matcher ms = P_MUSIC_QUERY_WITH_SUFFIX.matcher(t);
+        if (ms.find()) {
+            String q = cleanMusicQuery(ms.group(1));
+            if (isGenericMusicWord(q)) q = "";
+            return new Decision(Route.MUSIC, "", q, "", null, false);
+        }
+        Matcher ml = P_MUSIC_LISTEN_SHORT.matcher(t);
+        if (ml.find()) {
+            String rawTail = ml.group(1).trim();
+            if (!P_LISTEN_NOT_MUSIC.matcher(rawTail).find()) {
+                String q = cleanMusicQuery(rawTail);
+                if (!q.isEmpty() && !isGenericMusicWord(q)) {
+                    return new Decision(Route.MUSIC, "", q, "", null, false);
+                }
+            }
         }
         Matcher mn = P_MUSIC_NOUN.matcher(t);
         if (mn.find()) {

@@ -8,10 +8,12 @@
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
 | `EchoService_MOD_v51.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.51`（`hubCode=51`） | `6,998,835 B` | `76a2cf8465526c520b3a8535e0ff7ca7` |
-| `Unisound_MOD_v14.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v14` | `31,222,891 B` | `eb6d29f309443d82f0d5386800d5ff7f` |
+| `Unisound_MOD_v15.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v15` | `31,226,803 B` | `28c17eb750708fb5da832a435a7cc92e` |
 | `R1Console_1.5.9.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.9`（`appCode=9`） | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
-## 更新内容摘要（截至 `v1.3.51` / `v14` / `v1.5.9`）
+## 更新内容摘要（截至 `v1.3.51` / `v15` / `v1.5.9`）
+
+- **普通问答控制隔离（`Unisound_MOD_v15`）**：「大模型是什么」「暂停播放是什么意思」「如何进入休眠」等疑问句直达 AI 问答，不再命中本地控制；普通问答中模型误输出的 `[CMD:...]` 设备指令会被忽略。真机已验证 6 组问题均为 `FALLBACK`，明确暂停、休眠、音量与点歌指令保持原路由。
 
 - **喜马拉雅搜书入口整合至「音乐搜索」（`EchoService_MOD_v51`）**：
   - 移除「设备 → 音源 → 分类 3 · 有声书」设置页内嵌的搜书框与选集列表，仅保留服务配置、扫码授权与导引提示。

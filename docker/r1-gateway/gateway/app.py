@@ -509,6 +509,18 @@ async def asr(request: Request, audio: UploadFile = File(...)):
 
 # ---------------- NLU：规则引擎 + HA 兜底 ----------------
 
+# 百科/疑问句不得进入设备动作规则或 HA 原生控制代理。
+# 例如“大模型是什么”“暂停播放是什么意思”“如何进入休眠”都应交给 AI 回答。
+META_QUESTION_RE = re.compile(
+    r"是什么|什么是|什么叫|什么意思|为什么|为啥|怎么回事|怎么用|怎么办|怎么设置|怎么开启|怎么打开|怎么关闭|怎样|如何|"
+    r"原理|区别|含义|解释|介绍|科普|是不是|能不能|可不可以|有没有|有哪些|有什么|谁是|是谁|哪个|多少|多大|多高|多长|多远|"
+    r"吗$|呢$|么$")
+
+
+def _is_meta_question(text: str) -> bool:
+    return bool(META_QUESTION_RE.search(text or ""))
+
+
 RULES = [
     # 提醒/闹钟：优先于音乐规则（"提醒我"与播放词不冲突）
     (r"提醒", "__remind__"),
@@ -651,6 +663,8 @@ async def _ai_chat(text: str, conv_id: str, base_url: str, api_key: str, model: 
 
 def _match_rule(text: str):
     t = text.replace(" ", "").replace("，", "").replace("。", "")
+    if _is_meta_question(t):
+        return None
     for pat, action in RULES:
         m = re.search(pat, t)
         if m:
@@ -862,7 +876,7 @@ async def _nlu_process(text: str, request: Request):
     hops = {}
     if _ai_ok(h):
         hops[asyncio.ensure_future(_ai_hop(text, h))] = "ai"
-    if h["ha_url"] and h["ha_token"]:
+    if h["ha_url"] and h["ha_token"] and not _is_meta_question(text):
         hops[asyncio.ensure_future(
             _ha_first_hop(text, h["conv_id"], h["ha_url"], h["ha_token"]))] = "ha"
     pending = set(hops)
@@ -1030,7 +1044,7 @@ async def nlu_stream(text: str, request: Request):
                 return
             h = _nlu_headers(request)
             ha_task = None
-            if h["ha_url"] and h["ha_token"]:
+            if h["ha_url"] and h["ha_token"] and not _is_meta_question(text):
                 ha_task = asyncio.ensure_future(
                     _ha_first_hop(text, h["conv_id"], h["ha_url"], h["ha_token"]))
             deadline = time.monotonic() + AI_STREAM_TOTAL_S

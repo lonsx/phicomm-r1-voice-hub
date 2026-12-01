@@ -1356,6 +1356,14 @@ final class VoiceGateway {
             return;
         }
         IntentRouter.LlmCommandResult parsed = IntentRouter.parseLlmCommand(rawReply);
+        if (parsed.command != null && !IntentRouter.allowsLlmDeviceCommand(text)) {
+            L.i("[gw] 普通问答忽略 AI 设备指令: action=" + parsed.command.action);
+            String answer = parsed.cleanReply;
+            if (answer.matches("^(?:好的[，,]?)?已(?:暂停|停止|恢复)播放[。！!]?$|^好的，音箱即将进入休眠$")) {
+                answer = "";
+            }
+            parsed = new IntentRouter.LlmCommandResult(null, answer);
+        }
         if (parsed.command != null) {
             L.i("[gw] AI 语义指令回流: route=" + parsed.command.route + " action=" + parsed.command.action);
             executeDecision(appCtx, ctx, light, parsed.command);

@@ -435,6 +435,29 @@ public final class DevCfgTestMain {
         IntentRouter.Decision joke = IntentRouter.decideAt("我想听一个笑话", false, fixedNow);
         eq("笑话不被点歌劫持 → FALLBACK", "FALLBACK", joke.route.name());
 
+        String[] questions = {
+                "大模型是什么", "我想知道大模型是什么", "暂停播放是什么意思",
+                "如何进入休眠模式", "电脑休眠是什么", "播放功能怎么用",
+                "天气为什么变化", "蓝牙是什么", "大模型能做什么"
+        };
+        for (int i = 0; i < questions.length; i++) {
+            IntentRouter.Decision qd = IntentRouter.decideAt(questions[i], true, true, fixedNow);
+            eq("普通问答不触发设备控制 → " + questions[i], "FALLBACK", qd.route.name());
+            eq("普通问答禁止 AI 控制回流 → " + questions[i], false,
+                    IntentRouter.allowsLlmDeviceCommand(questions[i]));
+        }
+        eq("明确暂停仍走本地控制", "LOCAL_ACTION:pause",
+                IntentRouter.decideAt("暂停", false, fixedNow).route + ":"
+                        + IntentRouter.decideAt("暂停", false, fixedNow).action);
+        eq("明确休眠仍走本地控制", "HUB_OP:voice.dormant.toggle",
+                IntentRouter.decideAt("进入休眠", false, fixedNow).route + ":"
+                        + IntentRouter.decideAt("进入休眠", false, fixedNow).action);
+        eq("明确命令允许 AI 控制回流", true, IntentRouter.allowsLlmDeviceCommand("暂停播放"));
+        IntentRouter.LlmCommandResult qaCmd = IntentRouter.parseLlmCommand("[CMD:pause]已暂停播放");
+        eq("模型可返回控制标签供调用方按原问题过滤", "pause", qaCmd.command.action);
+        IntentRouter.LlmCommandResult proseCmd = IntentRouter.parseLlmCommand("大模型是AI系统，[CMD:pause]只是示例");
+        eq("正文中的控制示例不得执行", null, proseCmd.command);
+
         IntentRouter.LlmCommandResult cmd = IntentRouter.parseLlmCommand("[CMD:music|夜曲]好的，马上为你播放夜曲");
         eq("LLM [CMD:music] 解析", "MUSIC:夜曲:好的，马上为你播放夜曲",
                 cmd.command.route + ":" + cmd.command.query + ":" + cmd.cleanReply);
