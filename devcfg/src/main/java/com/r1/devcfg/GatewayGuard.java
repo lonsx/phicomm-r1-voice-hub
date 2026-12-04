@@ -34,6 +34,10 @@ public final class GatewayGuard extends ANTDuplexHandler {
             VoiceGateway.onAsrSessionEnd(ctx, light, ctx.androidContext(), "recording_stop");
             return true;
         }
+        if (VoiceGateway.isFactoryHandled()) {
+            return true;
+        }
+        VoiceGateway.onFactoryRecordingStop();
         return super.onASREventRecordingStop(ctx);
     }
 
@@ -44,6 +48,31 @@ public final class GatewayGuard extends ANTDuplexHandler {
             return true;
         }
         return super.onASREventRecognitionEnd(ctx);
+    }
+
+    @Override
+    protected boolean onASREventCancel(ANTHandlerContext ctx) {
+        if (ctx != null && !VoiceGateway.isActive(ctx.androidContext()) && !VoiceGateway.isFactoryHandled()) {
+            VoiceGateway.turnOffLoadingLampIfActive(ctx, light);
+        }
+        return super.onASREventCancel(ctx);
+    }
+
+    @Override
+    protected boolean onTTSEventPlayingEnd(ANTHandlerContext ctx) {
+        // 仅在录音结束点亮过加载灯后，于原厂 TTS 结束时调用 onTTSEnd() 灭加载灯（不碰唤醒白灯，且不误伤“我在”）。
+        if (ctx != null && !VoiceGateway.isActive(ctx.androidContext()) && !VoiceGateway.isFactoryHandled()) {
+            VoiceGateway.turnOffLoadingLampIfActive(ctx, light);
+        }
+        return super.onTTSEventPlayingEnd(ctx);
+    }
+
+    @Override
+    protected boolean onTTSEventStop(ANTHandlerContext ctx) {
+        if (ctx != null && !VoiceGateway.isActive(ctx.androidContext()) && !VoiceGateway.isFactoryHandled()) {
+            VoiceGateway.turnOffLoadingLampIfActive(ctx, light);
+        }
+        return super.onTTSEventStop(ctx);
     }
 
     @Override

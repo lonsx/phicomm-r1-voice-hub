@@ -198,10 +198,10 @@ public final class PCtl {
     public static boolean resume() {
         Object p = player();
         if (p == null) return false;
-        // 先试 playIndex(当前索引, false)
+        // 先试 playIndex(当前索引, true)，startSelf=true 才能在 MEDIA_PREPARING 后立即 start
         int idx = currentIndex(p);
         if (idx >= 0) {
-            Boolean r = (Boolean) Ref.call(p, "playIndex", Integer.valueOf(idx), Boolean.FALSE);
+            Boolean r = (Boolean) Ref.call(p, "playIndex", Integer.valueOf(idx), Boolean.TRUE);
             if (r != null && r.booleanValue()) return true;
         }
         // 退回 start()
@@ -215,20 +215,20 @@ public final class PCtl {
 
     public static boolean next() {
         Object p = player();
-        return p != null && Ref.callBool(p, "playNext", Boolean.FALSE);
+        return p != null && Ref.callBool(p, "playNext", Boolean.TRUE);
     }
 
     public static boolean prev() {
         Object p = player();
-        return p != null && Ref.callBool(p, "playPre", Boolean.FALSE);
+        return p != null && Ref.callBool(p, "playPre", Boolean.TRUE);
     }
 
-    /** playNext 带 auto 参数时由原厂决定是否自动续播，这里统一传 false（手动操作） */
+    /** 按索引切歌并立即起播（NetPlayer4.playIndex 第二个参数为 startSelf） */
     public static boolean playIndex(int index) {
         Object p = player();
         if (p == null) return false;
         if (index < 0) return false;
-        return Ref.callBool(p, "playIndex", Integer.valueOf(index), Boolean.FALSE);
+        return Ref.callBool(p, "playIndex", Integer.valueOf(index), Boolean.TRUE);
     }
 
     /** 模式 1=随机 2=顺序 3=单曲；其他值原厂会拒绝 */
@@ -265,7 +265,7 @@ public final class PCtl {
         if (p == null) return false;
         Object req = buildRequest(title, url, artist, album);
         if (req == null) return false;
-        return Ref.callBool(p, "play", req, Boolean.FALSE);
+        return dispatchPlayReq(p, req, true);
     }
 
     /** 播放一整张歌单（url 数组），从 index 开始 */
@@ -309,7 +309,7 @@ public final class PCtl {
 
         Ref.call(req, "setItemList", songs);
         Ref.call(req, "setIndex", Integer.valueOf(Math.max(0, Math.min(startIndex, songs.size() - 1))));
-        return Ref.callBool(p, "play", req, Boolean.FALSE);
+        return dispatchPlayReq(p, req, true);
     }
 
     /** 下一首插队（优先原生 insertNext，不支持时重排当前队列） */
@@ -414,7 +414,7 @@ public final class PCtl {
         }
         Ref.call(req, "setItemList", songs);
         Ref.call(req, "setIndex", Integer.valueOf(Math.max(0, Math.min(index, songs.size() - 1))));
-        boolean ok = Ref.callBool(p, "play", req, Boolean.FALSE);
+        boolean ok = dispatchPlayReq(p, req, wasPlaying);
         if (ok && wasPlaying && prevPos > 1500) {
             final long seekMs = prevPos;
             new Thread(new Runnable() {
@@ -457,7 +457,22 @@ public final class PCtl {
 
         Ref.call(req, "setItemList", songs);
         Ref.call(req, "setIndex", Integer.valueOf(Math.max(0, startIndex)));
-        return Ref.callBool(p, "play", req, Boolean.FALSE);
+        return dispatchPlayReq(p, req, true);
+    }
+
+    /**
+     * 优先通过 EasyPlayer.play(req, startSelf) 派发播放请求，确保外接播放态（DLNA/AirPlay 等）先退出；
+     * 若 EasyPlayer 不可用或返回 false，则直接回落到 NetPlayer.play(req, startSelf)。
+     */
+    private static boolean dispatchPlayReq(Object netPlayer, Object req, boolean startSelf) {
+        if (req == null) return false;
+        Boolean start = Boolean.valueOf(startSelf);
+        Object easy = easyPlayer();
+        if (easy != null && easy != netPlayer) {
+            Boolean r = (Boolean) Ref.call(easy, "play", req, start);
+            if (r != null && r.booleanValue()) return true;
+        }
+        return netPlayer != null && Ref.callBool(netPlayer, "play", req, start);
     }
 
     // ---------------- 内部 ----------------
@@ -614,8 +629,19 @@ public final class PCtl {
             @Override
             public JSONObject handle(String op, JSONObject args) {
                 JSONObject st = state();
-                String title = st.optString("title", "").trim();
-                String artist = st.optString("artist", "").trim();
+                String title = st.optString("songName", st.optString("title", "")).trim();
+                String artist = st.optString("singer", st.optString("artist", "")).trim();
+                if (title.isEmpty()) {
+                    JSONArray q = st.optJSONArray("queue");
+                    int idx = st.optInt("index", -1);
+                    if (q != null && idx >= 0 && idx < q.length()) {
+                        JSONObject row = q.optJSONObject(idx);
+                        if (row != null) {
+                            title = row.optString("title", "").trim();
+                            if (artist.isEmpty()) artist = row.optString("artist", "").trim();
+                        }
+                    }
+                }
                 boolean playing = st.optBoolean("playing", false);
                 String spoken;
                 if (title.isEmpty()) {
@@ -629,8 +655,8 @@ public final class PCtl {
                 J.put(d, "playing", Boolean.valueOf(playing));
                 J.put(d, "title", title);
                 J.put(d, "artist", artist);
-                J.put(d, "posMs", Long.valueOf(st.optLong("posMs", 0L)));
-                J.put(d, "durMs", Long.valueOf(st.optLong("durMs", 0L)));
+                J.put(d, "posMs", Long.valueOf(st.optLong("position", st.optLong("posMs", 0L))));
+                J.put(d, "durMs", Long.valueOf(st.optLong("duration", st.optLong("durMs", 0L))));
                 J.put(d, "spoken", spoken);
                 return J.ok("", d);
             }
@@ -663,14 +689,26 @@ public final class PCtl {
                 if (urls == null || urls.length() == 0) {
                     return J.err("", E_BAD_ARG, "缺少 urls");
                 }
+                int startIndex = args.optInt("index", 0);
+                // 兼容 VoiceGateway 兜底传入的 [{title, artist, url}] 对象数组与常规 String[] URL 数组
+                if (urls.optJSONObject(0) != null) {
+                    boolean ok = playQueue(urls, startIndex);
+                    return ok ? J.ok("") : J.err("", E_NO_API, "playQueue 失败");
+                }
                 String[] u = new String[urls.length()];
                 String[] t = new String[urls.length()];
                 JSONArray titles = args.optJSONArray("titles");
                 for (int i = 0; i < urls.length(); i++) {
-                    u[i] = urls.optString(i);
-                    t[i] = titles == null ? "" : titles.optString(i);
+                    JSONObject item = urls.optJSONObject(i);
+                    if (item != null) {
+                        u[i] = item.optString("url", "");
+                        t[i] = item.optString("title", "");
+                    } else {
+                        u[i] = urls.optString(i);
+                        t[i] = titles == null ? "" : titles.optString(i);
+                    }
                 }
-                boolean ok = playList(t, u, args.optInt("index", 0));
+                boolean ok = playList(t, u, startIndex);
                 return ok ? J.ok("") : J.err("", E_NO_API, "playList 失败");
             }
         });

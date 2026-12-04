@@ -11,9 +11,13 @@ import org.json.JSONObject;
 import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.Timer;
 import java.util.TimerTask;
 import java.util.concurrent.Callable;
@@ -22,6 +26,8 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
  * 音乐聚合与在线曲库控制（对齐并超越小飞新 UI 能力，完全本地/直连，零云端锁定）：
@@ -40,8 +46,9 @@ import java.util.concurrent.TimeUnit;
 public final class MusicAgent {
 
     private static final long CACHE_TTL_MS = 5 * 60 * 1000L;
-    private static final int DEMAND_TRY_CANDIDATES = 5;
+    private static final int DEMAND_TRY_CANDIDATES = 8;
     private static final int QUEUE_RESOLVE_LIMIT = 25;
+    private static final Pattern P_ASR_CN_NUM = Pattern.compile("(?<!\\d)(\\d{1,2})(?=[年月天号岁次里步层首只双倍个])");
 
     private static final Map<String, CacheEntry> HOT_CACHE = new ConcurrentHashMap<String, CacheEntry>();
 
@@ -89,10 +96,16 @@ public final class MusicAgent {
                 String src = args.optString("source", "all").trim().toLowerCase();
                 String mode = args.optString("mode", "play").trim().toLowerCase();
 
-                JSONArray candidates = searchMulti(q, src, 8);
+                JSONArray candidates = searchMulti(q, src, 12);
+                String zhQ = normalizeAsrMusicQuery(q);
+                if (!zhQ.equals(q)) {
+                    JSONArray extra = searchMulti(zhQ, src, 12);
+                    candidates = mergeUniqueTracks(candidates, extra);
+                }
                 if (candidates.length() == 0) {
                     return J.err("", "E_NOT_FOUND", "未搜到「" + q + "」相关歌曲");
                 }
+                candidates = rankDemandCandidates(q, zhQ, candidates);
                 JSONObject picked = null;
                 int tried = Math.min(candidates.length(), DEMAND_TRY_CANDIDATES);
                 for (int i = 0; i < tried; i++) {
@@ -821,9 +834,17 @@ public final class MusicAgent {
                 + "&cluster=0&strategy=2012&encoding=utf8&rformat=json&mobi=1&issubtitle=1"
                 + "&show_copyright_off=1&pn=0&rn=" + limit + "&all=" + TlsHttp.urlEnc(q);
         TlsHttp.Resp r = TlsHttp.get(url, null, ck, true);
-        String txt = r.text().trim();
+        return parseKuwoOldSearch(r.text());
+    }
+
+    /** 解析酷我旧接口返回（支持单引号 JSON；非 JSON/HTML 响应返回空数组） */
+    public static JSONArray parseKuwoOldSearch(String rawText) throws Exception {
         JSONArray out = new JSONArray();
-        if (txt.length() == 0) return out;
+        String txt = rawText == null ? "" : rawText.trim();
+        if (txt.length() == 0 || !txt.startsWith("{")) {
+            if (txt.length() > 0) L.w("MusicAgent kuwo 返回非 JSON，已跳过 len=" + txt.length());
+            return out;
+        }
         // 酷我旧接口返回单引号 JSON（{'abslist':[...]}），替换成标准双引号后再解析
         String norm = txt.replace('\'', '"');
         JSONObject raw = new JSONObject(norm);
@@ -850,6 +871,27 @@ public final class MusicAgent {
     }
 
     private static JSONArray searchNavidrome(String q, int limit) throws Exception {
+        JSONArray out = queryNavidromeRaw(q, limit);
+        if (out.length() > 0) return out;
+        String zh = normalizeAsrMusicQuery(q);
+        if (!zh.equals(q)) {
+            out = queryNavidromeRaw(zh, limit);
+            if (out.length() > 0) return out;
+        }
+        // 语音常把「歌手+歌名」连在一起（如 "陈奕迅十年"），Navidrome search3 需要空格拆词才能同时匹配 artist 与 title
+        if (!zh.contains(" ") && zh.length() >= 4) {
+            int[] splits = zh.length() >= 6 ? new int[]{3, 2, 4} : new int[]{3, 2};
+            for (int i = 0; i < splits.length; i++) {
+                int sp = splits[i];
+                if (sp <= 0 || sp >= zh.length()) continue;
+                out = queryNavidromeRaw(zh.substring(0, sp) + " " + zh.substring(sp), limit);
+                if (out.length() > 0) return out;
+            }
+        }
+        return out;
+    }
+
+    private static JSONArray queryNavidromeRaw(String q, int limit) throws Exception {
         String url = subsonicUrl("search3.view", "&query=" + TlsHttp.urlEnc(q)
                 + "&songCount=" + limit + "&artistCount=0&albumCount=0");
         if (url.length() == 0) return new JSONArray();
@@ -865,6 +907,169 @@ public final class MusicAgent {
             if (s != null) out.put(normalizeSubsonicTrack(s));
         }
         return out;
+    }
+
+    /** 把语音识别里的 1..99 阿拉伯数字量词还原为歌名常用中文数字（如 "陈奕迅10年" -> "陈奕迅十年"） */
+    public static String normalizeAsrMusicQuery(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.trim();
+        Matcher m = P_ASR_CN_NUM.matcher(trimmed);
+        StringBuffer sb = new StringBuffer();
+        boolean changed = false;
+        while (m.find()) {
+            int n = parseIntSafe(m.group(1), -1);
+            String cn = toSmallCnNum(n);
+            if (cn != null) {
+                m.appendReplacement(sb, Matcher.quoteReplacement(cn));
+                changed = true;
+            }
+        }
+        if (!changed) return trimmed;
+        m.appendTail(sb);
+        return sb.toString();
+    }
+
+    private static String toSmallCnNum(int n) {
+        if (n <= 0 || n >= 100) return null;
+        String[] d = {"", "一", "二", "三", "四", "五", "六", "七", "八", "九"};
+        if (n < 10) return d[n];
+        int tens = n / 10;
+        int ones = n % 10;
+        if (tens == 1) return ones == 0 ? "十" : ("十" + d[ones]);
+        return d[tens] + "十" + d[ones];
+    }
+
+    private static JSONArray mergeUniqueTracks(JSONArray a, JSONArray b) {
+        JSONArray out = new JSONArray();
+        Set<String> seen = new HashSet<String>();
+        appendUniqueTracks(out, seen, a);
+        appendUniqueTracks(out, seen, b);
+        return out;
+    }
+
+    private static void appendUniqueTracks(JSONArray out, Set<String> seen, JSONArray src) {
+        if (src == null) return;
+        for (int i = 0; i < src.length(); i++) {
+            JSONObject o = src.optJSONObject(i);
+            if (o == null) continue;
+            String key = o.optString("source", "") + ":" + o.optString("id", o.optString("title", ""));
+            if (seen.add(key)) out.put(o);
+        }
+    }
+
+    /** 按原唱优先、歌手+歌名贴合度与音源优先级重排点播候选，压低翻唱/伴奏/Remix 命中 */
+    public static JSONArray rankDemandCandidates(String rawQuery, String normQuery, JSONArray candidates) {
+        if (candidates == null || candidates.length() <= 1) return candidates == null ? new JSONArray() : candidates;
+        String orderCsv = normOrder(ConfigAgent.getStr("music.order"));
+        final Map<String, Integer> srcScore = new LinkedHashMap<String, Integer>();
+        String[] ord = orderCsv.split(",");
+        for (int i = 0; i < ord.length; i++) {
+            srcScore.put(ord[i].trim(), Integer.valueOf((ord.length - i) * 5));
+        }
+        final String qRaw = rawQuery == null ? "" : rawQuery.trim();
+        final String qZh = (normQuery == null || normQuery.trim().isEmpty()) ? qRaw : normQuery.trim();
+        final String qCmp = normCmpText(qZh);
+        final String qRawLow = (qRaw + " " + qZh).toLowerCase(Locale.ROOT);
+
+        List<JSONObject> list = new ArrayList<JSONObject>();
+        for (int i = 0; i < candidates.length(); i++) {
+            JSONObject o = candidates.optJSONObject(i);
+            if (o != null) list.add(o);
+        }
+        final Map<JSONObject, Integer> origIdx = new java.util.IdentityHashMap<JSONObject, Integer>();
+        final Map<JSONObject, Integer> scores = new java.util.IdentityHashMap<JSONObject, Integer>();
+        for (int i = 0; i < list.size(); i++) {
+            JSONObject o = list.get(i);
+            origIdx.put(o, Integer.valueOf(i));
+            scores.put(o, Integer.valueOf(scoreCandidate(qRawLow, qCmp, o, srcScore)));
+        }
+        Collections.sort(list, new Comparator<JSONObject>() {
+            @Override
+            public int compare(JSONObject a, JSONObject b) {
+                int sa = scores.get(a).intValue();
+                int sb = scores.get(b).intValue();
+                if (sa != sb) return sb - sa;
+                return origIdx.get(a).intValue() - origIdx.get(b).intValue();
+            }
+        });
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < list.size(); i++) out.put(list.get(i));
+        return out;
+    }
+
+    private static int scoreCandidate(String qLow, String qCmp, JSONObject track, Map<String, Integer> srcScore) {
+        String title = track.optString("title", "");
+        String artist = track.optString("artist", "");
+        String titleLow = title.toLowerCase(Locale.ROOT);
+        int score = 0;
+
+        String[] coverTags = {"翻自", "翻唱", "cover", "原唱", "仿唱"};
+        for (int i = 0; i < coverTags.length; i++) {
+            if (titleLow.contains(coverTags[i]) && !qLow.contains(coverTags[i])) {
+                score -= 200;
+                break;
+            }
+        }
+        String[] remixTags = {"伴奏", "消音", "dj", "remix", "钢琴版", "手碟版", "纯音乐",
+                "吉他版", "唢呐", "铃声", "片段", "高潮版", "戏腔", "女生版", "男声版", "加快版", "降调版"};
+        for (int i = 0; i < remixTags.length; i++) {
+            if (titleLow.contains(remixTags[i]) && !qLow.contains(remixTags[i])) {
+                score -= 80;
+                break;
+            }
+        }
+        String[] liveTags = {"live", "现场", "演唱会"};
+        for (int i = 0; i < liveTags.length; i++) {
+            if (titleLow.contains(liveTags[i]) && !qLow.contains(liveTags[i])) {
+                score -= 25;
+                break;
+            }
+        }
+
+        String rawTitleCmp = normCmpText(title);
+        String baseTitle = title.replaceAll("[（(][^（）()]{1,32}[）)]", "").trim();
+        String baseTitleCmp = normCmpText(baseTitle);
+        boolean titleMatched = false;
+        if (!baseTitleCmp.isEmpty()) {
+            if (qCmp.equals(baseTitleCmp)) {
+                score += 130;
+                titleMatched = true;
+            } else if (baseTitleCmp.length() >= 2 && qCmp.endsWith(baseTitleCmp)) {
+                score += 90;
+                titleMatched = true;
+            } else if (baseTitleCmp.length() >= 2 && qCmp.contains(baseTitleCmp)) {
+                score += 45;
+                titleMatched = true;
+            }
+            if (rawTitleCmp.equals(qCmp)) score += 10;
+        }
+
+        int bestArtLen = 0;
+        if (!artist.isEmpty()) {
+            String[] parts = artist.split("[/,&、]");
+            for (int i = 0; i < parts.length; i++) {
+                String aCmp = normCmpText(parts[i]);
+                if (aCmp.length() >= 2 && qCmp.contains(aCmp) && aCmp.length() > bestArtLen) {
+                    bestArtLen = aCmp.length();
+                }
+            }
+            if (bestArtLen > 0) {
+                score += 90;
+                if (titleMatched && qCmp.length() <= bestArtLen + baseTitleCmp.length() + 2) {
+                    score += 50;
+                }
+            }
+        }
+
+        Integer ss = srcScore.get(track.optString("source", ""));
+        if (ss != null) score += ss.intValue();
+        return score;
+    }
+
+    private static String normCmpText(String s) {
+        if (s == null) return "";
+        return s.toLowerCase(Locale.ROOT)
+                .replaceAll("[\\s\\-—_()（）\\[\\]【】·.,，。!！?？'\"、/&]+", "");
     }
 
     private static JSONObject normalizeSubsonicTrack(JSONObject s) {

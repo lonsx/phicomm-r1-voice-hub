@@ -67,6 +67,8 @@ final class HandlerRegistrar {
 
     /** 注册时找到/新建的那个 PhicommPlayer，供 VoiceBridge 复用 */
     private static volatile Object playerRef;
+    private static volatile Object engineRef;
+    private static volatile Object lightListenerRef;
     private static volatile boolean guardRegistered;
 
     private HandlerRegistrar() { }
@@ -90,10 +92,37 @@ final class HandlerRegistrar {
     }
 
     /**
+     * 懒解析灯效监听器（PhicommLightListener）：
+     * register() 在 onEngineInitDone@head 执行时 DefaultLightsHandler 往往尚未入链，
+     * 这里在首次语音交互时再从当前 engine/pipeline 捞一次并缓存。
+     */
+    static Object lightOf(Object ctxOrNull) {
+        if (lightListenerRef != null) return lightListenerRef;
+        Object l = null;
+        try {
+            EngineBridge b = DevCfg.engineBridge();
+            if (b == null) b = DevCfg.bootBridge();
+            if (b != null) l = b.lightListener();
+        } catch (Throwable ignore) { }
+        if (l == null) {
+            Object eng = engineRef;
+            if (eng == null && ctxOrNull != null) {
+                try { eng = Ref.call(ctxOrNull, "engine"); } catch (Throwable ignore) { }
+            }
+            if (eng != null) {
+                try { l = new EngineBridge(eng).lightListener(); } catch (Throwable ignore) { }
+            }
+        }
+        if (l != null) lightListenerRef = l;
+        return l;
+    }
+
+    /**
      * @param engine 原厂 ANTEngine 实例（Object 形态，全部走反射）
      * @return 实际注册成功的 handler 数；0 表示 pipeline 拿不到（会记日志）
      */
     static int register(Object engine) {
+        if (engine != null) engineRef = engine;
         Object pipeline = pipelineOf(engine);
         if (pipeline == null) {
             L.w("拿不到 ANTPipeline，handler 未注册（配置改了不起作用）");
@@ -115,6 +144,7 @@ final class HandlerRegistrar {
                     EngineBridge tmpBridge = new EngineBridge(engine);
                     tmpBridge.settingHandler();
                     light = tmpBridge.lightListener();
+                    if (light != null) lightListenerRef = light;
                 } catch (Throwable ignore) { }
                 GatewayGuard guard = new GatewayGuard(light);
                 Object gArr = Array.newInstance(handlerType, 1);

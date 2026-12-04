@@ -507,6 +507,71 @@ public final class DevCfgTestMain {
         } catch (Exception e) {
             eq("xiaoai_enabled/isActive 校验无异常", true, false);
         }
+
+        // --- 语音点歌 "播放十年" + PhicommLightListener 灭灯回归验证 ---
+        IntentRouter.Decision tenYears = IntentRouter.decide("播放十年", false, false);
+        eq("播放十年 -> MUSIC 路由", "MUSIC", tenYears.route.name());
+        eq("播放十年 -> 提取歌名 十年", "十年", tenYears.query);
+        eq("播放十年 -> 无 TTS 回复", "", tenYears.reply);
+        try {
+            final boolean[] flags = new boolean[3]; // [0]=start, [1]=interrupt, [2]=stop
+            Object dummyLight = new Object() {
+                @SuppressWarnings("unused")
+                public void onRecognizeStart() { flags[0] = true; }
+                @SuppressWarnings("unused")
+                public void onInterrupt() { flags[1] = true; }
+                @SuppressWarnings("unused")
+                public void onRecognizeStop() { flags[2] = true; }
+            };
+            VoiceGateway.lightLamp(dummyLight, true);
+            eq("lightLamp(true) -> 调用 onRecognizeStart", true, flags[0] && !flags[1]);
+            VoiceGateway.lightLamp(dummyLight, false);
+            eq("lightLamp(false) -> 调用 onInterrupt 关闭加载呼吸灯", true, flags[1] && flags[2]);
+            eq("未初始化引擎时 HandlerRegistrar.lightOf 安全返回 null", null, HandlerRegistrar.lightOf(null));
+        } catch (Exception e) {
+            eq("lightLamp 灭灯测试无异常", true, false);
+        }
+
+        // --- 当前播放信息查询与随机放歌防误吸 ---
+        String[] infoPhrases = {
+                "当前正在播放的歌曲",
+                "现在播放的是什么歌",
+                "正在播放哪首歌",
+                "这首歌是谁唱的",
+                "查询当前播放信息"
+        };
+        for (int i = 0; i < infoPhrases.length; i++) {
+            IntentRouter.Decision dInfo = IntentRouter.decide(infoPhrases[i], false, false);
+            eq("播放信息查询 [" + infoPhrases[i] + "] -> player.info",
+                    "player.info", dInfo.action);
+        }
+        IntentRouter.Decision randSong = IntentRouter.decide("播放歌曲", false, false);
+        eq("随机点歌 [播放歌曲] 不被 player.info 误吸", "MUSIC", randSong.route.name());
+        IntentRouter.Decision askSongs = IntentRouter.decide("周杰伦有什么歌", false, false);
+        eq("普通问答 [周杰伦有什么歌] -> FALLBACK", "FALLBACK", askSongs.route.name());
+
+        String mixLocalGoodbye = "{\"local_asr\":[{\"engine_mode\":\"mix\",\"result_type\":\"full\","
+                + "\"recognition_result\":\"{\\\"rc\\\":0,\\\"text\\\":\\\"再见\\\",\\\"service\\\":\\\"cn.yunzhisheng.setting\\\"}\"}]}";
+        eq("提取 mix local_asr 嵌套 JSON text=再见", "再见", VoiceGateway.extractFactoryAsrText(mixLocalGoodbye, true));
+        IntentRouter.Decision byeDec = VoiceGateway.decideFactoryFallbackRoute(mixLocalGoodbye, false, false, false, true);
+        eq("mix local_asr 再见 -> LOCAL_ACTION/exit_chat", "exit_chat", byeDec == null ? "" : byeDec.action);
+
+        // --- "我在" 播报结束时未经历录音停止，绝不能误灭唤醒白灯 ---
+        final boolean[] ttsLightFlags = new boolean[2]; // [0]=interrupt, [1]=ttsEnd
+        Object guardDummyLight = new Object() {
+            @SuppressWarnings("unused")
+            public void onInterrupt() { ttsLightFlags[0] = true; }
+            @SuppressWarnings("unused")
+            public void onTTSEnd() { ttsLightFlags[1] = true; }
+            @SuppressWarnings("unused")
+            public void onRecognizeStop() { }
+        };
+        VoiceGateway.onFactoryWakeup(null, guardDummyLight, null);
+        VoiceGateway.turnOffLoadingLampIfActive(null, guardDummyLight);
+        eq("我在结束(未录音停止)不触发 onInterrupt/onTTSEnd", true, !ttsLightFlags[0] && !ttsLightFlags[1]);
+        VoiceGateway.onFactoryRecordingStop();
+        VoiceGateway.turnOffLoadingLampIfActive(null, guardDummyLight);
+        eq("录音停止后 TTS 结束仅触发 onTTSEnd 灭加载灯", true, !ttsLightFlags[0] && ttsLightFlags[1]);
     }
 
     private static boolean isLoopbackOnly() {

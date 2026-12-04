@@ -7,11 +7,26 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v51.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.51`（`hubCode=51`） | `6,998,835 B` | `76a2cf8465526c520b3a8535e0ff7ca7` |
-| `Unisound_MOD_v15.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v15` | `31,226,803 B` | `28c17eb750708fb5da832a435a7cc92e` |
+| `EchoService_MOD_v53.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.53`（`hubCode=53`） | `7,003,427 B` | `75828d6a5319261b11da6c849df9efb2` |
+| `Unisound_MOD_v19.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v19` | `31,228,931 B` | `285c384733da251112c29aa7e6200822` |
 | `R1Console_1.5.9.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.9`（`appCode=9`） | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
 
-## 更新内容摘要（截至 `v1.3.51` / `v15` / `v1.5.9`）
+## 更新内容摘要（截至 `v1.3.53` / `v19` / `v1.5.9`）
+
+- **唤醒“我在”白灯保持与加载呼吸灯精确控制（`Unisound_MOD_v19`）**：
+  - 修复 `v18` 中 `onTTSEventPlayingEnd` 在唤醒应答 `"我在"` 播完（即将进入 `doEnterASR` 听音）时误触发 `onInterrupt()` 熄灭白色唤醒听音灯的问题：通过 `factoryLoadingLightOn` 标记仅在当前轮经历过 `onASREventRecordingStop` 点亮加载灯后，才在原厂 TTS/Cancel 结束时调用 `PhicommLightListener.onTTSEnd()`（只灭加载灯，不灭唤醒白灯）。
+
+- **“再见”等离线 NLU 混合指令与兜底灭灯修复（`Unisound_MOD_v18`）**：
+  - 修复 [VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) `extractFactoryAsrText` 解析 `local_asr[].recognition_result` 嵌套 JSON（`mix` 模式如 `{"text":"再见", ...}`），使 `"再见"` 正确命中 `IntentRouter` 的 `exit_chat` 并通过 `restoreWakeup` 熄灭顶部加载呼吸灯。
+  - 修复 [GatewayGuard.java](../devcfg/src/main/java/com/r1/devcfg/GatewayGuard.java)：拦截迟到的 `onASREventRecordingStop`（防止命令已接管后再点亮加载灯），并在 `onTTSEventPlayingEnd` / `onTTSEventStop` / `onASREventCancel` 兜底熄灭加载呼吸灯，防止原厂 `DefaultANTLaunchHandler` 提前吞掉事件导致灯效长亮。
+
+- **语音点歌原唱精准匹配、呼吸灯懒解析灭灯与播放信息查询修复（`EchoService_MOD_v53` + `Unisound_MOD_v17`）**：
+  - 修复语音点播（如 `"播放陈奕迅10年"`）误播翻唱问题：[MusicAgent.java](../echohub/src/main/java/com/r1/hub/ops/MusicAgent.java) 新增 ASR 中文数字还原（`10年→十年`，保留 4 位年份）、Navidrome 无空格「歌手+歌名」自动拆词检索，以及点播候选原唱/歌手/歌名精准度重排（大幅压低翻唱/伴奏/Remix）。
+  - 修复呼吸灯持续闪烁问题：[HandlerRegistrar.java](../devcfg/src/main/java/com/r1/devcfg/HandlerRegistrar.java) 与 [VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 修复 `onEngineInitDone@head` 阶段尚未创建 `DefaultLightsHandler` 导致 `light=null` 的时序缺陷，改为首次交互懒解析 `PhicommLightListener` 并调用 `onInterrupt()` 关闭加载闪烁灯。
+  - 修复“当前正在播放的歌曲”落入大模型回复获取不到：[IntentRouter.java](../devcfg/src/main/java/com/r1/devcfg/IntentRouter.java) 扩展 `P_PLAYER_INFO` 覆盖 `"当前正在播放的歌曲"` / `"现在播放的是什么歌"` / `"这首歌是谁唱的"` 等问法，并修复 [PCtl.java](../echohub/src/main/java/com/r1/hub/ops/PCtl.java) `player.info` 与 `handleFavCurrent` 读取 `title`/`artist`（应为 `songName`/`singer`）导致曲目为空的字段错位。
+- **语音点歌起播与加载呼吸灯基础修复（`EchoService_MOD_v52` + `Unisound_MOD_v16`）**：
+  - 修复 [PCtl.java](../echohub/src/main/java/com/r1/hub/ops/PCtl.java) 派发播放全部传入 `Boolean.FALSE` 导致卡死在 `MEDIA_PREPARING`（`playState=3`）不发声的问题：统一改为 `startSelf=true`，并通过 `EasyPlayer.play` 优先退出外接占用态；修复 `player.playlist` 对语音兜底对象数组 `[{title, artist, url}]` 的兼容；增加酷我旧接口非 JSON/HTML 响应防护。
+  - 修复 [VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 在 `Route.MUSIC` 等无 TTS 回复路由下仅调用空实现 `SimpleLightListener.onRecognizeStop()` 导致顶部加载呼吸灯持续闪烁的问题：`lightLamp(light, false)` 改为同时触发 `onInterrupt()`（调用 `PhicommLightListener.turnOffLoadingLight()`），并将 `music.demand` 读超时提升至 `15000ms`。
 
 - **普通问答控制隔离（`Unisound_MOD_v15`）**：「大模型是什么」「暂停播放是什么意思」「如何进入休眠」等疑问句直达 AI 问答，不再命中本地控制；普通问答中模型误输出的 `[CMD:...]` 设备指令会被忽略。真机已验证 6 组问题均为 `FALLBACK`，明确暂停、休眠、音量与点歌指令保持原路由。
 

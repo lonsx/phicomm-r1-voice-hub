@@ -842,6 +842,47 @@ public final class HubTestMain {
 
             sendText(out, "{\"id\":\"kw4\",\"op\":\"auth.logout\",\"args\":{\"app\":\"kuwo\",\"url\":\"" + gmBase + "\"}}");
             readReply(in, "kw4");
+
+            sendText(out, "{\"id\":\"pl1\",\"op\":\"player.playlist\",\"args\":{\"urls\":[{\"title\":\"十年\",\"artist\":\"陈奕迅\",\"url\":\"http://127.0.0.1:8080/play?id=1\"}]}}");
+            JSONObject opl1 = readReply(in, "pl1");
+            check("player.playlist 兼容对象数组走 playQueue 路径",
+                    !opl1.optBoolean("ok") && "E_NO_API".equals(opl1.optString("err"))
+                    && opl1.optString("msg", "").contains("playQueue"));
+
+            sendText(out, "{\"id\":\"pl2\",\"op\":\"player.playlist\",\"args\":{\"urls\":[\"http://127.0.0.1:8080/play?id=1\"]}}");
+            JSONObject opl2 = readReply(in, "pl2");
+            check("player.playlist 字符串数组保持 playList 路径",
+                    !opl2.optBoolean("ok") && "E_NO_API".equals(opl2.optString("err"))
+                    && opl2.optString("msg", "").contains("playList"));
+
+            org.json.JSONArray kwHtml = com.r1.hub.ops.MusicAgent.parseKuwoOldSearch("<html><body>502</body></html>");
+            check("parseKuwoOldSearch 遇到 HTML 返回空数组", kwHtml != null && kwHtml.length() == 0);
+
+            org.json.JSONArray kwOk = com.r1.hub.ops.MusicAgent.parseKuwoOldSearch(
+                    "{'abslist':[{'MUSICRID':'MUSIC_123','SONGNAME':'十年','ARTIST':'陈奕迅','ALBUM':'黑白灰','DURATION':'205'}]}");
+            check("parseKuwoOldSearch 正常解析单引号 JSON",
+                    kwOk != null && kwOk.length() == 1
+                    && kwOk.optJSONObject(0) != null
+                    && "123".equals(kwOk.optJSONObject(0).optString("id"))
+                    && "十年".equals(kwOk.optJSONObject(0).optString("title")));
+
+            check("ASR 中文数字归一化 陈奕迅10年 -> 陈奕迅十年",
+                    "陈奕迅十年".equals(com.r1.hub.ops.MusicAgent.normalizeAsrMusicQuery("陈奕迅10年")));
+            check("4位年份保持不变 2002年的第一场雪",
+                    "2002年的第一场雪".equals(com.r1.hub.ops.MusicAgent.normalizeAsrMusicQuery("2002年的第一场雪")));
+
+            org.json.JSONArray cands = new org.json.JSONArray();
+            org.json.JSONObject cov = new org.json.JSONObject();
+            cov.put("source", "netease"); cov.put("id", "1501056467");
+            cov.put("title", "十年（翻自 陈奕迅）（翻自 BeatzHummer）"); cov.put("artist", "七月Trip");
+            cands.put(cov);
+            org.json.JSONObject orig = new org.json.JSONObject();
+            orig.put("source", "netease"); orig.put("id", "66842");
+            orig.put("title", "十年"); orig.put("artist", "陈奕迅");
+            cands.put(orig);
+            org.json.JSONArray ranked = com.r1.hub.ops.MusicAgent.rankDemandCandidates("陈奕迅10年", "陈奕迅十年", cands);
+            check("rankDemandCandidates 原唱陈奕迅十年排在翻唱前",
+                    ranked.length() == 2 && "66842".equals(ranked.optJSONObject(0).optString("id")));
         } finally {
             gmServer.stop(0);
         }

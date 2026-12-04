@@ -108,6 +108,7 @@ final class VoiceGateway {
     private static volatile boolean musicPausedByWakeup = false;
     private static volatile boolean syntheticWakeup = false;
     private static volatile boolean factoryUtteranceHandled = false;
+    private static volatile boolean factoryLoadingLightOn = false;
     private static volatile String convId = "";
     private static volatile Object lastCtx;
     private static volatile Object lastLight;
@@ -527,14 +528,20 @@ final class VoiceGateway {
         if (ctx != null) lastCtx = ctx;
         if (light != null) lastLight = light;
         factoryUtteranceHandled = false;
+        factoryLoadingLightOn = false;
         convId = "r1-" + Long.toHexString(System.currentTimeMillis());
         chatLeft = chatRounds;
+    }
+
+    static void onFactoryRecordingStop() {
+        factoryLoadingLightOn = true;
     }
 
     static void onFactoryRecordingStart(Object ctx, Object light) {
         if (ctx != null) lastCtx = ctx;
         if (light != null) lastLight = light;
         factoryUtteranceHandled = false;
+        factoryLoadingLightOn = false;
     }
 
     static boolean isFactoryHandled() {
@@ -576,8 +583,8 @@ final class VoiceGateway {
                             && !"full".equalsIgnoreCase(rtype)) {
                         return "";
                     }
-                    String t = nz(first.optString("recognition_result", ""));
-                    if (t.isEmpty()) t = nz(first.optString("text", ""));
+                    String t = unwrapRecognitionText(first.optString("recognition_result", ""));
+                    if (t.isEmpty()) t = unwrapRecognitionText(first.optString("text", ""));
                     if (!t.isEmpty()) return t;
                 }
             }
@@ -591,18 +598,35 @@ final class VoiceGateway {
                     if ("partial".equalsIgnoreCase(nz(first.optString("result_type", "")))) {
                         return "";
                     }
-                    String t = nz(first.optString("recognition_result", ""));
-                    if (t.isEmpty()) t = nz(first.optString("text", ""));
+                    String t = unwrapRecognitionText(first.optString("recognition_result", ""));
+                    if (t.isEmpty()) t = unwrapRecognitionText(first.optString("text", ""));
                     if (!t.isEmpty()) return t;
                 }
             }
-            String direct = nz(root.optString("text", ""));
-            if (direct.isEmpty()) direct = nz(root.optString("recognition_result", ""));
-            if (direct.isEmpty()) direct = nz(root.optString("asr_text", ""));
+            String direct = unwrapRecognitionText(root.optString("text", ""));
+            if (direct.isEmpty()) direct = unwrapRecognitionText(root.optString("recognition_result", ""));
+            if (direct.isEmpty()) direct = unwrapRecognitionText(root.optString("asr_text", ""));
             return direct;
         } catch (Throwable ignore) {
             return "";
         }
+    }
+
+    /** 兼容原厂 mix 模式把整段 NLU JSON 塞进 local_asr[].recognition_result 的格式 */
+    private static String unwrapRecognitionText(String raw) {
+        String s = nz(raw).trim();
+        if (s.startsWith("{")) {
+            try {
+                JSONObject inner = new JSONObject(s);
+                String t = nz(inner.optString("text", ""));
+                if (t.isEmpty()) t = nz(inner.optString("asr_result", ""));
+                if (t.isEmpty()) t = nz(inner.optString("asr_recongize", ""));
+                return t;
+            } catch (Throwable ignore) {
+                return "";
+            }
+        }
+        return s;
     }
 
     /**
@@ -650,7 +674,7 @@ final class VoiceGateway {
         L.i("[asr] 原厂ASR拦截路由: text=[" + text + "] route=" + dec.route + " aiReady=" + aiReady);
         final Object fApp = appCtx;
         final Object fCtx = ctx != null ? ctx : lastCtx;
-        final Object fLight = light != null ? light : lastLight;
+        final Object fLight = resolveLight(light, fCtx);
         EXEC.submit(new Runnable() {
             @Override
             public void run() {
@@ -921,7 +945,7 @@ final class VoiceGateway {
         try {
             JSONObject dReq = new JSONObject();
             dReq.put("q", q);
-            JSONObject dr = callHubOp("music.demand", dReq);
+            JSONObject dr = callHubOp("music.demand", dReq, 15000);
             if (dr != null && dr.optBoolean("ok", false)) {
                 return;
             }
@@ -1224,8 +1248,8 @@ final class VoiceGateway {
                                          IntentRouter.Decision dec, boolean speakAndRestore) {
         JSONObject st = callHubOp("player.state", new JSONObject());
         JSONObject d = st == null ? null : st.optJSONObject("data");
-        String title = d == null ? "" : nz(d.optString("title", ""));
-        String artist = d == null ? "" : nz(d.optString("artist", ""));
+        String title = d == null ? "" : nz(d.optString("songName", d.optString("title", "")));
+        String artist = d == null ? "" : nz(d.optString("singer", d.optString("artist", "")));
         String url = d == null ? "" : nz(d.optString("url", ""));
         String itemId = d == null ? "" : nz(d.optString("itemId", ""));
         if (title.isEmpty() && url.isEmpty()) {
@@ -1705,7 +1729,9 @@ final class VoiceGateway {
 
     private static void restoreWakeup(final Object ctx, final Object light) {
         factoryUtteranceHandled = false;
-        lightLamp(light, false);
+        factoryLoadingLightOn = false;
+        final Object resolvedLight = resolveLight(light, ctx);
+        lightLamp(resolvedLight, false);
         if (musicPausedByWakeup) {
             musicPausedByWakeup = false;
             Object p = HandlerRegistrar.playerOf(null, false);
@@ -1717,6 +1743,7 @@ final class VoiceGateway {
             @Override
             public void run() {
                 enterWakeupSafe(ctx);
+                lightLamp(resolvedLight, false);
             }
         }, 0L);
     }
@@ -1759,11 +1786,41 @@ final class VoiceGateway {
         } catch (Throwable ignore) { }
     }
 
-    private static void lightLamp(Object light, boolean on) {
+    private static Object resolveLight(Object light, Object ctx) {
+        if (light != null) {
+            lastLight = light;
+            return light;
+        }
+        if (lastLight != null) return lastLight;
+        Object found = HandlerRegistrar.lightOf(ctx != null ? ctx : lastCtx);
+        if (found != null) lastLight = found;
+        return found;
+    }
+
+    /**
+     * 仅在当前轮已经历 onASREventRecordingStop（loading 灯已点亮）时才熄灭加载呼吸灯，
+     * 避免在“我在”唤醒提示播报结束（即将 enterASR 拾音）时误调 onInterrupt() 熄灭白色唤醒听音灯。
+     */
+    static void turnOffLoadingLampIfActive(Object ctx, Object light) {
+        if (!factoryLoadingLightOn) return;
+        factoryLoadingLightOn = false;
+        Object resolved = resolveLight(light, ctx);
+        if (resolved == null) return;
+        try { Ref.call(resolved, "onTTSEnd"); } catch (Throwable ignore) { }
+        try { Ref.call(resolved, "onRecognizeStop"); } catch (Throwable ignore) { }
+    }
+
+    static void lightLamp(Object light, boolean on) {
+        light = resolveLight(light, lastCtx);
         if (light == null) return;
-        try {
-            Ref.call(light, on ? "onRecognizeStart" : "onRecognizeStop");
-        } catch (Throwable ignore) { }
+        if (on) {
+            try { Ref.call(light, "onRecognizeStart"); } catch (Throwable ignore) { }
+            return;
+        }
+        // PhicommLightListener 未覆写 onRecognizeStop（继承 SimpleLightListener 空实现），
+        // 仅在 onInterrupt / onTTSEnd 里调用 turnOffLoadingLight() 关闭顶部闪烁呼吸灯。
+        try { Ref.call(light, "onInterrupt"); } catch (Throwable ignore) { }
+        try { Ref.call(light, "onRecognizeStop"); } catch (Throwable ignore) { }
     }
 
     static int getAsrMaxDurationSec() {
@@ -2025,10 +2082,14 @@ final class VoiceGateway {
     }
 
     private static JSONObject callHubOp(String op, JSONObject args) {
+        return callHubOp(op, args, 8000);
+    }
+
+    private static JSONObject callHubOp(String op, JSONObject args, int readTimeoutMs) {
         try {
             HttpURLConnection conn = (HttpURLConnection) new URL("http://127.0.0.1:8080/op").openConnection();
             conn.setConnectTimeout(3000);
-            conn.setReadTimeout(8000);
+            conn.setReadTimeout(readTimeoutMs);
             conn.setRequestMethod("POST");
             conn.setDoOutput(true);
             conn.setRequestProperty("Content-Type", "application/json; charset=UTF-8");
