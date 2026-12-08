@@ -33,7 +33,7 @@ HA_TIMEOUT = float(os.environ.get("HA_TIMEOUT_MS", "12000")) / 1000.0
 _ha_agent_cache: dict = {}
 
 
-async def _ha_agent_id(c: "httpx.AsyncClient", ha_url: str, ha_agent: str = ""):
+async def _ha_agent_id(c: "httpx.AsyncClient", ha_url: str, ha_agent: str = "", ha_token: str = ""):
     """取 HA 对话代理 id：显式指定（面板 ha_agent / env）优先，否则自动发现
     （取 /api/conversation/agents 里第一个非 homeassistant 且 supported 的代理，
     即用户配置的 LLM 大模型代理）。缓存按 HA 地址隔离：命中 10 分钟；
@@ -46,7 +46,8 @@ async def _ha_agent_id(c: "httpx.AsyncClient", ha_url: str, ha_agent: str = ""):
     if cached and now - cached["ts"] < (600 if cached.get("id") else 60):
         return cached["id"]
     try:
-        resp = await c.get(f"{ha_url.rstrip('/')}/api/conversation/agents")
+        hdrs = {"Authorization": f"Bearer {ha_token}"} if ha_token else {}
+        resp = await c.get(f"{ha_url.rstrip('/')}/api/conversation/agents", headers=hdrs)
         for a in resp.json().get("agents", []):
             if a.get("id") and a["id"] != "homeassistant" and a.get("supported", True):
                 _ha_agent_cache[ha_url] = {"id": a["id"], "ts": now}
@@ -162,11 +163,14 @@ async def tts(text: str, request: Request):
     # 引擎二选一锁定（X-TTS-Engine 头，2026-10-12）：edge/xf 不做故障切换，失败 503；
     # 空 = 旧版 APK 兼容（Edge 主力+讯飞兜底）。query engine 为试听参数
     force = request.query_params.get("engine", "") or request.headers.get("X-TTS-Engine", "")
+    q_voice = request.query_params.get("voice", "")
+    edge_voice = q_voice or request.headers.get("X-Edge-Voice", "")
+    xf_voice = q_voice or request.headers.get("X-XF-Voice", "")
     mp3 = None
     engine = ""
     # 1) Edge-TTS 主力（试听讯飞音色时跳过）；句级缓存命中零合成
     if force != "xf":
-        ckey = _tts_cache_key(request.headers.get("X-Edge-Voice", ""), text)
+        ckey = _tts_cache_key(edge_voice, text)
         cached = _tts_cache_get(ckey)
         if cached is not None:
             log.info("tts cache hit %dB %r", len(cached), text[:24])
@@ -175,7 +179,7 @@ async def tts(text: str, request: Request):
         else:
             try:
                 mp3 = await asyncio.wait_for(
-                    _edge_tts(text, request.headers.get("X-Edge-Voice", "")), timeout=TTS_TIMEOUT)
+                    _edge_tts(text, edge_voice), timeout=TTS_TIMEOUT)
                 engine = "edge"
                 _tts_cache_put(ckey, mp3)
             except Exception as e:
@@ -187,7 +191,7 @@ async def tts(text: str, request: Request):
                     log.warning("edge tts transient fail (%r), retrying", e)
                     try:
                         mp3 = await asyncio.wait_for(
-                            _edge_tts(text, request.headers.get("X-Edge-Voice", "")), timeout=TTS_TIMEOUT)
+                            _edge_tts(text, edge_voice), timeout=TTS_TIMEOUT)
                         engine = "edge"
                         _tts_cache_put(ckey, mp3)
                     except Exception as e2:
@@ -203,8 +207,7 @@ async def tts(text: str, request: Request):
         api_secret = request.headers.get("X-XF-ApiSecret", "")
         if app_id and api_key and api_secret:
             try:
-                mp3 = await _xf_tts(text, app_id, api_key, api_secret,
-                                    request.headers.get("X-XF-Voice", ""))
+                mp3 = await _xf_tts(text, app_id, api_key, api_secret, xf_voice)
                 engine = "xfyun"
             except Exception as e:
                 log.warning("xfyun tts failed: %s", e)
@@ -270,10 +273,13 @@ async def ack(request: Request):
             existing = [f for f in files if f.exists()]
             if not existing:
                 try:
+                    ACK_DIR.mkdir(parents=True, exist_ok=True)
                     for i, t in enumerate(ACK_TEXTS):
                         mp3 = await asyncio.wait_for(
                             _xf_tts(t, app_id, api_key, api_secret, xv), timeout=TTS_TIMEOUT + 5)
-                        files[i].write_bytes(mp3)
+                        tmp = files[i].with_suffix(".tmp")
+                        tmp.write_bytes(mp3)
+                        tmp.replace(files[i])
                     existing = files
                     log.info("ack cache generated for xf %s", suffix)
                 except Exception as e:
@@ -292,9 +298,12 @@ async def ack(request: Request):
     existing = [f for f in files if f.exists()]
     if not existing and voice:
         try:
+            ACK_DIR.mkdir(parents=True, exist_ok=True)
             for i, t in enumerate(ACK_TEXTS):
                 mp3 = await asyncio.wait_for(_edge_tts(t, voice), timeout=TTS_TIMEOUT + 3)
-                files[i].write_bytes(mp3)
+                tmp = files[i].with_suffix(".tmp")
+                tmp.write_bytes(mp3)
+                tmp.replace(files[i])
             existing = files
             log.info("ack cache generated for voice %s", voice)
         except Exception as e:
@@ -670,7 +679,7 @@ def _match_rule(text: str):
         if m:
             if action == "__time__":
                 return {"type": "reply",
-                        "text": "现在是" + datetime.datetime.now().strftime("%H点M分").replace("M", f"{datetime.datetime.now().minute:02d}")}
+                        "text": "现在是" + datetime.datetime.now().strftime("%H点%M分")}
             if action == "__lesson__":
                 return {"type": "action", "action": "lesson"}
             if action in ("__music_random__", "__music_query__"):
@@ -838,7 +847,7 @@ async def _ha_llm_hop(text: str, h: dict) -> dict:
         return {"type": "none"}
     try:
         async with httpx.AsyncClient(timeout=HA_TIMEOUT) as c:
-            agent_id = await _ha_agent_id(c, h["ha_url"], h["ha_agent"])
+            agent_id = await _ha_agent_id(c, h["ha_url"], h["ha_agent"], h["ha_token"])
             if agent_id:
                 body2 = {"text": text, "language": "zh-CN", "agent_id": agent_id}
                 if h["conv_id"]:
@@ -953,7 +962,7 @@ async def _ai_chat_stream(text: str, h: dict):
     produced: list[str] = []
     try:
         async with httpx.AsyncClient(timeout=httpx.Timeout(17.0, connect=4.0)) as c:
-            async with c.stream("POST", h["ai_base"],
+            async with c.stream("POST", _norm_chat_url(h["ai_base"]),
                                 headers={"Authorization": f"Bearer {h['ai_key']}",
                                          "Content-Type": "application/json"},
                                 json={"model": h["ai_model"], "messages": msgs,

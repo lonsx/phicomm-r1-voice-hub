@@ -125,16 +125,25 @@ public final class BusAgent {
         // ② 退回 MessageDispatchManager 反射
         if (!available()) return false;
         try {
-            Object target = null;
             if (java.lang.reflect.Modifier.isStatic(sendMessage.getModifiers())) {
                 sendMessage.invoke(null, type, subType, arg2, obj);
-            } else {
-                Class<?> c = sendMessage.getDeclaringClass();
-                try {
-                    target = c.getMethod("getInstance").invoke(null);
-                } catch (Throwable ignore) { }
-                sendMessage.invoke(target, type, subType, arg2, obj);
+                return true;
             }
+            Class<?> c = sendMessage.getDeclaringClass();
+            Object target = null;
+            try {
+                target = c.getMethod("getInstance").invoke(null);
+            } catch (Throwable ignore) { }
+            if (target == null && centerSvc != null) {
+                // 尝试 (Context, IMessageCenterService) 构造器（跳过直接 NPE）
+                try {
+                    Class<?> ic = Class.forName("android.os.IMessageCenterService");
+                    Class<?> ctxCls = Class.forName("android.content.Context");
+                    target = c.getConstructor(ctxCls, ic).newInstance(null, centerSvc);
+                } catch (Throwable ignore) { }
+            }
+            if (target == null) return false;
+            sendMessage.invoke(target, type, subType, arg2, obj);
             return true;
         } catch (Throwable t) {
             L.w("总线发送失败 type=" + type + " sub=" + subType + " " + t.getMessage());

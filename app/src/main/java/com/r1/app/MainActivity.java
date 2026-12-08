@@ -256,6 +256,10 @@ public class MainActivity extends Activity {
             @SuppressWarnings("deprecation")
             @Override
             public void onReceivedError(WebView view, int code, String desc, String failingUrl) {
+                String cur = view != null ? view.getUrl() : null;
+                if (failingUrl != null && cur != null && !failingUrl.equals(cur)) {
+                    return;
+                }
                 showLoadError(desc + " (" + code + ")");
             }
         });

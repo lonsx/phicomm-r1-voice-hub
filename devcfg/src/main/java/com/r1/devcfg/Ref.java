@@ -4,8 +4,8 @@ import com.r1.devcfg.L;
 
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
-import java.util.HashMap;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * 轻量反射工具。
@@ -22,21 +22,26 @@ import java.util.Map;
 public final class Ref {
 
     /** 方法缓存：class#name(argc) → Method */
-    private static final Map<String, Method> METHOD_CACHE = new HashMap<String, Method>();
+    private static final Map<String, Method> METHOD_CACHE = new ConcurrentHashMap<String, Method>();
     /** 字段缓存：class#name → Field */
-    private static final Map<String, Field> FIELD_CACHE = new HashMap<String, Field>();
+    private static final Map<String, Field> FIELD_CACHE = new ConcurrentHashMap<String, Field>();
 
-    private static String lastError = "";
+    private static final ThreadLocal<String> LAST_ERROR = new ThreadLocal<String>() {
+        @Override
+        protected String initialValue() { return ""; }
+    };
 
     private Ref() { }
 
-    public static String lastError() { return lastError; }
+    public static String lastError() { return LAST_ERROR.get(); }
 
     /**
-     * 清空错误串。反射失败信息是静态的，连续调用时上一条的异常会
+     * 清空错误串。反射失败信息是线程局部的，连续调用时上一条的异常会
      * 被下一条误报出来 —— 每次「有明确返回值语义」的调用前先清一次。
      */
-    public static void clearError() { lastError = ""; }
+    public static void clearError() { LAST_ERROR.set(""); }
+
+    private static void setError(String err) { LAST_ERROR.set(err == null ? "" : err); }
 
     // ---------------- 类 ----------------
 
@@ -45,7 +50,7 @@ public final class Ref {
         try {
             return Class.forName(name);
         } catch (Throwable t) {
-            lastError = "ClassNotFound: " + name;
+            setError("ClassNotFound: " + name);
             return null;
         }
     }
@@ -91,7 +96,7 @@ public final class Ref {
             METHOD_CACHE.put(key, m);
             return m;
         }
-        lastError = "NoMethod: " + c.getSimpleName() + "." + name + "/" + argc;
+        setError("NoMethod: " + c.getSimpleName() + "." + name + "/" + argc);
         return null;
     }
 
@@ -118,7 +123,7 @@ public final class Ref {
         try {
             return m.invoke(null, args);
         } catch (Throwable t) {
-            lastError = "InvokeStatic: " + c.getSimpleName() + "." + name + " " + t;
+            setError("InvokeStatic: " + c.getSimpleName() + "." + name + " " + t);
             return null;
         }
     }
@@ -126,7 +131,7 @@ public final class Ref {
     /** 实例方法调用 */
     public static Object call(Object target, String name, Object... args) {
         if (target == null) {
-            lastError = "TargetIsNull: " + name;
+            setError("TargetIsNull: " + name);
             return null;
         }
         Method m = method(target.getClass(), name, args == null ? 0 : args.length);
@@ -134,13 +139,13 @@ public final class Ref {
         // ★ invoke 成功必须清掉「上一次」的异常串，否则调用方会把历史错误
         //   当成这次失败。踩过一次：order() 里先探测 handleOrder(String) 失败，
         //   再调 handleOrder(String,Object) 成功，结果报了个不存在的错。
-        lastError = "";
+        setError("");
         try {
             return m.invoke(target, args);
         } catch (Throwable t) {
             Throwable cause = t.getCause() != null ? t.getCause() : t;
-            lastError = "Invoke: " + name + " " + cause.getClass().getSimpleName()
-                    + ": " + cause.getMessage();
+            setError("Invoke: " + name + " " + cause.getClass().getSimpleName()
+                    + ": " + cause.getMessage());
             return null;
         }
     }
@@ -176,7 +181,7 @@ public final class Ref {
                 cur = cur.getSuperclass();
             }
         }
-        lastError = "NoField: " + c.getSimpleName() + "." + name;
+        setError("NoField: " + c.getSimpleName() + "." + name);
         return null;
     }
 
@@ -187,7 +192,7 @@ public final class Ref {
         try {
             return f.get(null);
         } catch (Throwable t) {
-            lastError = "GetStatic: " + name + " " + t;
+            setError("GetStatic: " + name + " " + t);
             return null;
         }
     }
@@ -200,7 +205,7 @@ public final class Ref {
         try {
             return f.get(target);
         } catch (Throwable t) {
-            lastError = "GetField: " + name + " " + t;
+            setError("GetField: " + name + " " + t);
             return null;
         }
     }

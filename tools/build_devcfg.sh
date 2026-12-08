@@ -14,6 +14,7 @@
 #   build_devcfg.sh   → device 进程，18080，配置类能力（只绑 127.0.0.1）
 
 set -e
+set -o pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -33,14 +34,14 @@ python3 devcfg/tools/gen_app_classes.py
 
 echo
 echo "== [2/5] 编译 + D8 =="
+DEX="devcfg/build/devcfg/classes.dex"
+rm -f "$DEX"
 if [ "$RUN_TEST" -eq 1 ]; then
     "$GRADLE" :devcfg:testDevCfg :devcfg:buildDevCfgDex --offline -q 2>&1 \
         | grep -vE '^\s*$' | tail -8
 else
     "$GRADLE" :devcfg:buildDevCfgDex --offline -q 2>&1 | grep -vE '^\s*$' | tail -6
 fi
-
-DEX="devcfg/build/devcfg/classes.dex"
 [ -f "$DEX" ] || { echo "X 没有产出 $DEX"; exit 1; }
 echo "  devcfg dex = $(stat -c%s "$DEX") B"
 
@@ -79,6 +80,8 @@ mkdir -p dist/devcfg
 #   起因：改了 DevCfgServer / 新增 VoiceBridge 后，构建"成功"但包里
 #   还是旧的 dex（gradle 静默没重编），装到机器上表现为路由 404。
 #   把这件事变成硬失败，别让它再靠肉眼发现。
+OUT_APK="releases/Unisound_MOD_v21.apk"
+mkdir -p releases
 python3 tools/janus_pack_v2.py --dex "$FRONT" --apk "$ORIG_APK" \
     --require-class com.r1.devcfg.DevCfgServer \
     --require-class com.r1.devcfg.WebConfigBridge \
@@ -90,11 +93,11 @@ python3 tools/janus_pack_v2.py --dex "$FRONT" --apk "$ORIG_APK" \
     --require-class com.phicomm.speaker.device.custom.handler.PhicommReminderHandler \
     --require-class com.phicomm.speaker.device.custom.handler.PhicommMusicScheduleHandler \
     --require-class com.phicomm.speaker.device.custom.handler.PhicommExternalMusicHandler \
-    --out releases/Unisound_MOD_v15.apk
+    --out "$OUT_APK"
 
 echo
 echo "== 完成 =="
-echo "  产物: dist/devcfg/Unisound_MOD_v1.apk"
+echo "  产物: $OUT_APK"
 echo "  说明: 装到音箱后 device 进程会在 127.0.0.1:18080 提供配置 API。"
 echo "  注意: 18080 只绑回环，外部访问必须经 player 的 8080 转发。"
 echo "  回滚: 卸载本包、装回原厂包即可（原厂包从未被修改）。"

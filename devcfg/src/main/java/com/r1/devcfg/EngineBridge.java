@@ -493,9 +493,24 @@ final class EngineBridge {
     boolean isIdle() { return boolCall(engine, "isIdle", false); }
     boolean isWakeup() { return boolCall(engine, "isWakeup", false); }
     boolean isASR() { return boolCall(engine, "isASR", false); }
+    boolean isRecognition() { return boolCall(engine, "isRecognition", false); }
     boolean isTTSPlaying() { return boolCall(engine, "isTTSPlaying", false); }
     boolean stopWakeup() { return voidCall(engine, "stopWakeup"); }
     boolean enterASR() { return voidCall(engine, "enterASR"); }
+
+    boolean setWakeupWord(List<String> words, boolean playBeep) {
+        Object eng = engine;
+        if (eng == null || words == null || words.isEmpty()) return false;
+        try {
+            Method m = eng.getClass().getMethod("setWakeupWord", List.class, boolean.class);
+            m.setAccessible(true);
+            m.invoke(eng, words, Boolean.valueOf(playBeep));
+            return true;
+        } catch (Throwable t) {
+            log("setWakeupWord 失败: " + t.getMessage());
+            return false;
+        }
+    }
 
     boolean enterWakeup() {
         Object eng = engine;
@@ -710,17 +725,23 @@ final class EngineBridge {
      * 就拿不到名字 —— 所以拿不到时按 arg0/arg1... 兜底，同时允许 args 里用 "0"/"1" 下标。
      */
     private static String[] paramNames(Method m) {
+        int argc = m.getParameterTypes().length;
+        String[] r = new String[argc];
         try {
-            java.lang.reflect.Parameter[] ps = m.getParameters();
-            String[] r = new String[ps.length];
-            for (int i = 0; i < ps.length; i++) {
-                String n = ps[i].getName();
-                r[i] = (n == null || n.startsWith("arg") && n.length() <= 4) ? String.valueOf(i) : n;
+            // Android 5.1 (API 22) 无 java.lang.reflect.Parameter，通过反射兼容 JDK8+ 桌面测试
+            Method gp = Method.class.getMethod("getParameters");
+            Object[] ps = (Object[]) gp.invoke(m);
+            if (ps != null && ps.length == argc) {
+                Method gn = ps.getClass().getComponentType().getMethod("getName");
+                for (int i = 0; i < ps.length; i++) {
+                    String n = String.valueOf(gn.invoke(ps[i]));
+                    r[i] = (n == null || n.startsWith("arg") && n.length() <= 4) ? String.valueOf(i) : n;
+                }
+                return r;
             }
-            return r;
-        } catch (Throwable t) {
-            return new String[0];
-        }
+        } catch (Throwable ignore) { }
+        for (int i = 0; i < argc; i++) r[i] = String.valueOf(i);
+        return r;
     }
 
     private void log(String s) {

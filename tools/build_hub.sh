@@ -15,6 +15,7 @@
 #   原因见 tools/dexmerge/DexMerger.java 头部注释。
 
 set -e
+set -o pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -92,16 +93,19 @@ mkdir -p dist/hub
 #   与老汪 unisound_MOD_1.3.12 的实测结构一致。
 # ★ --require-class：断言前置 dex 里确实有这些类（理由同 build_devcfg.sh）。
 #   EchoService 钩子类缺失 = 装上去 Hub 不会起；ops 类缺失 = 前端点按 404。
+HUB_CODE="$(grep -E '^hubCode=' version.properties | cut -d= -f2 | tr -d '[:space:]')"
+OUT_APK="releases/EchoService_MOD_v${HUB_CODE:-55}.apk"
+mkdir -p releases
 python3 tools/janus_pack_v2.py --dex "$FRONT" --apk "$ORIG_APK" \
     --require-class com.r1.hub.JanusHook \
     --require-class com.r1.hub.ops.AuthAgent \
     --require-class com.r1.hub.ops.DevProxy \
     --require-class com.r1.hub.ops.DirectMusicProxy \
     --require-class com.r1.hub.auth.QrGen \
-    --out releases/EchoService_MOD_v43.apk
+    --out "$OUT_APK"
 
 echo
 echo "== 完成 =="
-echo "  产物: dist/hub/EchoService_MOD_v31.apk"
+echo "  产物: $OUT_APK"
 echo "  状态: 钩子已注入 EchoService.onCreate —— 装到音箱后 Hub 会自动在 8080 监听。"
 echo "  回滚: 卸载本包、装回原厂包即可（原厂包从未被修改）。"

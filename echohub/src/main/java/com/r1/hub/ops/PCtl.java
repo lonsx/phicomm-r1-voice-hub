@@ -116,6 +116,10 @@ public final class PCtl {
      *   {songName, singer, position(ms), duration(ms), playing, mode, index, queue[]}
      */
     public static JSONObject state() {
+        return state(false);
+    }
+
+    public static JSONObject state(boolean brief) {
         JSONObject d = J.obj();
         Object p = player();
         if (p == null) {
@@ -164,7 +168,7 @@ public final class PCtl {
             J.put(d, "index", Ref.callInt(all, "getPlayIndex", -1));
             J.put(d, "mode", Ref.callInt(all, "getPlayMode", -1));
             J.put(d, "playState", Ref.callInt(all, "getPlayState", -1));
-            Object list = Ref.call(all, "getPlayList");
+            Object list = brief ? null : Ref.call(all, "getPlayList");
             if (list instanceof List) {
                 List<?> l = (List<?>) list;
                 JSONArray arr = new JSONArray();
@@ -533,6 +537,7 @@ public final class PCtl {
         Ref.call(s, "setAlbum", album == null ? "" : album);
         Ref.call(s, "setItemType", Integer.valueOf(0));
         if (itemId != null && itemId.length() > 0) Ref.call(s, "setItemId", itemId);
+        if (albumUrl != null && albumUrl.length() > 0) Ref.call(s, "setAlbumUrl", albumUrl);
         return s;
     }
 
@@ -553,7 +558,8 @@ public final class PCtl {
         r.register("player.state", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
-                return J.ok("", state());
+                boolean brief = args != null && args.optBoolean("brief", false);
+                return J.ok("", state(brief));
             }
         });
         r.register("player.state.get", new OpRouter.Handler() {
@@ -614,8 +620,8 @@ public final class PCtl {
         r.register("player.seek", h(new Cmd() {
             public boolean run(JSONObject a) {
                 if (a.has("delta_ms")) {
-                    JSONObject st = state();
-                    long cur = Math.max(0L, st.optLong("posMs", 0L));
+                    JSONObject st = state(true);
+                    long cur = Math.max(0L, st.optLong("position", st.optLong("posMs", 0L)));
                     long target = Math.max(0L, cur + a.optLong("delta_ms", 0L));
                     return seek(target);
                 }

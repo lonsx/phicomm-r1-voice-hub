@@ -516,7 +516,7 @@ async def ab_qr_state(key: str = Query(""), qrId: str = Query("")):
             ret = data.get("ret")
             msg = str(data.get("msg") or "").strip()
             has_token = any("token" in k.lower() for k in jar.keys())
-            if ret == 0 and (has_token or jar):
+            if ret == 0 and has_token:
                 cookie_str = "; ".join(f"{k}={v}" for k, v in jar.items())
                 uid = ""
                 nick = ""

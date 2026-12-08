@@ -7,11 +7,21 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v53.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.53`（`hubCode=53`） | `7,003,427 B` | `75828d6a5319261b11da6c849df9efb2` |
-| `Unisound_MOD_v19.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v19` | `31,228,931 B` | `285c384733da251112c29aa7e6200822` |
-| `R1Console_1.5.9.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.9`（`appCode=9`） | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
+| `EchoService_MOD_v55.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.55`（`hubCode=55`） | `7,007,579 B` | `582e9e78bb87146286f898fa712b02ca` |
+| `Unisound_MOD_v21.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v21` | `31,238,491 B` | `8bd9ed01fb6ced47986dc139100236cf` |
+| `R1Console_1.5.10.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.10`（`appCode=10`） | `139,422 B` | `ebef6ce81161820a51a9e286f8986a3c652` |
 
-## 更新内容摘要（截至 `v1.3.53` / `v19` / `v1.5.9`）
+## 更新内容摘要（截至 `v1.3.55` / `v21` / `v1.5.10`）
+
+- **全仓代码审查与全链路问题修复（`EchoService_MOD_v55` + `Unisound_MOD_v21` + `R1Console_1.5.10` + `docker`）**：
+  - **`devcfg` 会话/线程/配置同步**：修复 `VoiceGateway.sessionStartMs` 结束后未归零导致首次唤醒后锁死 `PlaybackWakeupSync` 的缺陷；将 `AlarmBridge.dismiss()` 与 `VoiceGateway.restoreWakeup()` 中的网络请求与小爱未安装提示移至后台线程（消除主线程 `NetworkOnMainThreadException`）；修复 `AlarmBridge.fireRing()` 纯文本提醒不清除 `ringing` 标志、`/direct/qq` 响应解析、`playMusicQuery` 优先遵循 `music.order`、`playTtsSync` 校验 `gwEnabled`、`handleDirectHomeAssistant` 透传 `ha_agent`、`handleQWeather` 空值保护、`gw_xf_voice` 与 `ai_prompt` 同步、`EngineBridge.paramNames` Android 5.1 (API 22) 兼容、`Sp.get()` 与 `Ref` 线程安全。
+  - **`echohub` & `WebUI` 功能与契约对齐**：修复 `PCtl.player.seek` `delta_ms` 读取 `position` 与 `setAlbumUrl` 透传；修复 `SoundAgent` 中文 EQ 预设（如摇滚/流行/爵士）与毫贝刻度检测；补全 `LightAgent` 对 `breath`/`marquee`/`aurora`/`spectrum`/`solid` 灯效实现；修复 `WebUI app.js` 进度毫秒转秒、当前歌曲收藏字段（`songName`/`singer`/`url`）、收藏索引对齐及过期封面清理；修复 `FavAgent`、`BookAgent`（切至 `TlsHttp` 支持 chunked/HTTPS）、`DirectMusicProxy`（补全酷我 `/play`）、`MusicAgent`（QQ Cookie 透传）、`DockerAuthAgent`、`VoiceAgent`（`voice.asr.opt`）、`HubServer`（分会话屏幕流停止与上传完整性校验）、`CapAgent`（捕获超时防护）与 `BusAgent`。
+  - **`docker`、`R1Console` 与构建脚本**：修复 `r1-gateway` HA 鉴权头、`/tts?voice=`、`/ack` 原子写与流式 URL 规范化；修复 `r1-ximalaya` QR 轮询状态判定、`r1-kuwo-api` 微信 state 持久化和 `r1-qq-api` 异常连接释放；修复 `app` 中 `NetCtl` 硬编码占位 IP、`AdbActivity` 强制安装开关及 `MainActivity` 子资源错误误判；加固 `build_devcfg.sh` / `build_hub.sh`。
+
+- **播放期免唤醒“暂停播放 / 停止播放 / 继续播放 / 切歌”全链路修复（`EchoService_MOD_v54` + `Unisound_MOD_v20`）**：
+  - 新增 [PlaybackWakeupSync.java](../devcfg/src/main/java/com/r1/devcfg/PlaybackWakeupSync.java) 与 [EngineBridge.java](../devcfg/src/main/java/com/r1/devcfg/EngineBridge.java) `setWakeupWord` 桥接：在 `EchoService` 播放/暂停/缓冲期（`playing` 或 `playState=1/2/3`）自动将 `music_running_wakeup_words` 11 词及 **`停止播放`** 动态编入 `NativeANTEngine` 唤醒词表；停止/播完后恢复为主唤醒词（避开 ASR/TTS/休眠/外接音源期）。
+  - 修复 [VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) `performAction` 与 `restoreWakeup`：`resume` / `next` / `prev` 改为优先调用 `EchoHub` `player.resume` / `player.next` / `player.prev`（修正此前因 `PhicommPlayer` 非空而跳过 `EchoHub` 且反射方法名误写为 `next`/`prev` 而非 `playNext`/`playPrev` 的缺陷），并在 `executeWakeFreeDecision` 后兜底保持唤醒态。
+  - [PCtl.java](../echohub/src/main/java/com/r1/hub/ops/PCtl.java) `player.state` 新增 `brief` 轻量模式，支持高频低开销轮询播放态。
 
 - **唤醒“我在”白灯保持与加载呼吸灯精确控制（`Unisound_MOD_v19`）**：
   - 修复 `v18` 中 `onTTSEventPlayingEnd` 在唤醒应答 `"我在"` 播完（即将进入 `doEnterASR` 听音）时误触发 `onInterrupt()` 熄灭白色唤醒听音灯的问题：通过 `factoryLoadingLightOn` 标记仅在当前轮经历过 `onASREventRecordingStop` 点亮加载灯后，才在原厂 TTS/Cancel 结束时调用 `PhicommLightListener.onTTSEnd()`（只灭加载灯，不灭唤醒白灯）。

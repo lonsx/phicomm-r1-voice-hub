@@ -413,11 +413,11 @@ public final class CapAgent {
         }
     }
 
-    /** tap：接受归一化坐标 0~1 */
+    /** tap：接受归一化坐标 0~1（>1.5 时兼容像素坐标） */
     public static boolean tap(float nx, float ny) {
         int[] s = screenSize();
-        int x = Math.round(nx * s[0]);
-        int y = Math.round(ny * s[1]);
+        int x = Math.round(nx > 1.5f ? nx : nx * s[0]);
+        int y = Math.round(ny > 1.5f ? ny : ny * s[1]);
         if (x < 0) x = 0;
         if (y < 0) y = 0;
         if (x >= s[0]) x = s[0] - 1;
@@ -431,13 +431,13 @@ public final class CapAgent {
         return exec("/system/bin/input tap " + x + " " + y, null, 3000) == 0;
     }
 
-    /** swipe：同样接受归一化坐标 */
+    /** swipe：同样接受归一化坐标 0~1（>1.5 时兼容像素坐标） */
     public static boolean swipe(float x1, float y1, float x2, float y2, int ms) {
         int[] s = screenSize();
-        int ax = Math.round(x1 * s[0]);
-        int ay = Math.round(y1 * s[1]);
-        int bx = Math.round(x2 * s[0]);
-        int by = Math.round(y2 * s[1]);
+        int ax = Math.round(x1 > 1.5f ? x1 : x1 * s[0]);
+        int ay = Math.round(y1 > 1.5f ? y1 : y1 * s[1]);
+        int bx = Math.round(x2 > 1.5f ? x2 : x2 * s[0]);
+        int by = Math.round(y2 > 1.5f ? y2 : y2 * s[1]);
         if (ms <= 0) ms = 200;
         if (!directInputDisabled) {
             long t0 = uptimeMs();
@@ -514,8 +514,20 @@ public final class CapAgent {
 
     private static String execCapture(String cmd, int timeoutMs) {
         Process p = null;
+        Thread killer = null;
         try {
             p = Runtime.getRuntime().exec(new String[]{SH, "-c", cmd});
+            final Process fp = p;
+            final long waitMs = timeoutMs > 0 ? timeoutMs : 5000L;
+            killer = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    sleep(waitMs);
+                    try { fp.destroy(); } catch (Throwable ignore) { }
+                }
+            }, "cap-capture-killer");
+            killer.setDaemon(true);
+            killer.start();
             ByteArrayOutputStream bos = new ByteArrayOutputStream(4096);
             drainTo(p.getInputStream(), bos);
             drainTo(p.getErrorStream(), bos);
@@ -524,6 +536,7 @@ public final class CapAgent {
         } catch (Throwable t) {
             return "";
         } finally {
+            if (killer != null) killer.interrupt();
             if (p != null) try { p.destroy(); } catch (Throwable ignore) { }
         }
     }

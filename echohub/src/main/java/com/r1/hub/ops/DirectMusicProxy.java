@@ -68,6 +68,8 @@ public final class DirectMusicProxy {
         try {
             if ("qq".equals(type)) {
                 url = resolveQqPlayUrl(id, nz(req.param("mmid")));
+            } else if ("kuwo".equals(type) || "kw".equals(type)) {
+                url = MusicAgent.resolveKuwoUrl(id);
             } else if ("nd".equals(type) || "navidrome".equals(type)) {
                 url = resolveNavidromePlayUrl(id, nz(req.param("suffix")));
             } else {

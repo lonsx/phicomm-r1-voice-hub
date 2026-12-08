@@ -247,8 +247,12 @@ def build_app() -> Any:
                 return Response(status_code=r.status_code, headers=h)
 
         client = httpx.AsyncClient(timeout=60.0, follow_redirects=True)
-        req = client.build_request("GET", upstream, headers=fwd)
-        r = await client.send(req, stream=True)
+        try:
+            req = client.build_request("GET", upstream, headers=fwd)
+            r = await client.send(req, stream=True)
+        except Exception:
+            await client.aclose()
+            raise
         h = {
             k: v
             for k, v in r.headers.items()

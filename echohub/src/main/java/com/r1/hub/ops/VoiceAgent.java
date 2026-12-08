@@ -799,10 +799,11 @@ public final class VoiceAgent {
             @Override
             public JSONObject handle(String op, JSONObject args) {
                 JSONObject d = J.obj();
-                if (args.has("model")) {
-                    J.put(d, "asrModel", args.optString("model", ""));
+                String model = args.optString("model", "").trim();
+                if (model.length() == 0) {
+                    model = cfgStr("gw.asrModel", "FunAudioLLM/SenseVoiceSmall");
                 }
-                J.put(d, "asrModel", cfgStr("gw.asrModel", "FunAudioLLM/SenseVoiceSmall"));
+                J.put(d, "asrModel", model);
                 J.put(d, "language", "zh-CN");
                 return J.ok("", d);
             }

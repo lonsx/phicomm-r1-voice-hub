@@ -80,37 +80,40 @@ public final class TlsHttp {
                                boolean followRedirects, int timeoutMs) throws IOException {
         URL u = new URL(urlStr);
         HttpURLConnection conn = (HttpURLConnection) u.openConnection();
-        if (conn instanceof HttpsURLConnection) {
-            SSLSocketFactory sf = getTls12Factory();
-            if (sf != null) ((HttpsURLConnection) conn).setSSLSocketFactory(sf);
-        }
-        conn.setInstanceFollowRedirects(followRedirects);
-        conn.setRequestMethod(method);
-        conn.setConnectTimeout(timeoutMs);
-        conn.setReadTimeout(timeoutMs);
-        conn.setRequestProperty("User-Agent", UA);
-        if (cookieHeader != null && cookieHeader.length() > 0) {
-            conn.setRequestProperty("Cookie", cookieHeader);
-        }
-        if (headers != null) {
-            for (Map.Entry<String, String> e : headers.entrySet()) {
-                if (e.getKey() != null && e.getValue() != null) {
-                    conn.setRequestProperty(e.getKey(), e.getValue());
-                }
-            }
-        }
-        if (body != null) {
-            conn.setDoOutput(true);
-            if (contentType != null) conn.setRequestProperty("Content-Type", contentType);
-            conn.setRequestProperty("Content-Length", String.valueOf(body.length));
-            OutputStream os = conn.getOutputStream();
-            os.write(body);
-            os.flush();
-            os.close();
-        }
-
         Resp resp = new Resp();
         try {
+            if (conn instanceof HttpsURLConnection) {
+                SSLSocketFactory sf = getTls12Factory();
+                if (sf != null) ((HttpsURLConnection) conn).setSSLSocketFactory(sf);
+            }
+            conn.setInstanceFollowRedirects(followRedirects);
+            conn.setRequestMethod(method);
+            conn.setConnectTimeout(timeoutMs);
+            conn.setReadTimeout(timeoutMs);
+            conn.setRequestProperty("User-Agent", UA);
+            if (cookieHeader != null && cookieHeader.length() > 0) {
+                conn.setRequestProperty("Cookie", cookieHeader);
+            }
+            if (headers != null) {
+                for (Map.Entry<String, String> e : headers.entrySet()) {
+                    if (e.getKey() != null && e.getValue() != null) {
+                        conn.setRequestProperty(e.getKey(), e.getValue());
+                    }
+                }
+            }
+            if (body != null) {
+                conn.setDoOutput(true);
+                if (contentType != null) conn.setRequestProperty("Content-Type", contentType);
+                conn.setRequestProperty("Content-Length", String.valueOf(body.length));
+                OutputStream os = conn.getOutputStream();
+                try {
+                    os.write(body);
+                    os.flush();
+                } finally {
+                    os.close();
+                }
+            }
+
             resp.code = conn.getResponseCode();
             String loc = conn.getHeaderField("Location");
             if (loc != null) resp.location = loc;

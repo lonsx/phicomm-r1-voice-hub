@@ -883,6 +883,31 @@ public final class HubTestMain {
             org.json.JSONArray ranked = com.r1.hub.ops.MusicAgent.rankDemandCandidates("陈奕迅10年", "陈奕迅十年", cands);
             check("rankDemandCandidates 原唱陈奕迅十年排在翻唱前",
                     ranked.length() == 2 && "66842".equals(ranked.optJSONObject(0).optString("id")));
+
+            sendText(out, "{\"id\":\"lt1\",\"op\":\"light.effect\",\"args\":{\"effect\":\"breath\",\"color\":\"#4C8DFF\"}}");
+            JSONObject olt1 = readReply(in, "lt1");
+            check("light.effect 支持 breath 返回布尔或 E_NO_LED 不崩",
+                    olt1.has("ok"));
+
+            sendText(out, "{\"id\":\"lt2\",\"op\":\"light.effect\",\"args\":{\"effect\":\"solid\",\"color\":\"#4C8DFF\"}}");
+            JSONObject olt2 = readReply(in, "lt2");
+            check("light.effect 支持 solid 映射 mono",
+                    olt2.has("ok"));
+
+            sendText(out, "{\"id\":\"sk1\",\"op\":\"player.seek\",\"args\":{\"delta_ms\":15000}}");
+            JSONObject osk1 = readReply(in, "sk1");
+            check("player.seek delta_ms 在无播放器时返回 E_NO_PLAYER",
+                    !osk1.optBoolean("ok") && "E_NO_PLAYER".equals(osk1.optString("err")));
+
+            sendText(out, "{\"id\":\"asr1\",\"op\":\"voice.asr.opt\",\"args\":{\"model\":\"SenseVoiceTest\"}}");
+            JSONObject oasr1 = readReply(in, "asr1");
+            check("voice.asr.opt 尊重传入 model 参数",
+                    oasr1.optBoolean("ok") && "SenseVoiceTest".equals(oasr1.getJSONObject("data").optString("asrModel")));
+
+            sendText(out, "{\"id\":\"au1\",\"op\":\"auth.qrcode.get\",\"args\":{\"app\":\"kugou\"}}");
+            JSONObject oau1 = readReply(in, "au1");
+            check("auth.qrcode.get 对直登不支持平台(kugou)返回 E_UNSUPPORTED",
+                    !oau1.optBoolean("ok") && "E_UNSUPPORTED".equals(oau1.optString("err")));
         } finally {
             gmServer.stop(0);
         }

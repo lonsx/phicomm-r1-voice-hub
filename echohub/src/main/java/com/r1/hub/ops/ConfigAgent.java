@@ -687,6 +687,7 @@ public final class ConfigAgent {
         J.put(w, "ai_model", s.optString("ai.model", ""));
         J.put(w, "ai_temperature", s.optString("ai.temperature", "0.7"));
         J.put(w, "ai_max_tokens", Integer.valueOf(s.optInt("ai.maxTokens", 1024)));
+        J.put(w, "ai_prompt", s.optString("ai.prompt", ""));
         boolean bkOn = s.optBoolean("ai.backupEnabled", false);
         J.put(w, "ai_backup_base_url", bkOn ? s.optString("ai.backupBaseUrl", "") : "");
         J.put(w, "ai_backup_api_key", bkOn ? s.optString("ai.backupApiKey", "") : "");
@@ -748,6 +749,7 @@ public final class ConfigAgent {
         J.put(w, "gw_xf_app_id", s.optString("gw.xfAppId", ""));
         J.put(w, "gw_xf_api_key", s.optString("gw.xfApiKey", ""));
         J.put(w, "gw_xf_api_secret", s.optString("gw.xfApiSecret", ""));
+        J.put(w, "gw_xf_voice", s.optString("gw.xfVoice", ""));
         J.put(w, "asr_max_duration", Integer.valueOf(s.optInt("voice.asrMaxDuration", 25)));
         J.put(w, "xiaoai_enabled", Boolean.valueOf(s.optBoolean("voice.xiaoaiEnabled", false)));
 

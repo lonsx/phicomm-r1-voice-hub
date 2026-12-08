@@ -109,6 +109,7 @@ final class WebConfigBridge {
         putStr(v, "ai_model", str(Ref.call(wc, "getAiModel")));
         putStr(v, "ai_temperature", str(Ref.call(wc, "getAiTemperature")));
         putStr(v, "ai_max_tokens", str(Ref.call(wc, "getAiMaxTokens")));
+        putStr(v, "ai_prompt", str(Ref.call(wc, "getAiPrompt")));
         putStr(v, "ai_backup_base_url", str(Ref.call(wc, "getAiBackupBaseUrl")));
         putStr(v, "ai_backup_api_key", str(Ref.call(wc, "getAiBackupApiKey")));
         putStr(v, "ai_backup_model", str(Ref.call(wc, "getAiBackupModel")));
@@ -144,6 +145,7 @@ final class WebConfigBridge {
         if (vals.has("ai_model")) { n += setStr(wc, "setAiModel", vals.optString("ai_model", "")); }
         if (vals.has("ai_temperature")) { n += setFloat(wc, "setAiTemperature", vals.opt("ai_temperature"), 0.7f); }
         if (vals.has("ai_max_tokens")) { n += setInt(wc, "setAiMaxTokens", vals.opt("ai_max_tokens"), 1024); }
+        if (vals.has("ai_prompt")) { n += setStr(wc, "setAiPrompt", vals.optString("ai_prompt", "")); }
         if (vals.has("ai_backup_base_url")) { n += setStr(wc, "setAiBackupBaseUrl", vals.optString("ai_backup_base_url", "")); }
         if (vals.has("ai_backup_api_key")) { n += setStr(wc, "setAiBackupApiKey", vals.optString("ai_backup_api_key", "")); }
         if (vals.has("ai_backup_model")) { n += setStr(wc, "setAiBackupModel", vals.optString("ai_backup_model", "")); }

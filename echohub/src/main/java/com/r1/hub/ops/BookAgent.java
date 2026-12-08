@@ -390,42 +390,18 @@ public final class BookAgent {
         }
     }
 
-    /** GET 并解析为 JSONObject；任何失败返回 null（调用方统一回 E_UPSTREAM） */
+    /** GET 并解析为 JSONObject；支持 HTTP/HTTPS 与 chunked 响应 */
     private static JSONObject get(String baseUrl, String path) {
         try {
-            URI u = new URI(baseUrl + path);
-            String host = u.getHost();
-            int port = u.getPort() > 0 ? u.getPort() : 80;
-            String reqPath = u.getRawPath() + (u.getRawQuery() == null ? "" : "?" + u.getRawQuery());
-            Socket s = new Socket();
-            try {
-                s.connect(new InetSocketAddress(host, port), TIMEOUT_MS);
-                s.setSoTimeout(TIMEOUT_MS);
-                String req = "GET " + reqPath + " HTTP/1.1\r\n"
-                        + "Host: " + host + (port == 80 ? "" : ":" + port) + "\r\n"
-                        + "Connection: close\r\n"
-                        + "Accept: application/json\r\n\r\n";
-                OutputStream os = s.getOutputStream();
-                os.write(req.getBytes("UTF-8"));
-                os.flush();
-
-                InputStream is = s.getInputStream();
-                ByteArrayOutputStream bos = new ByteArrayOutputStream();
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = is.read(buf)) > 0) {
-                    bos.write(buf, 0, n);
-                    if (bos.size() > 4 * 1024 * 1024) break;  // 防跑飞
-                }
-                String raw = new String(bos.toByteArray(), "UTF-8");
-                int sp = raw.indexOf("\r\n\r\n");
-                String body = sp >= 0 ? raw.substring(sp + 4) : raw;
-                body = body.trim();
-                if (body.length() == 0) return null;
-                return new JSONObject(body);
-            } finally {
-                try { s.close(); } catch (Throwable ignore) { }
+            com.r1.hub.net.TlsHttp.Resp r = com.r1.hub.net.TlsHttp.request(
+                    "GET", baseUrl + path, null, null, null, "", true, TIMEOUT_MS);
+            if (r.code < 200 || r.code >= 400) {
+                L.w("BookAgent GET HTTP " + r.code + " " + baseUrl + path);
+                return null;
             }
+            String body = r.text().trim();
+            if (body.length() == 0) return null;
+            return new JSONObject(body);
         } catch (Throwable t) {
             L.w("BookAgent GET 失败 " + baseUrl + path + " " + t);
             return null;

@@ -462,7 +462,7 @@ public final class DockerAuthAgent {
         if (onlySource != null && onlySource.length() > 0) {
             J.put(payload, onlySource, "");
         } else {
-            String[] keys = {"netease", "qq", "kugou", "soda", "bilibili", "migu"};
+            String[] keys = {"netease", "qq", "kugou", "kuwo", "soda", "bilibili", "migu"};
             for (int i = 0; i < keys.length; i++) J.put(payload, keys[i], "");
         }
         post(base, "/api/v1/system/cookies", payload.toString());
@@ -521,8 +521,8 @@ public final class DockerAuthAgent {
         try {
             URI u = new URI(base + path);
             String scheme = u.getScheme() == null ? "http" : u.getScheme();
-            if (!"http".equalsIgnoreCase(scheme)) {
-                L.w("DockerAuthAgent " + method + " 只支持内网 http: " + base);
+            if (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme)) {
+                L.w("DockerAuthAgent " + method + " 不支持的协议: " + base);
                 return null;
             }
             if (u.getHost() == null) return null;

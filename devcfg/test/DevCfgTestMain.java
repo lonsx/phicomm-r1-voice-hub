@@ -36,6 +36,7 @@ public final class DevCfgTestMain {
         checkVoiceWhit();
         checkGatewayDsp();
         checkIntentRouter();
+        checkPlaybackWakeupSync();
         checkServer();
 
         System.out.println();
@@ -572,6 +573,73 @@ public final class DevCfgTestMain {
         VoiceGateway.onFactoryRecordingStop();
         VoiceGateway.turnOffLoadingLampIfActive(null, guardDummyLight);
         eq("录音停止后 TTS 结束仅触发 onTTSEnd 灭加载灯", true, !ttsLightFlags[0] && ttsLightFlags[1]);
+    }
+
+    private static void checkPlaybackWakeupSync() throws Exception {
+        java.util.List<String> mainWords = java.util.Collections.singletonList("小智小智");
+        java.util.List<String> idleWords = PlaybackWakeupSync.buildTargetWords(mainWords, null, false);
+        eq("非播放态仅保留主唤醒词", true, idleWords.size() == 1 && "小智小智".equals(idleWords.get(0)));
+
+        java.util.List<String> playWords = PlaybackWakeupSync.buildTargetWords(mainWords, null, true);
+        eq("播放态保留自定义主唤醒词", true, playWords.contains("小智小智"));
+        eq("播放态包含原厂暂停播放", true, playWords.contains("暂停播放"));
+        eq("播放态包含原厂继续播放", true, playWords.contains("继续播放"));
+        eq("播放态包含原厂下一首", true, playWords.contains("下一首"));
+        eq("播放态包含扩展停止播放", true, playWords.contains("停止播放"));
+
+        java.util.List<String> shuffled = new java.util.ArrayList<String>(playWords);
+        java.util.Collections.reverse(shuffled);
+        eq("sameWordSet 对顺序不敏感", true, PlaybackWakeupSync.sameWordSet(playWords, shuffled));
+
+        JSONObject playingSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":true,\"playState\":1}}");
+        eq("playing=true 判定播放期", true, PlaybackWakeupSync.isPlaybackWakeupActive(playingSt, false));
+        JSONObject pausedSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":false,\"playState\":2}}");
+        eq("playState=2(MEDIA_PAUSED) 保持播放期", true, PlaybackWakeupSync.isPlaybackWakeupActive(pausedSt, false));
+        JSONObject preparingSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":false,\"playState\":3}}");
+        eq("playState=3(MEDIA_PREPARING) 保持播放期", true, PlaybackWakeupSync.isPlaybackWakeupActive(preparingSt, false));
+        JSONObject stoppedSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":false,\"playState\":0}}");
+        eq("playState=0(MEDIA_STOPPED) 退出播放期", false, PlaybackWakeupSync.isPlaybackWakeupActive(stoppedSt, true));
+        eq("player.state 暂不可达(null)保持原状态", true, PlaybackWakeupSync.isPlaybackWakeupActive(null, true));
+
+        String[] expectedActions = {
+                "暂停播放", "LOCAL_ACTION:pause",
+                "停止播放", "LOCAL_ACTION:stop",
+                "继续播放", "LOCAL_ACTION:resume",
+                "上一首", "LOCAL_ACTION:prev",
+                "下一首", "LOCAL_ACTION:next",
+                "上一首歌", "LOCAL_ACTION:prev",
+                "下一首歌", "LOCAL_ACTION:next",
+                "上一条新闻", "HUB_OP:news.prev",
+                "下一条新闻", "HUB_OP:news.next",
+                "随便来首歌", "MUSIC:",
+                "音量增大", "LOCAL_ACTION:volume_up",
+                "音量减小", "LOCAL_ACTION:volume_down"
+        };
+        for (int i = 0; i < expectedActions.length; i += 2) {
+            IntentRouter.Decision d = IntentRouter.decide(expectedActions[i], false, false);
+            eq("免唤醒词 [" + expectedActions[i] + "] 路由",
+                    expectedActions[i + 1], d.route + ":" + d.action);
+        }
+
+        // --- QQ 直连 /direct/qq 搜歌响应兼容 (items vs body.song.list) & gw_xf_voice 同步 ---
+        JSONObject qqItemsPayload = new JSONObject("{\"code\":0,\"data\":{\"song\":{\"items\":[{\"mid\":\"001ABC\",\"name\":\"十年\",\"file\":{\"media_mid\":\"002XYZ\"}}]}}}");
+        org.json.JSONArray parsedItems = VoiceGateway.parseQqSearchSongs(qqItemsPayload, "十年");
+        eq("parseQqSearchSongs 解析 DirectMusicProxy items", 1, parsedItems.length());
+        eq("parseQqSearchSongs URL 含 id 与 mmid",
+                "http://127.0.0.1:8080/play?id=001ABC&mmid=002XYZ&type=qq",
+                parsedItems.getJSONObject(0).optString("url"));
+
+        JSONObject qqBodyPayload = new JSONObject("{\"code\":0,\"data\":{\"body\":{\"song\":{\"list\":[{\"mid\":\"003DEF\",\"name\":\"浮夸\",\"media_mid\":\"004UVW\"}]}}}}");
+        org.json.JSONArray parsedBody = VoiceGateway.parseQqSearchSongs(qqBodyPayload, "浮夸");
+        eq("parseQqSearchSongs 解析 Docker body.song.list", 1, parsedBody.length());
+        eq("parseQqSearchSongs Docker fallback media_mid",
+                "http://127.0.0.1:8080/play?id=003DEF&mmid=004UVW&type=qq",
+                parsedBody.getJSONObject(0).optString("url"));
+
+        JSONObject xfCfg = new JSONObject();
+        xfCfg.put("gw_xf_voice", "xiaofeng");
+        VoiceGateway.writeConfig(null, xfCfg);
+        eq("gw_xf_voice 写入并可读回", "xiaofeng", VoiceGateway.readConfig(null).optString("xf_voice"));
     }
 
     private static boolean isLoopbackOnly() {

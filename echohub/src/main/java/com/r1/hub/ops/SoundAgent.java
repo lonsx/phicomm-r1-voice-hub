@@ -87,11 +87,26 @@ public final class SoundAgent {
         return raw.trim();
     }
 
+    private static String mapCnPresetToEn(String p) {
+        if ("正常".equals(p) || "标准".equals(p) || "默认".equals(p)) return "Normal";
+        if ("流行".equals(p)) return "Pop";
+        if ("摇滚".equals(p)) return "Rock";
+        if ("爵士".equals(p)) return "Jazz";
+        if ("古典".equals(p)) return "Classical";
+        if ("民谣".equals(p)) return "Folk";
+        if ("舞曲".equals(p)) return "Dance";
+        if ("重金属".equals(p) || "重低音".equals(p) || "低音".equals(p)) return "Heavy Metal";
+        if ("平直".equals(p) || "原声".equals(p)) return "Flat";
+        if ("嘻哈".equals(p)) return "Hip Hop";
+        return p;
+    }
+
     /** 将名称或下标解析为 Set_Eq_Preset(short) 所需的预设下标 */
     private static short resolvePresetIndex(Object fx, String p) {
         try {
             return (short) Integer.parseInt(p);
         } catch (NumberFormatException ignore) { }
+        String mapped = mapCnPresetToEn(p);
         Object presets = Ref.call(fx, "Get_Eq_Preset_List");
         if (presets instanceof List) {
             List<?> list = (List<?>) presets;
@@ -104,7 +119,8 @@ public final class SoundAgent {
                     if (end < 0) end = s.indexOf('}', nm + 5);
                     name = (end > nm + 5 ? s.substring(nm + 5, end) : s.substring(nm + 5)).trim();
                 }
-                if (name.equalsIgnoreCase(p) || s.equalsIgnoreCase(p)) {
+                if (name.equalsIgnoreCase(p) || s.equalsIgnoreCase(p)
+                        || name.equalsIgnoreCase(mapped) || s.equalsIgnoreCase(mapped)) {
                     int pm = s.indexOf("Preset=");
                     if (pm >= 0) {
                         int pend = s.indexOf(',', pm + 7);
@@ -119,6 +135,36 @@ public final class SoundAgent {
             }
         }
         return 0;
+    }
+
+    /** 判断 Get_Eq_Bands() 是否返回毫贝刻度（±1500，对应 UI ±150 * 0.1dB） */
+    private static boolean isMillibelScale(Object bands) {
+        if (!(bands instanceof java.util.Map)) return false;
+        for (Object val : ((java.util.Map<?, ?>) bands).values()) {
+            if (val instanceof Number && Math.abs(((Number) val).intValue()) >= 500) {
+                return true;
+            }
+            if (val instanceof List) {
+                List<?> list = (List<?>) val;
+                for (int i = 0; i < list.size(); i++) {
+                    Object item = list.get(i);
+                    if (item instanceof Number && Math.abs(((Number) item).intValue()) >= 500) {
+                        return true;
+                    }
+                    if (item instanceof java.util.Map) {
+                        for (java.util.Map.Entry<?, ?> be : ((java.util.Map<?, ?>) item).entrySet()) {
+                            String bk = String.valueOf(be.getKey()).toLowerCase(java.util.Locale.US);
+                            if (be.getValue() instanceof Number
+                                    && (bk.contains("level") || bk.contains("gain"))
+                                    && Math.abs(((Number) be.getValue()).intValue()) >= 500) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return false;
     }
 
     /** 汇总当前音效配置 */
@@ -314,13 +360,8 @@ public final class SoundAgent {
                 if (level > 1500) level = 1500;
                 // 若前端传入 -100..100 (0.1dB) 而设备 EQ 量程为毫贝 (±1500)，自动换算 ×10
                 Object bands = Ref.call(fx, "Get_Eq_Bands");
-                if (bands instanceof java.util.Map && Math.abs(level) <= 150) {
-                    for (Object val : ((java.util.Map<?, ?>) bands).values()) {
-                        if (val instanceof Number && Math.abs(((Number) val).intValue()) >= 500) {
-                            level *= 10;
-                            break;
-                        }
-                    }
+                if (isMillibelScale(bands) && Math.abs(level) <= 150) {
+                    level *= 10;
                 }
                 // Set_Eq_BandLevel(short, short)
                 try {

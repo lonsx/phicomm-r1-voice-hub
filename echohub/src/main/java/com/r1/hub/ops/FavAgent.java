@@ -64,6 +64,16 @@ public final class FavAgent {
                 String title = args.optString("title", "").trim();
                 String artist = args.optString("artist", "").trim();
                 String url = args.optString("url", "").trim();
+                if ((url.isEmpty() || title.isEmpty()) && PCtl.available()) {
+                    JSONObject st = PCtl.state(true);
+                    String stTitle = st.optString("songName", "").trim();
+                    String stUrl = st.optString("url", "").trim();
+                    if (title.isEmpty() && !stTitle.isEmpty()) title = stTitle;
+                    if (artist.isEmpty()) artist = st.optString("singer", "").trim();
+                    if (url.isEmpty() && !stUrl.isEmpty() && (stTitle.isEmpty() || stTitle.equalsIgnoreCase(title))) {
+                        url = stUrl;
+                    }
+                }
                 if (title.isEmpty() && url.isEmpty()) {
                     return J.err("", "E_BAD_ARG", "缺少歌曲标题或链接");
                 }
@@ -133,8 +143,10 @@ public final class FavAgent {
                         }
                         if (it != null) next.put(it);
                     }
-                    if (removed) save(next);
-                    syncCloudLikeAsync(remSrc, remId, remUrl, false);
+                    if (removed) {
+                        save(next);
+                        syncCloudLikeAsync(remSrc, remId, remUrl, false);
+                    }
                     JSONObject d = J.obj();
                     J.put(d, "removed", Boolean.valueOf(removed));
                     J.put(d, "count", Integer.valueOf(next.length()));

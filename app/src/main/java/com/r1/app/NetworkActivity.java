@@ -87,6 +87,9 @@ public class NetworkActivity extends Activity {
     @Override
     protected void onCreate(Bundle b) {
         super.onCreate(b);
+        String ip = getIntent() == null ? null : getIntent().getStringExtra("ip");
+        if (ip == null || ip.trim().isEmpty()) ip = new Prefs(this).lastIp();
+        NetCtl.setTargetIp(ip);
         int m = getIntent() == null ? MODE_FIRST : getIntent().getIntExtra("mode", MODE_FIRST);
         if (m == MODE_FIRST || m == MODE_AGAIN) mode = m;
         buildUi();
@@ -383,7 +386,7 @@ public class NetworkActivity extends Activity {
             // ★ 连上热点后，DHCP 给的网关就是音箱本身 —— 现探现用，不写死
             final String gw = onAp ? NetCtl.detectAndCacheGateway(NetworkActivity.this) : null;
             final boolean reach = onAp && NetCtl.apReachable(NetworkActivity.this);
-            final boolean online = NetCtl.tcpAlive(NetCtl.DEFAULT_IP, NetCtl.ADB_PORT, 900);
+            final boolean online = NetCtl.tcpAlive(NetCtl.targetIp(), NetCtl.ADB_PORT, 900);
             runOnUiThread(() -> {
                 stateText.setText(state);
                 boolean inConfig = state.contains("= 2");

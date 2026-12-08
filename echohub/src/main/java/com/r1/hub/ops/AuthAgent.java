@@ -58,7 +58,8 @@ public final class AuthAgent {
                 }
                 if ("qq".equals(src)) return QqDirect.qrGet("qqmusic", QqDirect.AID_QQ_MUSIC);
                 if ("kuwo".equals(src)) return KuwoDirect.qrGet();
-                return NetEaseDirect.qrGet();
+                if ("netease".equals(src)) return NetEaseDirect.qrGet();
+                return J.err("", "E_UNSUPPORTED", "直连扫码暂不支持平台: " + rawApp);
             }
         });
 
@@ -79,8 +80,10 @@ public final class AuthAgent {
                     res = QqDirect.qrState("qqmusic", QqDirect.AID_QQ_MUSIC, qrsig);
                 } else if ("kuwo".equals(src)) {
                     res = KuwoDirect.qrState(qrsig);
-                } else {
+                } else if ("netease".equals(src)) {
                     res = NetEaseDirect.qrState(qrsig);
+                } else {
+                    return J.err("", "E_UNSUPPORTED", "直连扫码暂不支持平台: " + rawApp);
                 }
                 if (res != null && res.optBoolean("ok", false)) {
                     JSONObject data = res.optJSONObject("data");

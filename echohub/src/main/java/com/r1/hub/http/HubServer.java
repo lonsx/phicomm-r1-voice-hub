@@ -291,6 +291,7 @@ public final class HubServer implements WsSession.OpDispatcher {
         java.io.File dir = new java.io.File("/data/local/tmp");
         if (!dir.exists() || !dir.canWrite()) dir = new java.io.File(System.getProperty("java.io.tmpdir", "/tmp"));
         java.io.File dst = new java.io.File(dir, safeName);
+        boolean completed = false;
         java.io.FileOutputStream fos = new java.io.FileOutputStream(dst);
         try {
             byte[] buf = new byte[8192];
@@ -302,8 +303,14 @@ public final class HubServer implements WsSession.OpDispatcher {
                 rem -= r;
             }
             fos.flush();
+            completed = (rem == 0);
         } finally {
             fos.close();
+        }
+        if (!completed) {
+            try { dst.delete(); } catch (Throwable ignore) { }
+            HttpResp.json(out, 200, J.err("", "E_INCOMPLETE", "文件上传未完整接收").toString(), false);
+            return;
         }
         JSONObject d = J.obj();
         J.put(d, "path", dst.getAbsolutePath());
@@ -353,20 +360,19 @@ public final class HubServer implements WsSession.OpDispatcher {
             s.setScreenStreaming(true);
         } else if ("screen.stream.stop".equals(peekOp)) {
             s.setScreenStreaming(false);
+            if (screenSubscriberCount() > 0) {
+                // 仍有其他客户端在订阅屏幕流，只停当前会话、不杀全局抓屏线程
+                String id = peek != null ? peek.optString("id", "") : "";
+                JSONObject okResp = J.ok(id, J.obj());
+                s.send(okResp);
+                return;
+            }
         }
         JSONObject resp = router.dispatch(text);
         if (resp != null) s.send(resp);
         if ("screen.stream.start".equals(peekOp) && (resp == null || !resp.optBoolean("ok", false))) {
             s.setScreenStreaming(false);
-        } else if ("screen.stream.stop".equals(peekOp)) {
-            clearScreenStreaming();
         }
-    }
-
-    private void clearScreenStreaming() {
-        List<WsSession> copy;
-        synchronized (sessions) { copy = new ArrayList<WsSession>(sessions); }
-        for (WsSession s : copy) s.setScreenStreaming(false);
     }
 
     /**

@@ -136,6 +136,7 @@ final class HandlerRegistrar {
         // 初始化语音网关与本地闹钟守护，并把 GatewayGuard 挂到 pipeline 最前面
         Object appCtx = DevCfg.appContextRef();
         VoiceGateway.initFromPrefs(appCtx);
+        PlaybackWakeupSync.start(appCtx);
         AlarmBridge.init(appCtx);
         if (!guardRegistered) {
             try {

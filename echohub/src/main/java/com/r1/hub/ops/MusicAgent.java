@@ -1250,7 +1250,7 @@ public final class MusicAgent {
         return stream.toString();
     }
 
-    private static String resolveKuwoUrl(String id) throws Exception {
+    public static String resolveKuwoUrl(String id) throws Exception {
         String mode = ConfigAgent.str("music.kuwo.mode", "device");
         String api = normBase(ConfigAgent.getStr("music.kuwo.api"));
         String rawCk = ConfigAgent.getStr("music.kuwo.cookie");
@@ -1434,7 +1434,7 @@ public final class MusicAgent {
                             + TlsHttp.urlEnc(uid) + "&format=json&utf8=1";
                     Map<String, String> hdrs = new LinkedHashMap<String, String>();
                     hdrs.put("Referer", "https://y.qq.com/");
-                    TlsHttp.Resp r = TlsHttp.get(u, hdrs, "", true);
+                    TlsHttp.Resp r = TlsHttp.get(u, hdrs, com.r1.hub.auth.QqDirect.toHttpCookie(ck), true);
                     JSONObject raw = new JSONObject(r.text());
                     JSONObject data = raw.optJSONObject("data");
                     JSONArray cl = data == null ? null : data.optJSONArray("cdlist");
@@ -1565,7 +1565,8 @@ public final class MusicAgent {
                         + TlsHttp.urlEnc(id) + "&format=json";
                 Map<String, String> hdrs = new LinkedHashMap<String, String>();
                 hdrs.put("Referer", "https://y.qq.com/");
-                TlsHttp.Resp r = TlsHttp.get(u, hdrs, "", true);
+                String ck = com.r1.hub.auth.QqDirect.toHttpCookie(ConfigAgent.getStr("music.qq.cookie"));
+                TlsHttp.Resp r = TlsHttp.get(u, hdrs, ck, true);
                 JSONObject raw = new JSONObject(r.text());
                 JSONArray cdlist = raw.optJSONArray("cdlist");
                 JSONObject first = (cdlist != null && cdlist.length() > 0) ? cdlist.optJSONObject(0) : null;

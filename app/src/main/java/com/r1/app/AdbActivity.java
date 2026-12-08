@@ -1095,7 +1095,8 @@ public class AdbActivity extends Activity {
         final Uri uri = data.getData();
         final String fname = queryFileName(uri);
         final long fsize = queryFileSize(uri);
-        final boolean autoInstall = pendingAutoInstall || fname.toLowerCase().endsWith(".apk");
+        final boolean autoInstall = pendingAutoInstall;
+        pendingAutoInstall = false;
         String dir = ("/sdcard".equals(curDir) || curDir.startsWith("/sdcard/")
                 || "/data/local/tmp".equals(curDir)) ? curDir : "/data/local/tmp";
         if (autoInstall) dir = "/data/local/tmp";

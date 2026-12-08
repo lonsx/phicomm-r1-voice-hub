@@ -96,7 +96,9 @@ final class VoiceGateway {
     private static volatile String xfAppId = "";
     private static volatile String xfApiKey = "";
     private static volatile String xfApiSecret = "";
+    private static volatile String xfVoice = "";
     private static volatile int chatRounds = 5;
+    private static volatile boolean prefsLoaded = false;
     private static final List<JSONObject> DIRECT_HISTORY = new ArrayList<JSONObject>();
 
     private static volatile long lastWakeupMs = 0L;
@@ -170,9 +172,12 @@ final class VoiceGateway {
             xfAppId = nz(spStr(sp, "xf_app_id", ""));
             xfApiKey = nz(spStr(sp, "xf_api_key", ""));
             xfApiSecret = nz(spStr(sp, "xf_api_secret", ""));
+            xfVoice = nz(spStr(sp, "xf_voice", ""));
             chatRounds = spInt(sp, "chat_rounds", 5);
             asrMaxDurationSec = clampAsrSec(spInt(sp, "asr_max_sec", DEFAULT_ASR_MAX_SEC));
+            prefsLoaded = true;
             applyRecordingFlag(!isXiaoaiActive() && isGatewayActive());
+            PlaybackWakeupSync.start(ctx);
         } catch (Throwable t) {
             L.w("[gw] 读取配置失败: " + t.getMessage());
         }
@@ -180,6 +185,8 @@ final class VoiceGateway {
 
     static synchronized void writeConfig(Object ctx, JSONObject values) {
         if (values == null) return;
+        ensurePrefsLoaded(ctx);
+        prefsLoaded = true;
         boolean touched = false;
         Object ed = null;
         Object sp = prefsOf(ctx);
@@ -255,6 +262,11 @@ final class VoiceGateway {
             edPutStr(ed, "xf_api_secret", xfApiSecret);
             touched = true;
         }
+        if (values.has("gw_xf_voice")) {
+            xfVoice = nz(values.optString("gw_xf_voice", ""));
+            edPutStr(ed, "xf_voice", xfVoice);
+            touched = true;
+        }
         if (values.has("gw_chat_rounds")) {
             try { chatRounds = Integer.parseInt(String.valueOf(values.opt("gw_chat_rounds")).trim()); }
             catch (Throwable ignore) { }
@@ -281,7 +293,11 @@ final class VoiceGateway {
         }
         if (touched) {
             if (ed != null) {
-                try { ed.getClass().getMethod("apply").invoke(ed); } catch (Throwable ignore) { }
+                try {
+                    ed.getClass().getMethod("apply").invoke(ed);
+                } catch (Throwable ignore) {
+                    try { ed.getClass().getMethod("commit").invoke(ed); } catch (Throwable ignore2) { }
+                }
             }
             applyRecordingFlag(!isXiaoaiActive() && isGatewayActive());
             L.i("[gw] 网关配置已同步 enabled=" + gwEnabled + " mode=" + gwMode + " url=" + gwUrl
@@ -318,6 +334,7 @@ final class VoiceGateway {
         J.put(o, "asr_model", asrModel);
         J.put(o, "tts_engine", ttsEngine);
         J.put(o, "edge_voice", edgeVoice);
+        J.put(o, "xf_voice", xfVoice);
         J.put(o, "chat_rounds", Integer.valueOf(chatRounds));
         J.put(o, "has_sf_key", Boolean.valueOf(!sfKey.isEmpty()));
         J.put(o, "has_xf", Boolean.valueOf(!xfAppId.isEmpty() && !xfApiKey.isEmpty() && !xfApiSecret.isEmpty()));
@@ -325,7 +342,7 @@ final class VoiceGateway {
     }
 
     private static void ensurePrefsLoaded(Object ctx) {
-        if (ctx != null && !gwEnabled && gwUrl.isEmpty() && !aiEnabled && !xiaoaiEnabled) {
+        if (ctx != null && !prefsLoaded) {
             initFromPrefs(ctx);
         }
     }
@@ -428,10 +445,11 @@ final class VoiceGateway {
         if (isXiaoaiActive()) {
             JSONObject st = xiaoaiState(appCtx);
             if (!st.optBoolean("installed", false)) {
-                playLocalTtsWithWait("未安装小爱同学 Lite，请先通过 ADB 安装或在语音设置中关闭小爱接管");
-                restoreWakeup(ctx, light);
+                speakAsync(appCtx, "未安装小爱同学 Lite，请先通过 ADB 安装或在语音设置中关闭小爱接管");
+                scheduleRestoreWakeup(ctx, light, 1800L);
                 return true;
             }
+            musicPausedByWakeup = false;
             wakeXiaoai(appCtx);
             restoreWakeup(ctx, light);
             return true;
@@ -839,13 +857,13 @@ final class VoiceGateway {
     private static boolean performAction(Object ctx, String action, JSONObject args) {
         AudioManager am = ctx == null ? null : (AudioManager) Ref.call(ctx, "getSystemService", "audio");
         if (am != null) {
-            if ("volume_up".equals(action)) {
+            if ("volume_up".equals(action) || "vol_up".equals(action)) {
                 int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
                 int max = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC);
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.min(max, cur + 2), 0);
                 return true;
             }
-            if ("volume_down".equals(action)) {
+            if ("volume_down".equals(action) || "vol_down".equals(action)) {
                 int cur = am.getStreamVolume(AudioManager.STREAM_MUSIC);
                 am.setStreamVolume(AudioManager.STREAM_MUSIC, Math.max(0, cur - 2), 0);
                 return true;
@@ -858,6 +876,12 @@ final class VoiceGateway {
                     return true;
                 }
             }
+        }
+
+        if ("remind".equals(action) && args != null) {
+            AlarmBridge.init(ctx);
+            JSONObject r = AlarmBridge.handle("add", args);
+            return r != null && r.optBoolean("ok", false);
         }
 
         if ("alarm_dismiss".equals(action)) {
@@ -875,12 +899,16 @@ final class VoiceGateway {
             musicPausedByWakeup = false;
             if (p != null) Ref.call(p, "pause");
             callHubOp("player.pause", new JSONObject());
+            PlaybackWakeupSync.triggerSoon(250L);
             return true;
         }
         if ("resume".equals(action)) {
             musicPausedByWakeup = false;
-            if (p != null) Ref.call(p, "resume");
-            else callHubOp("player.resume", new JSONObject());
+            JSONObject r = callHubOp("player.resume", new JSONObject());
+            if ((r == null || !r.optBoolean("ok", false)) && p != null) {
+                Ref.call(p, "resume");
+            }
+            PlaybackWakeupSync.triggerSoon(250L);
             return true;
         }
         if ("stop".equals(action)) {
@@ -888,18 +916,25 @@ final class VoiceGateway {
             musicPausedByWakeup = false;
             if (p != null) Ref.call(p, "stop");
             callHubOp("player.stop", new JSONObject());
+            PlaybackWakeupSync.triggerSoon(250L);
             return true;
         }
         if ("next".equals(action)) {
             musicPausedByWakeup = false;
-            if (p != null) Ref.call(p, "next");
-            else callHubOp("player.next", new JSONObject());
+            JSONObject r = callHubOp("player.next", new JSONObject());
+            if ((r == null || !r.optBoolean("ok", false)) && p != null) {
+                Ref.call(p, "playNext");
+            }
+            PlaybackWakeupSync.triggerSoon(250L);
             return true;
         }
         if ("prev".equals(action)) {
             musicPausedByWakeup = false;
-            if (p != null) Ref.call(p, "prev");
-            else callHubOp("player.prev", new JSONObject());
+            JSONObject r = callHubOp("player.prev", new JSONObject());
+            if ((r == null || !r.optBoolean("ok", false)) && p != null) {
+                Ref.call(p, "playPrev");
+            }
+            PlaybackWakeupSync.triggerSoon(250L);
             return true;
         }
         return false;
@@ -907,6 +942,20 @@ final class VoiceGateway {
 
     private static void playMusicQuery(Object ctx, String query) {
         musicPausedByWakeup = false;
+        String q = (query == null || query.isEmpty()) ? "热门歌曲" : query;
+        // 1. 优先走 EchoHub music.demand（严格遵循用户在 WebUI 配置的 music.order 与原唱加权）
+        try {
+            JSONObject dReq = new JSONObject();
+            dReq.put("q", q);
+            JSONObject dr = callHubOp("music.demand", dReq, 15000);
+            if (dr != null && dr.optBoolean("ok", false)) {
+                return;
+            }
+        } catch (Throwable t) {
+            L.w("[gw] music.demand 调起失败，走直连兜底: " + t.getMessage());
+        }
+
+        // 2. 次选本地 Navidrome 客户端直连（当 EchoHub 未就绪时的兼容兜底）
         try {
             Class<?> ndCls = Class.forName("com.phicomm.speaker.device.custom.music.NavidromeMusicClient");
             Class<?> ctxCls = Class.forName("android.content.Context");
@@ -940,20 +989,7 @@ final class VoiceGateway {
             L.w("[gw] Navidrome 播放尝试失败: " + t.getMessage());
         }
 
-        // 优先走 EchoHub music.demand（按用户配置的 music.order 顺序在网易云/QQ/酷我/Navidrome 点播）
-        String q = (query == null || query.isEmpty()) ? "热门歌曲" : query;
-        try {
-            JSONObject dReq = new JSONObject();
-            dReq.put("q", q);
-            JSONObject dr = callHubOp("music.demand", dReq, 15000);
-            if (dr != null && dr.optBoolean("ok", false)) {
-                return;
-            }
-        } catch (Throwable t) {
-            L.w("[gw] music.demand 调起失败，走直连兜底: " + t.getMessage());
-        }
-
-        // 兜底：依次尝试 EchoHub /direct/netease 与 /direct/qq 搜歌并播放
+        // 3. 兜底：依次尝试 EchoHub /direct/netease 与 /direct/qq 搜歌并播放
         try {
             String raw = httpGetText("http://127.0.0.1:8080/direct/netease/cloudsearch?keywords="
                     + URLEncoder.encode(q, "UTF-8") + "&limit=10", null, 8000);
@@ -982,37 +1018,56 @@ final class VoiceGateway {
         try {
             String raw = httpGetText("http://127.0.0.1:8080/direct/qq/search/general_search?keyword="
                     + URLEncoder.encode(q, "UTF-8") + "&num=10", null, 8000);
-            JSONObject jo = new JSONObject(raw);
-            JSONObject data = jo.optJSONObject("data");
-            JSONObject body = data == null ? null : data.optJSONObject("body");
-            JSONObject song = body == null ? null : body.optJSONObject("song");
-            JSONArray list = song == null ? null : song.optJSONArray("list");
-            if (list != null && list.length() > 0) {
-                JSONArray urls = new JSONArray();
-                for (int i = 0; i < list.length(); i++) {
-                    JSONObject s = list.optJSONObject(i);
-                    if (s == null) continue;
-                    String mid = s.optString("mid", "");
-                    if (mid.isEmpty()) continue;
-                    JSONObject file = s.optJSONObject("file");
-                    String mmid = file == null ? "" : file.optString("media_mid", "");
-                    JSONObject entry = new JSONObject();
-                    entry.put("title", s.optString("name", q));
-                    entry.put("url", "http://127.0.0.1:8080/play?id=" + URLEncoder.encode(mid, "UTF-8")
-                            + "&mmid=" + URLEncoder.encode(mmid, "UTF-8") + "&type=qq");
-                    urls.put(entry);
-                }
-                if (urls.length() > 0) {
-                    JSONObject req = new JSONObject();
-                    req.put("urls", urls);
-                    callHubOp("player.playlist", req);
-                    return;
-                }
+            JSONArray urls = parseQqSearchSongs(new JSONObject(raw), q);
+            if (urls.length() > 0) {
+                JSONObject req = new JSONObject();
+                req.put("urls", urls);
+                callHubOp("player.playlist", req);
+                return;
             }
         } catch (Throwable t) {
             L.w("[gw] /direct/qq 搜歌兜底失败: " + t.getMessage());
         }
         playTtsSync(ctx, "没有找到相关歌曲");
+    }
+
+    /** 兼容 EchoHub DirectMusicProxy (`data.song.items`) 与 Docker QQ API (`data.body.song.list`) 搜歌返回 */
+    static JSONArray parseQqSearchSongs(JSONObject jo, String fallbackTitle) {
+        JSONArray urls = new JSONArray();
+        if (jo == null) return urls;
+        JSONObject data = jo.optJSONObject("data");
+        if (data == null) return urls;
+        JSONArray list = null;
+        JSONObject song = data.optJSONObject("song");
+        if (song != null) {
+            list = song.optJSONArray("items");
+            if (list == null) list = song.optJSONArray("list");
+        }
+        if (list == null) {
+            JSONObject body = data.optJSONObject("body");
+            JSONObject bSong = body == null ? null : body.optJSONObject("song");
+            if (bSong != null) {
+                list = bSong.optJSONArray("list");
+                if (list == null) list = bSong.optJSONArray("items");
+            }
+        }
+        if (list == null) return urls;
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject s = list.optJSONObject(i);
+            if (s == null) continue;
+            String mid = nz(s.optString("mid", s.optString("songmid", "")));
+            if (mid.isEmpty()) continue;
+            JSONObject file = s.optJSONObject("file");
+            String mmid = file == null ? nz(s.optString("media_mid", "")) : nz(file.optString("media_mid", ""));
+            try {
+                JSONObject entry = new JSONObject();
+                entry.put("title", s.optString("name", s.optString("songname", fallbackTitle)));
+                entry.put("url", "http://127.0.0.1:8080/play?id=" + URLEncoder.encode(mid, "UTF-8")
+                        + "&mmid=" + URLEncoder.encode(mmid, "UTF-8") + "&type=qq");
+                urls.put(entry);
+            } catch (Throwable ignore) { }
+        }
+        return urls;
     }
 
     /** 在线喜马拉雅语音直连：通过 EchoHub book.search -> book.play */
@@ -1043,8 +1098,8 @@ final class VoiceGateway {
 
     static boolean playTtsSync(Object ctx, String text) {
         if (text == null || text.isEmpty()) return false;
-        if (ctx != null && gwUrl.isEmpty()) initFromPrefs(ctx);
-        if (!"direct_ai".equals(gwMode) && !gwUrl.isEmpty()) {
+        ensurePrefsLoaded(ctx);
+        if (gwEnabled && !"direct_ai".equals(gwMode) && !gwUrl.isEmpty()) {
             boolean ok = previewTts(ctx, J.put(J.obj(), "text", text)).optBoolean("ok", false);
             if (ok) return true;
         }
@@ -1141,7 +1196,11 @@ final class VoiceGateway {
                         "睡眠定时设置失败");
                 return;
             case HUB_OP:
-                if ("fav.play".equals(dec.action)) musicPausedByWakeup = false;
+                if ("fav.play".equals(dec.action)
+                        || "music.special.play".equals(dec.action)
+                        || "radio.play".equals(dec.action)) {
+                    musicPausedByWakeup = false;
+                }
                 runHubOp(appCtx, ctx, light, dec.action, dec.args,
                         dec.reply.isEmpty() ? "好的，已执行" : dec.reply,
                         "该操作暂不可用");
@@ -1150,6 +1209,7 @@ final class VoiceGateway {
                 handleFavCurrent(appCtx, ctx, light, dec);
                 return;
             case XIAOAI: {
+                musicPausedByWakeup = false;
                 JSONObject st = xiaoaiState(appCtx);
                 if (!st.optBoolean("installed", false)) {
                     playTtsSync(appCtx, "未检测到小爱同学 Lite，请先通过 ADB 安装");
@@ -1193,6 +1253,7 @@ final class VoiceGateway {
         switch (dec.route) {
             case REPLY:
                 if (!dec.reply.isEmpty()) playTtsSync(appCtx, dec.reply);
+                ensureWakeupAfterWakeFree(ctx);
                 return;
             case LIGHT:
             case SLEEP_TIMER:
@@ -1200,12 +1261,16 @@ final class VoiceGateway {
                 runHubOp(appCtx, ctx, light, dec.action, dec.args,
                         dec.reply.isEmpty() ? "好的，已执行" : dec.reply,
                         "该操作暂不可用", infoOp, false);
+                ensureWakeupAfterWakeFree(ctx);
+                PlaybackWakeupSync.triggerSoon(350L);
                 return;
             case FAV_CURRENT:
                 handleFavCurrent(appCtx, ctx, light, dec, false);
+                ensureWakeupAfterWakeFree(ctx);
                 return;
             case LOCAL_ACTION:
                 performAction(appCtx, dec.action, dec.args);
+                ensureWakeupAfterWakeFree(ctx);
                 return;
             default:
                 executeDecision(appCtx, ctx, light, dec);
@@ -1288,10 +1353,10 @@ final class VoiceGateway {
             Class<?> wcCls = Class.forName(WebConfigBridge.CLS_WEB_CONFIG);
             Object wc = Ref.callStatic(wcCls, "load", appCtx);
             if (wc == null) return false;
-            String url = nz(String.valueOf(Ref.call(wc, "getQweatherUrl")));
-            String tok = nz(String.valueOf(Ref.call(wc, "getQweatherToken")));
+            String url = nzObj(Ref.call(wc, "getQweatherUrl"));
+            String tok = nzObj(Ref.call(wc, "getQweatherToken"));
             String city = dec.args.optString("city", "");
-            if (city.isEmpty()) city = nz(String.valueOf(Ref.call(wc, "getQwCity")));
+            if (city.isEmpty()) city = nzObj(Ref.call(wc, "getQwCity"));
             int dayOffset = dec.args.optInt("dayOffset", 0);
 
             Class<?> qwCls = Class.forName("com.phicomm.speaker.device.custom.weather.QWeather");
@@ -1346,6 +1411,8 @@ final class VoiceGateway {
             JSONObject body = new JSONObject();
             body.put("text", text);
             body.put("language", "zh-CN");
+            String haAgent = nz(cfg.optString("ha_agent", ""));
+            if (!haAgent.isEmpty()) body.put("agent_id", haAgent);
             if (!convId.isEmpty()) body.put("conversation_id", convId);
 
             Map<String, String> hdr = new LinkedHashMap<String, String>();
@@ -1415,28 +1482,32 @@ final class VoiceGateway {
         conn.setDoOutput(true);
         conn.setRequestProperty("Authorization", "Bearer " + sfKey);
         conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
-        OutputStream out = conn.getOutputStream();
         try {
-            String p1 = "--" + boundary + "\r\n"
-                    + "Content-Disposition: form-data; name=\"model\"\r\n\r\n"
-                    + model + "\r\n";
-            out.write(p1.getBytes("UTF-8"));
-            String p2 = "--" + boundary + "\r\n"
-                    + "Content-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n"
-                    + "Content-Type: audio/wav\r\n\r\n";
-            out.write(p2.getBytes("UTF-8"));
-            out.write(wav);
-            out.write(("\r\n--" + boundary + "--\r\n").getBytes("UTF-8"));
-            out.flush();
+            OutputStream out = conn.getOutputStream();
+            try {
+                String p1 = "--" + boundary + "\r\n"
+                        + "Content-Disposition: form-data; name=\"model\"\r\n\r\n"
+                        + model + "\r\n";
+                out.write(p1.getBytes("UTF-8"));
+                String p2 = "--" + boundary + "\r\n"
+                        + "Content-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n"
+                        + "Content-Type: audio/wav\r\n\r\n";
+                out.write(p2.getBytes("UTF-8"));
+                out.write(wav);
+                out.write(("\r\n--" + boundary + "--\r\n").getBytes("UTF-8"));
+                out.flush();
+            } finally {
+                out.close();
+            }
+            int code = conn.getResponseCode();
+            InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            byte[] resp = readStream(in);
+            if (code < 200 || code >= 300) throw new Exception("SF HTTP " + code + ": " + new String(resp, "UTF-8"));
+            JSONObject jo = new JSONObject(new String(resp, "UTF-8"));
+            return jo.optString("text", "").trim();
         } finally {
-            out.close();
+            conn.disconnect();
         }
-        int code = conn.getResponseCode();
-        InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        byte[] resp = readStream(in);
-        if (code < 200 || code >= 300) throw new Exception("SF HTTP " + code + ": " + new String(resp, "UTF-8"));
-        JSONObject jo = new JSONObject(new String(resp, "UTF-8"));
-        return jo.optString("text", "").trim();
     }
 
     private static String callDirectLlm(Object ctx, String userText) {
@@ -1587,7 +1658,7 @@ final class VoiceGateway {
     static JSONObject previewTts(Object ctx, JSONObject req) {
         JSONObject d = J.obj();
         if (ctx == null) return J.err("", "E_NOT_READY", "Context 未就绪", d);
-        if (gwUrl.isEmpty()) initFromPrefs(ctx);
+        ensurePrefsLoaded(ctx);
 
         JSONObject args = req != null ? req : J.obj();
         String effUrl = normUrl(args.optString("url", args.optString("gw_url", gwUrl)));
@@ -1608,7 +1679,7 @@ final class VoiceGateway {
                 effVoice = ev;
             }
         } else if ("xf".equalsIgnoreCase(effEngine)) {
-            String xv = effVoice.isEmpty() ? nz(args.optString("xf_voice", "")) : effVoice;
+            String xv = effVoice.isEmpty() ? def(args.optString("xf_voice", ""), xfVoice) : effVoice;
             if (!xv.isEmpty()) {
                 hdr.put("X-XF-Voice", xv);
                 effVoice = xv;
@@ -1728,16 +1799,25 @@ final class VoiceGateway {
     }
 
     private static void restoreWakeup(final Object ctx, final Object light) {
+        sessionStartMs = 0L;
         factoryUtteranceHandled = false;
         factoryLoadingLightOn = false;
         final Object resolvedLight = resolveLight(light, ctx);
         lightLamp(resolvedLight, false);
         if (musicPausedByWakeup) {
             musicPausedByWakeup = false;
-            Object p = HandlerRegistrar.playerOf(null, false);
-            if (p != null) {
-                try { Ref.call(p, "resume"); } catch (Throwable ignore) { }
-            }
+            EXEC.submit(new Runnable() {
+                @Override
+                public void run() {
+                    JSONObject r = callHubOp("player.resume", new JSONObject());
+                    if (r == null || !r.optBoolean("ok", false)) {
+                        Object p = HandlerRegistrar.playerOf(null, false);
+                        if (p != null) {
+                            try { Ref.call(p, "resume"); } catch (Throwable ignore) { }
+                        }
+                    }
+                }
+            });
         }
         postMain(new Runnable() {
             @Override
@@ -1746,6 +1826,7 @@ final class VoiceGateway {
                 lightLamp(resolvedLight, false);
             }
         }, 0L);
+        PlaybackWakeupSync.triggerSoon(400L);
     }
 
     private static void scheduleRestoreWakeup(final Object ctx, final Object light, long delayMs) {
@@ -1961,12 +2042,13 @@ final class VoiceGateway {
     // ==================== HTTP 客户端 ====================
 
     private static Map<String, String> buildGatewayHeaders(Object ctx) {
-        if (ctx != null && gwUrl.isEmpty()) initFromPrefs(ctx);
+        ensurePrefsLoaded(ctx);
         Map<String, String> h = new LinkedHashMap<String, String>();
         h.put("X-SF-ApiKey", sfKey);
         h.put("X-ASR-Model", asrModel);
         h.put("X-TTS-Engine", ttsEngine);
         h.put("X-Edge-Voice", edgeVoice);
+        if (!xfVoice.isEmpty()) h.put("X-XF-Voice", xfVoice);
         if (!xfAppId.isEmpty() && !xfApiKey.isEmpty() && !xfApiSecret.isEmpty()) {
             h.put("X-XF-AppID", xfAppId);
             h.put("X-XF-ApiKey", xfApiKey);
@@ -2013,23 +2095,27 @@ final class VoiceGateway {
                 }
             }
         }
-        OutputStream out = conn.getOutputStream();
         try {
-            String partHdr = "--" + boundary + "\r\n"
-                    + "Content-Disposition: form-data; name=\"audio\"; filename=\"a.wav\"\r\n"
-                    + "Content-Type: audio/wav\r\n\r\n";
-            out.write(partHdr.getBytes("UTF-8"));
-            out.write(wav);
-            out.write(("\r\n--" + boundary + "--\r\n").getBytes("UTF-8"));
-            out.flush();
+            OutputStream out = conn.getOutputStream();
+            try {
+                String partHdr = "--" + boundary + "\r\n"
+                        + "Content-Disposition: form-data; name=\"audio\"; filename=\"a.wav\"\r\n"
+                        + "Content-Type: audio/wav\r\n\r\n";
+                out.write(partHdr.getBytes("UTF-8"));
+                out.write(wav);
+                out.write(("\r\n--" + boundary + "--\r\n").getBytes("UTF-8"));
+                out.flush();
+            } finally {
+                out.close();
+            }
+            int code = conn.getResponseCode();
+            InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            byte[] resp = readStream(in);
+            if (code < 200 || code >= 300) throw new Exception("HTTP " + code + ": " + new String(resp, "UTF-8"));
+            return new String(resp, "UTF-8");
         } finally {
-            out.close();
+            conn.disconnect();
         }
-        int code = conn.getResponseCode();
-        InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        byte[] resp = readStream(in);
-        if (code < 200 || code >= 300) throw new Exception("HTTP " + code + ": " + new String(resp, "UTF-8"));
-        return new String(resp, "UTF-8");
     }
 
     private static String httpGetText(String urlStr, Map<String, String> headers, int timeoutMs) throws Exception {
@@ -2061,24 +2147,50 @@ final class VoiceGateway {
                 }
             }
         }
-        if (body != null) {
-            conn.setDoOutput(true);
-            OutputStream out = conn.getOutputStream();
-            try {
-                if (body.length > 0) out.write(body);
-                out.flush();
-            } finally {
-                out.close();
+        try {
+            if (body != null) {
+                conn.setDoOutput(true);
+                OutputStream out = conn.getOutputStream();
+                try {
+                    if (body.length > 0) out.write(body);
+                    out.flush();
+                } finally {
+                    out.close();
+                }
             }
+            int code = conn.getResponseCode();
+            InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            byte[] resp = readStream(in);
+            if (code < 200 || code >= 300) {
+                String snippet = resp.length > 0 ? new String(resp, 0, Math.min(resp.length, 160), "UTF-8") : "";
+                throw new HttpStatusException(code, snippet);
+            }
+            return resp;
+        } finally {
+            conn.disconnect();
         }
-        int code = conn.getResponseCode();
-        InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
-        byte[] resp = readStream(in);
-        if (code < 200 || code >= 300) {
-            String snippet = resp.length > 0 ? new String(resp, 0, Math.min(resp.length, 160), "UTF-8") : "";
-            throw new HttpStatusException(code, snippet);
+    }
+
+    static boolean isBusyForWakeupSync() {
+        return SESSION_BUSY.get() || sessionStartMs != 0L;
+    }
+
+    static JSONObject queryPlayerBriefState() {
+        JSONObject args = new JSONObject();
+        J.put(args, "brief", Boolean.TRUE);
+        return callHubOp("player.state", args, 1500);
+    }
+
+    private static void ensureWakeupAfterWakeFree(final Object ctx) {
+        final EngineBridge eb = DevCfg.engineBridge();
+        if (eb != null && eb.isIdle()) {
+            postMain(new Runnable() {
+                @Override
+                public void run() {
+                    enterWakeupSafe(ctx);
+                }
+            }, 0L);
         }
-        return resp;
     }
 
     private static JSONObject callHubOp(String op, JSONObject args) {
@@ -2086,8 +2198,9 @@ final class VoiceGateway {
     }
 
     private static JSONObject callHubOp(String op, JSONObject args, int readTimeoutMs) {
+        HttpURLConnection conn = null;
         try {
-            HttpURLConnection conn = (HttpURLConnection) new URL("http://127.0.0.1:8080/op").openConnection();
+            conn = (HttpURLConnection) new URL("http://127.0.0.1:8080/op").openConnection();
             conn.setConnectTimeout(3000);
             conn.setReadTimeout(readTimeoutMs);
             conn.setRequestMethod("POST");
@@ -2097,12 +2210,20 @@ final class VoiceGateway {
             body.put("op", op);
             body.put("args", args == null ? new JSONObject() : args);
             OutputStream out = conn.getOutputStream();
-            out.write(body.toString().getBytes("UTF-8"));
-            out.close();
-            byte[] resp = readStream(conn.getInputStream());
+            try {
+                out.write(body.toString().getBytes("UTF-8"));
+                out.flush();
+            } finally {
+                out.close();
+            }
+            int code = conn.getResponseCode();
+            InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            byte[] resp = readStream(in);
             return new JSONObject(new String(resp, "UTF-8"));
         } catch (Throwable t) {
             return null;
+        } finally {
+            if (conn != null) try { conn.disconnect(); } catch (Throwable ignore) { }
         }
     }
 
@@ -2117,11 +2238,15 @@ final class VoiceGateway {
 
     private static byte[] readStream(InputStream in) throws Exception {
         if (in == null) return new byte[0];
-        ByteArrayOutputStream bos = new ByteArrayOutputStream(4096);
-        byte[] buf = new byte[4096];
-        int n;
-        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-        return bos.toByteArray();
+        try {
+            ByteArrayOutputStream bos = new ByteArrayOutputStream(4096);
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toByteArray();
+        } finally {
+            try { in.close(); } catch (Throwable ignore) { }
+        }
     }
 
     private static void putAscii(byte[] dst, int off, String s) {
@@ -2148,6 +2273,7 @@ final class VoiceGateway {
     }
 
     private static String nz(String s) { return s == null ? "" : s.trim(); }
+    private static String nzObj(Object o) { return o == null ? "" : String.valueOf(o).trim(); }
     private static String def(String s, String d) { String t = nz(s); return t.isEmpty() ? d : t; }
     private static boolean asBool(Object v) {
         if (v instanceof Boolean) return ((Boolean) v).booleanValue();

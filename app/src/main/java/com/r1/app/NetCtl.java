@@ -79,9 +79,18 @@ final class NetCtl {
     /** IJetty 端口。原厂写死 8080。 */
     static final int AP_PORT = 8080;
 
-    /** R1 只跑一个网段，不用再扫 */
-    static final String DEFAULT_IP = "[IP]";
+    /** 目标音箱局域网 IP（由 NetworkActivity 按 Intent/Prefs 注入，避免写死） */
+    static final String DEFAULT_IP = "192.168.1.100";
     static final int ADB_PORT = 5555;
+    private static volatile String sTargetIp = "";
+
+    static void setTargetIp(String ip) {
+        sTargetIp = ip == null ? "" : ip.trim();
+    }
+
+    static String targetIp() {
+        return (sTargetIp != null && !sTargetIp.isEmpty()) ? sTargetIp : DEFAULT_IP;
+    }
 
     /** Settings.Global 里 NetControl 用来标记"正在配网"的键，值 2 = 开 */
     static final String GLOBAL_KEY_CONFIG = "echo_scene_for_interrupt";
@@ -135,9 +144,9 @@ final class NetCtl {
 
         // ★ 先探端口：设备不在线时不要一条条去跑命令，
         //   每条都要等 ADB 握手超时（5条 × 6s = 30s），界面会一直卡在"检测中"。
-        boolean portOpen = tcpAlive(DEFAULT_IP, ADB_PORT, 800);
+        boolean portOpen = tcpAlive(targetIp(), ADB_PORT, 800);
         if (!portOpen) {
-            sb.append("设备不在线（").append(DEFAULT_IP).append(":").append(ADB_PORT)
+            sb.append("设备不在线（").append(targetIp()).append(":").append(ADB_PORT)
               .append(" 连不上）\n");
             sb.append(GLOBAL_KEY_CONFIG).append(" = 无法读取\n");
             sb.append("wlan0 无法读取\n");
@@ -159,7 +168,7 @@ final class NetCtl {
 
         // ★ 配置态下 8080 会被原厂 Jetty 占用；常规状态下 8080 是老汪固件的设置面板。
         //   两者都在听，所以端口本身不能区分状态，只能当参考。
-        sb.append(AP_PORT).append(" ").append(tcpAlive(DEFAULT_IP, AP_PORT, 800)
+        sb.append(AP_PORT).append(" ").append(tcpAlive(targetIp(), AP_PORT, 800)
                 ? "在监听（配置态：原厂 Jetty；常规：固件设置面板）"
                 : "未监听").append('\n');
 
@@ -335,12 +344,12 @@ final class NetCtl {
     static String execAdb(String cmd) {
         AdbShell a = null;
         try {
-            a = new AdbShell(DEFAULT_IP, ADB_PORT, null);
+            a = new AdbShell(targetIp(), ADB_PORT, null);
             a.connect();
             // ★ exec 要求 shellLocalId 已就绪；connect 是异步的，必须等握手完成。
             long deadline = System.currentTimeMillis() + 6000;
             while (!a.connected() && System.currentTimeMillis() < deadline) Thread.sleep(80);
-            if (!a.connected()) return "error: adb 握手超时（" + DEFAULT_IP + ":" + ADB_PORT + " 不通）";
+            if (!a.connected()) return "error: adb 握手超时（" + targetIp() + ":" + ADB_PORT + " 不通）";
             Thread.sleep(120);
             AdbShell.Result r = a.exec(cmd, 12000);
             return r.out == null ? "" : r.out;

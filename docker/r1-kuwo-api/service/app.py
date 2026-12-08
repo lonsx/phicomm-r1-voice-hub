@@ -694,7 +694,7 @@ async def kuwo_qr_wx():
         img_resp.raise_for_status()
         img_b64 = base64.b64encode(img_resp.content).decode("ascii")
         ident = uuidlib.uuid4().hex
-        _QR_SESSIONS[ident] = {"kind": "wx", "created": time.monotonic(), "uuid": uuid}
+        _QR_SESSIONS[ident] = {"kind": "wx", "created": time.monotonic(), "uuid": uuid, "state": state}
         return {
             "ok": True,
             "type": "wx",

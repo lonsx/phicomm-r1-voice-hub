@@ -47,6 +47,10 @@ final class Sp {
     Object get(String name, String key) {
         Object p = prefs(name);
         if (p == null) return null;
+        Object all = Ref.call(p, "getAll");
+        if (all instanceof java.util.Map) {
+            return ((java.util.Map<?, ?>) all).get(key);
+        }
         return Ref.call(p, "getString", key, null);
     }
 

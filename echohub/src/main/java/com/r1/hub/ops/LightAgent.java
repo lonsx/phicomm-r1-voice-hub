@@ -261,8 +261,8 @@ public final class LightAgent {
             brightness = lastBrightness > 0 ? lastBrightness : 80;
         }
 
-        if ("mono".equals(name)) {
-            effect = "mono";
+        if ("mono".equals(name) || "solid".equals(name)) {
+            effect = "solid".equals(name) ? "solid" : "mono";
             powered = true;
             if (setLedColor(scaledColor(color, brightness))) {
                 BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_BRIGHTNESS, brightness, null);
@@ -287,10 +287,10 @@ public final class LightAgent {
     }
 
     private static int effectCode(String name) {
-        if ("rainbow".equals(name)) return 1;
-        if ("rotate".equals(name)) return 2;
-        if ("mono".equals(name)) return 3;
-        if ("pulse".equals(name)) return 4;
+        if ("rainbow".equals(name) || "aurora".equals(name)) return 1;
+        if ("rotate".equals(name) || "marquee".equals(name)) return 2;
+        if ("mono".equals(name) || "solid".equals(name)) return 3;
+        if ("pulse".equals(name) || "breath".equals(name) || "spectrum".equals(name)) return 4;
         return 0;
     }
 
@@ -313,19 +313,42 @@ public final class LightAgent {
                     if ("rainbow".equals(name)) {
                         int hue = (frame * 6) % 360;
                         rawRgb = hsv(hue, 255, 255);
-                    } else if ("rotate".equals(name)) {
-                        // 三色轮转：用色相偏移模拟
+                    } else if ("rotate".equals(name) || "marquee".equals(name)) {
+                        // 流光/跑马灯：逐颗高亮顺时针扫过 15 颗底灯
+                        if ("marquee".equals(name)) {
+                            int pos = frame % 15;
+                            int hue = (frame * 12) % 360;
+                            setLedMaskColor(MASK_ALL, scaledColor(color, Math.max(15, brightness / 4)));
+                            setLedMaskColor(1L << pos, scaledColor(hsv(hue, 255, 255), brightness));
+                            return;
+                        }
                         int hue = (frame * 20) % 360;
                         rawRgb = hsv(hue, 230, 255);
-                    } else if ("pulse".equals(name)) {
-                        // 按当前音量映射亮度
-                        int vol = Volume.get();
-                        if (vol < 0) vol = 50;
-                        int b = 60 + (vol * 195 / 100);
+                    } else if ("aurora".equals(name)) {
+                        // 极光渐变：青-绿-蓝-紫平滑摆动
+                        double wave = (Math.sin(frame * 0.25) + 1.0) * 0.5;
+                        int hue = 140 + (int) Math.round(wave * 150.0);
+                        rawRgb = hsv(hue % 360, 220, 255);
+                    } else if ("breath".equals(name)) {
+                        // 呼吸灯：正弦包络平滑明暗
+                        double wave = (Math.sin(frame * 0.35) + 1.0) * 0.5;
+                        int b = (int) Math.round(40 + wave * 215);
                         int c = color & 0xFFFFFF;
                         int r = ((c >> 16) & 0xFF) * b / 255;
                         int g = ((c >> 8) & 0xFF) * b / 255;
                         int bl = (c & 0xFF) * b / 255;
+                        rawRgb = (r << 16) | (g << 8) | bl;
+                    } else if ("pulse".equals(name) || "spectrum".equals(name)) {
+                        // 律动/频谱：按当前音量映射色相与亮度
+                        int vol = Volume.get();
+                        if (vol < 0) vol = 50;
+                        int b = 60 + (vol * 195 / 100);
+                        int baseC = "spectrum".equals(name)
+                                ? hsv(((frame * 15) + vol * 2) % 360, 240, 255)
+                                : (color & 0xFFFFFF);
+                        int r = ((baseC >> 16) & 0xFF) * b / 255;
+                        int g = ((baseC >> 8) & 0xFF) * b / 255;
+                        int bl = (baseC & 0xFF) * b / 255;
                         rawRgb = (r << 16) | (g << 8) | bl;
                     } else {
                         rawRgb = color;

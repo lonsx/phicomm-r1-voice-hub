@@ -56,7 +56,12 @@ final class AlarmBridge {
 
     static void dismiss() {
         ringing = false;
-        hubPost("player.stop", new JSONObject());
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                hubPost("player.stop", new JSONObject());
+            }
+        }, "alarm-dismiss").start();
     }
 
     static JSONObject handle(String action, JSONObject args) {
@@ -205,12 +210,22 @@ final class AlarmBridge {
                     hubPost("player.play", a);
                 }
             } catch (Throwable ignore) { }
+        } else {
+            // 纯 TTS 提醒播完即恢复常规唤醒，避免 ringing 残留劫持下一次唤醒
+            new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    try { Thread.sleep(10000L); } catch (InterruptedException ignore) { }
+                    ringing = false;
+                }
+            }, "alarm-ring-clear").start();
         }
     }
 
     private static void hubPost(String op, JSONObject args) {
+        HttpURLConnection c = null;
         try {
-            HttpURLConnection c = (HttpURLConnection) new URL("http://127.0.0.1:8080/op").openConnection();
+            c = (HttpURLConnection) new URL("http://127.0.0.1:8080/op").openConnection();
             c.setConnectTimeout(2000);
             c.setReadTimeout(3000);
             c.setRequestMethod("POST");
@@ -220,23 +235,35 @@ final class AlarmBridge {
             b.put("op", op);
             b.put("args", args == null ? new JSONObject() : args);
             OutputStream os = c.getOutputStream();
-            os.write(b.toString().getBytes("UTF-8"));
-            os.close();
+            try {
+                os.write(b.toString().getBytes("UTF-8"));
+                os.flush();
+            } finally {
+                os.close();
+            }
             c.getResponseCode();
-        } catch (Throwable ignore) { }
+        } catch (Throwable ignore) {
+        } finally {
+            if (c != null) try { c.disconnect(); } catch (Throwable ignore) { }
+        }
     }
 
     private static byte[] httpGet(String u) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(u).openConnection();
         c.setConnectTimeout(3000);
         c.setReadTimeout(5000);
-        java.io.InputStream in = c.getInputStream();
-        ByteArrayOutputStream bos = new ByteArrayOutputStream();
-        byte[] buf = new byte[2048];
-        int n;
-        while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-        in.close();
-        return bos.toByteArray();
+        java.io.InputStream in = null;
+        try {
+            in = c.getInputStream();
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[2048];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return bos.toByteArray();
+        } finally {
+            if (in != null) try { in.close(); } catch (Throwable ignore) { }
+            try { c.disconnect(); } catch (Throwable ignore) { }
+        }
     }
 
     private static JSONArray copyList() {

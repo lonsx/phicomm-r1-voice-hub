@@ -278,7 +278,7 @@
     if (m.id && pending[m.id]) {
       var cb = pending[m.id];
       delete pending[m.id];
-      try { cb(!!m.ok, m.data, m.err || ''); } catch (e) { }
+      try { cb(!!m.ok, m.data, m.err || m.msg || '', m.msg || ''); } catch (e) { }
       return;
     }
     if (m.event) dispatchEvent(m.event, m.data);
@@ -374,13 +374,14 @@
 
   // ==================== 播放控制 ====================
 
-  var state = { playing: false, songName: '', singer: '', pos: 0, dur: 0, vol: 0, mode: 2 };
+  var state = { playing: false, songName: '', singer: '', url: '', pos: 0, dur: 0, vol: 0, mode: 2 };
   var MODE_TXT = { 1: '随机', 2: '顺序', 3: '单曲' };
 
   function applyPlay(d) {
     if (!d) return;
     if (d.songName != null) state.songName = d.songName;
     if (d.singer != null) state.singer = d.singer;
+    if (d.url != null) state.url = d.url;
     if (d.duration != null) state.dur = d.duration;
     if (d.position != null) state.pos = d.position;
     if (d.playing != null) state.playing = !!d.playing;
@@ -415,8 +416,8 @@
   function renderProgress() {
     var pct = state.dur > 0 ? Math.min(100, state.pos / state.dur * 100) : 0;
     $('seekFill').style.width = pct + '%';
-    $('posTxt').textContent = fmtTime(state.pos);
-    $('durTxt').textContent = fmtTime(state.dur);
+    $('posTxt').textContent = fmtTime((state.pos || 0) / 1000);
+    $('durTxt').textContent = fmtTime((state.dur || 0) / 1000);
   }
 
   function refreshPlay() {
@@ -599,11 +600,16 @@
     send('music.lyrics', { title: title, artist: artist === '--' ? '' : artist }, function (ok, d) {
       if (key !== lrcTrackKey) return;
       if (ok && d) {
-        if (d.cover && $('discCover')) {
+        if ($('discCover')) {
           var img = $('discCover');
-          img.onerror = function () { img.style.display = 'none'; };
-          img.src = d.cover;
-          img.style.display = 'block';
+          if (d.cover) {
+            img.onerror = function () { img.style.display = 'none'; };
+            img.src = d.cover;
+            img.style.display = 'block';
+          } else {
+            img.style.display = 'none';
+            img.src = '';
+          }
         }
         lrcLines = d.lines || [];
         renderLrcList(lrcLines.length ? '' : '暂无该曲目歌词，点击可返回唱片');
@@ -663,7 +669,7 @@
       lastExtrasKey = playingKey;
       var coverEl = $('discCover');
       if (!title || title === '未在播放') {
-        if (coverEl) coverEl.style.display = 'none';
+        if (coverEl) { coverEl.style.display = 'none'; coverEl.src = ''; }
         if ($('btnFav')) $('btnFav').className = 'ico sm';
         if (lrcMode) ensureLyricsForCurrent();
       } else {
@@ -1606,11 +1612,15 @@
     topCard.appendChild(el('div', 'hd', '当前曲目与收藏'));
     var addCurBtn = el('button', 'btn', '★ 收藏当前播放歌曲');
     addCurBtn.onclick = function () {
-      if (!state.title || state.title === '未在播放') {
+      if (!state.songName || state.songName === '未在播放') {
         toast('当前没有在播放歌曲');
         return;
       }
-      send('fav.add', { title: state.title, artist: state.artist || '' }, function (ok, d, err) {
+      send('fav.add', {
+        title: state.songName,
+        artist: (state.singer && state.singer !== '--') ? state.singer : '',
+        url: state.url || ''
+      }, function (ok, d, err) {
         if (!ok) { toast('收藏失败：' + errText(err, 'fav.add')); return; }
         toast(d && d.added ? '已加入收藏' : '该歌曲已在收藏中');
         loadFavList(listCard);
@@ -1649,7 +1659,7 @@
           ops.style.flex = 'none';
           var pb = el('button', 'btn sm', '播放');
           pb.onclick = function () {
-            send('fav.play', { index: idx }, function (ok2, d2, err2) {
+            send('fav.play', { index: idx, reverse: false }, function (ok2, d2, err2) {
               if (!ok2) toast('播放失败：' + errText(err2, 'fav.play'));
               else toast('开始播放收藏：' + (it.title || ''));
             });

@@ -49,6 +49,11 @@ public class DeviceScanner {
 
     public void cancel() { cancelled.set(true); }
 
+    public void shutdown() {
+        cancelled.set(true);
+        pool.shutdownNow();
+    }
+
     /** 取本机在局域网中的站点本地 IPv4 */
     public static String localIpv4() {
         try {
