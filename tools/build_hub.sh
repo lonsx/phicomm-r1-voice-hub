@@ -8,7 +8,7 @@
 #   echohub/build/hub/classes.dex          自研 hub DEX（未合并）
 #   echohub/build/hub/front.dex            Janus 前置 DEX（原厂 + hub 已合并，钩子已注入）
 #   echohub/build/hub/assets/webui/        WebUI 资源（备查，实际编进 dex）
-#   dist/hub/EchoService_MOD_v31.apk       最终可装包
+#   releases/EchoService_MOD_v<hubCode>.apk  最终可装包
 #
 # 关键变化（v1）：
 #   不再手工打字节补丁，改用 dexlib2（baksmali 官方读写库）做合并 + 钩子注入。

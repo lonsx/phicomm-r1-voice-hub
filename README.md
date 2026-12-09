@@ -71,13 +71,13 @@ r1-voice-hub/
 
 ## 最新交付版本
 
-> 最新二进制安装包位于本仓库的 [GitHub Releases](../../releases)（本地整理包中位于 `releases/` 目录）：
+> 最新二进制安装包位于本仓库的 [GitHub Releases](https://github.com/lonsx/phicomm-r1-voice-hub/releases)（本地整理包中位于 `releases/` 目录）：
 
 | 组件 | 版本 | 文件名 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.51` | `EchoService_MOD_v51.apk` | `6,998,835 B` | `76a2cf8465526c520b3a8535e0ff7ca7` |
-| **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v15` | `Unisound_MOD_v15.apk` | `31,226,803 B` | `28c17eb750708fb5da832a435a7cc92e` |
-| **R1Console**（Android 手机伴侣 APP） | `v1.5.9` | `R1Console_1.5.9.apk` | `139,196 B` | `bcb47971d3d61e4f6cefdc1f302c85e6` |
+| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.55` | `EchoService_MOD_v55.apk` | `7,007,579 B` | `582e9e78bb87146286f898fa712b02ca` |
+| **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v21` | `Unisound_MOD_v21.apk` | `31,238,491 B` | `8bd9ed01fb6ced47986dc139100236cf` |
+| **R1Console**（Android 手机伴侣 APP） | `v1.5.10` | `R1Console_1.5.10.apk` | `139,422 B` | `ebef6ce81161820a51a9e286f8986a3c652` |
 
 ---
 

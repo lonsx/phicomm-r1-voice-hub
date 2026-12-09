@@ -7,7 +7,7 @@
 # 产物：
 #   devcfg/build/devcfg/classes.dex        自研 devcfg DEX（未合并）
 #   devcfg/build/devcfg/front.dex          Janus 前置 DEX（原厂 + devcfg，两枪已注入）
-#   dist/devcfg/Unisound_MOD_v1.apk        最终可装包（device 进程）
+#   releases/Unisound_MOD_v21.apk        最终可装包（device 进程）
 #
 # 与 build_hub.sh 的分工：
 #   build_hub.sh      → player 进程，8080，WebUI 与播放控制
