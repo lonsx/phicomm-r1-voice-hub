@@ -41,6 +41,8 @@ final class PlaybackWakeupSync {
     private static final int MEDIA_PLAYING = 1;
     private static final int MEDIA_PAUSED = 2;
     private static final int MEDIA_PREPARING = 3;
+    private static final int MEDIA_BUFFERING_START = 6;
+    private static final int MEDIA_BUFFERING_END = 7;
 
     static final List<String> DEFAULT_MAIN_WAKEUP_WORDS = Collections.singletonList("小讯小讯");
 
@@ -119,7 +121,9 @@ final class PlaybackWakeupSync {
         return playing
                 || playState == MEDIA_PLAYING
                 || playState == MEDIA_PAUSED
-                || playState == MEDIA_PREPARING;
+                || playState == MEDIA_PREPARING
+                || playState == MEDIA_BUFFERING_START
+                || playState == MEDIA_BUFFERING_END;
     }
 
     static List<String> buildTargetWords(List<String> mainWords, List<String> musicWords, boolean playbackActive) {

@@ -573,6 +573,36 @@ public final class DevCfgTestMain {
         VoiceGateway.onFactoryRecordingStop();
         VoiceGateway.turnOffLoadingLampIfActive(null, guardDummyLight);
         eq("录音停止后 TTS 结束仅触发 onTTSEnd 灭加载灯", true, !ttsLightFlags[0] && ttsLightFlags[1]);
+
+        // --- "点歌十年" 路由 + 兜底相关性排序 + 屏蔽开机音效开关同步 ---
+        IntentRouter.Decision orderTen = IntentRouter.decide("点歌十年", false, false);
+        eq("点歌十年 -> MUSIC 路由且歌名为 十年", "MUSIC:十年", orderTen.route + ":" + orderTen.query);
+
+        try {
+            org.json.JSONArray fb = new org.json.JSONArray();
+            org.json.JSONObject fb50 = new org.json.JSONObject();
+            fb50.put("title", "五十年以后"); fb50.put("artist", "海来阿木"); fb50.put("url", "u1");
+            org.json.JSONObject fb10 = new org.json.JSONObject();
+            fb10.put("title", "十年"); fb10.put("artist", "陈奕迅"); fb10.put("url", "u2");
+            fb.put(fb50); fb.put(fb10);
+            org.json.JSONArray fbSorted = VoiceGateway.sortFallbackTracksByRelevance("十年", fb);
+            eq("兜底搜歌十年把 十年 排在 五十年以后 前", "十年", fbSorted.optJSONObject(0).optString("title"));
+        } catch (Exception e) {
+            eq("兜底搜歌相关性重排无异常", true, false);
+        }
+
+        try {
+            org.json.JSONObject mb = new org.json.JSONObject();
+            mb.put("mute_boot_sound", true);
+            VoiceGateway.writeConfig(null, mb);
+            eq("mute_boot_sound=true 时 DevCfgHook.isBootSoundMuted 返回 true", true, DevCfgHook.isBootSoundMuted(null));
+            eq("readConfig 回显 mute_boot_sound=true", true, VoiceGateway.readConfig(null).optBoolean("mute_boot_sound", false));
+            mb.put("mute_boot_sound", false);
+            VoiceGateway.writeConfig(null, mb);
+            eq("mute_boot_sound=false 恢复默认", false, DevCfgHook.isBootSoundMuted(null));
+        } catch (Exception e) {
+            eq("mute_boot_sound 同步校验无异常", true, false);
+        }
     }
 
     private static void checkPlaybackWakeupSync() throws Exception {
@@ -597,9 +627,26 @@ public final class DevCfgTestMain {
         eq("playState=2(MEDIA_PAUSED) 保持播放期", true, PlaybackWakeupSync.isPlaybackWakeupActive(pausedSt, false));
         JSONObject preparingSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":false,\"playState\":3}}");
         eq("playState=3(MEDIA_PREPARING) 保持播放期", true, PlaybackWakeupSync.isPlaybackWakeupActive(preparingSt, false));
+        JSONObject bufStartSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":false,\"playState\":6}}");
+        eq("playState=6(MEDIA_BUFFERING_START) 保持播放期", true, PlaybackWakeupSync.isPlaybackWakeupActive(bufStartSt, false));
+        JSONObject bufEndSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":false,\"playState\":7}}");
+        eq("playState=7(MEDIA_BUFFERING_END) 保持播放期", true, PlaybackWakeupSync.isPlaybackWakeupActive(bufEndSt, false));
+        JSONObject errSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":false,\"playState\":4}}");
+        eq("playState=4(MEDIA_PLAY_ERROR) 退出播放期", false, PlaybackWakeupSync.isPlaybackWakeupActive(errSt, true));
+        JSONObject compSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":false,\"playState\":5}}");
+        eq("playState=5(MEDIA_COMPLETED) 退出播放期", false, PlaybackWakeupSync.isPlaybackWakeupActive(compSt, true));
         JSONObject stoppedSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":false,\"playState\":0}}");
         eq("playState=0(MEDIA_STOPPED) 退出播放期", false, PlaybackWakeupSync.isPlaybackWakeupActive(stoppedSt, true));
         eq("player.state 暂不可达(null)保持原状态", true, PlaybackWakeupSync.isPlaybackWakeupActive(null, true));
+
+        JSONObject wakeNormalSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playState\":2,\"userPaused\":false,\"pauseEpoch\":3}}");
+        eq("未触发手动暂停允许唤醒恢复", false, VoiceGateway.shouldSkipWakeupResume(wakeNormalSt, 3L));
+        JSONObject userPausedSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playState\":2,\"userPaused\":true,\"pauseEpoch\":3}}");
+        eq("userPaused=true 禁止唤醒自动续播", true, VoiceGateway.shouldSkipWakeupResume(userPausedSt, 3L));
+        JSONObject epochChangedSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playState\":2,\"userPaused\":false,\"pauseEpoch\":4}}");
+        eq("pauseEpoch 递增禁止唤醒自动续播", true, VoiceGateway.shouldSkipWakeupResume(epochChangedSt, 3L));
+        JSONObject stoppedWakeSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playState\":0,\"userPaused\":false,\"pauseEpoch\":3}}");
+        eq("playState=0 禁止唤醒自动续播", true, VoiceGateway.shouldSkipWakeupResume(stoppedWakeSt, 3L));
 
         String[] expectedActions = {
                 "暂停播放", "LOCAL_ACTION:pause",

@@ -55,4 +55,9 @@ public final class DevCfgHook {
         } catch (Throwable ignore) { }
         DevCfg.onEngine(engine);
     }
+
+    /** 供原厂 PhicommInitializeHandler 查询“屏蔽开机音效”开关（直接读本地 SP，开机即生效） */
+    public static boolean isBootSoundMuted(Object context) {
+        return VoiceGateway.isBootSoundMuted(context);
+    }
 }

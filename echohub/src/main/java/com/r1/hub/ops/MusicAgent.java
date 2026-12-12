@@ -12,6 +12,7 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -96,16 +97,17 @@ public final class MusicAgent {
                 String src = args.optString("source", "all").trim().toLowerCase();
                 String mode = args.optString("mode", "play").trim().toLowerCase();
 
-                JSONArray candidates = searchMulti(q, src, 12);
+                Map<JSONObject, Integer> inSrcRanks = new java.util.IdentityHashMap<JSONObject, Integer>();
+                JSONArray candidates = searchDemandPool(q, src, 10, inSrcRanks);
                 String zhQ = normalizeAsrMusicQuery(q);
                 if (!zhQ.equals(q)) {
-                    JSONArray extra = searchMulti(zhQ, src, 12);
+                    JSONArray extra = searchDemandPool(zhQ, src, 10, inSrcRanks);
                     candidates = mergeUniqueTracks(candidates, extra);
                 }
                 if (candidates.length() == 0) {
                     return J.err("", "E_NOT_FOUND", "未搜到「" + q + "」相关歌曲");
                 }
-                candidates = rankDemandCandidates(q, zhQ, candidates);
+                candidates = rankDemandCandidates(q, zhQ, candidates, inSrcRanks);
                 JSONObject picked = null;
                 int tried = Math.min(candidates.length(), DEMAND_TRY_CANDIDATES);
                 for (int i = 0; i < tried; i++) {
@@ -522,6 +524,111 @@ public final class MusicAgent {
     }
 
     // ==================== 搜索聚合 ====================
+
+    /**
+     * 语音点播专用的公平多源采样：
+     * - 忽略 music.order 的先后截取，让每个已启用音源都并行拉取 perSrc 条候选；
+     * - 记录每条结果在其所属音源内的原始排名 inSrcIdx，供相关度排序做流行度/原唱参考。
+     * WebUI 搜索（music.search）仍走 searchMulti，保留按音源顺序分组展示。
+     */
+    private static JSONArray searchDemandPool(final String query, String src, final int perSrc,
+                                              Map<JSONObject, Integer> inSrcRanks) {
+        if (isAggMode()) {
+            if ("navidrome".equals(src)) {
+                try {
+                    JSONArray nd = searchNavidrome(query, perSrc);
+                    recordSourceRanks(nd, inSrcRanks);
+                    return nd;
+                } catch (Throwable t) {
+                    return new JSONArray();
+                }
+            }
+            JSONArray out = new JSONArray();
+            try {
+                JSONArray aggHits = searchGoMusic(query, src, perSrc * 3);
+                Map<String, Integer> perAggIdx = new HashMap<String, Integer>();
+                for (int i = 0; i < aggHits.length(); i++) {
+                    JSONObject o = aggHits.optJSONObject(i);
+                    if (o == null) continue;
+                    String k = o.optString("source", "other");
+                    int idx = perAggIdx.containsKey(k) ? perAggIdx.get(k).intValue() : 0;
+                    perAggIdx.put(k, Integer.valueOf(idx + 1));
+                    if (inSrcRanks != null) inSrcRanks.put(o, Integer.valueOf(idx));
+                    out.put(o);
+                }
+            } catch (Throwable t) {
+                L.w("searchDemandPool agg 失败: " + t.getMessage());
+            }
+            if (("all".equals(src) || src.length() == 0)
+                    && ConfigAgent.getBool("music.local.enabled")
+                    && ConfigAgent.getStr("music.local.url").length() > 0) {
+                try {
+                    JSONArray nd = searchNavidrome(query, perSrc);
+                    for (int i = 0; i < nd.length(); i++) {
+                        JSONObject o = nd.optJSONObject(i);
+                        if (o == null) continue;
+                        if (inSrcRanks != null) inSrcRanks.put(o, Integer.valueOf(i));
+                        out.put(o);
+                    }
+                } catch (Throwable ignore) { }
+            }
+            return out;
+        }
+        if (!"all".equals(src) && src.length() > 0) {
+            JSONArray one = searchSingle(query, src, perSrc);
+            recordSourceRanks(one, inSrcRanks);
+            return one;
+        }
+        final List<String> targets = new ArrayList<String>();
+        String[] all = {"netease", "qq", "kuwo", "navidrome"};
+        for (int i = 0; i < all.length; i++) {
+            String s = all[i];
+            boolean en = "navidrome".equals(s)
+                    ? (ConfigAgent.getBool("music.local.enabled") && ConfigAgent.getStr("music.local.url").length() > 0)
+                    : ConfigAgent.getBool("music." + s + ".enabled");
+            if (en) targets.add(s);
+        }
+        if (targets.isEmpty()) {
+            Collections.addAll(targets, "netease", "qq", "kuwo");
+        }
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(targets.size(), 4));
+        try {
+            List<Future<JSONArray>> futs = new ArrayList<Future<JSONArray>>();
+            for (int i = 0; i < targets.size(); i++) {
+                final String source = targets.get(i);
+                futs.add(pool.submit(new Callable<JSONArray>() {
+                    @Override
+                    public JSONArray call() {
+                        return searchSingle(query, source, perSrc);
+                    }
+                }));
+            }
+            JSONArray merged = new JSONArray();
+            for (int i = 0; i < futs.size(); i++) {
+                try {
+                    JSONArray sub = futs.get(i).get(5500, TimeUnit.MILLISECONDS);
+                    if (sub == null) continue;
+                    for (int j = 0; j < sub.length(); j++) {
+                        JSONObject row = sub.optJSONObject(j);
+                        if (row == null) continue;
+                        if (inSrcRanks != null) inSrcRanks.put(row, Integer.valueOf(j));
+                        merged.put(row);
+                    }
+                } catch (Throwable ignore) { }
+            }
+            return merged;
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private static void recordSourceRanks(JSONArray arr, Map<JSONObject, Integer> inSrcRanks) {
+        if (arr == null || inSrcRanks == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o != null) inSrcRanks.put(o, Integer.valueOf(i));
+        }
+    }
 
     static JSONArray searchMulti(final String query, String src, final int limit) {
         if (isAggMode()) {
@@ -957,31 +1064,47 @@ public final class MusicAgent {
         }
     }
 
-    /** 按原唱优先、歌手+歌名贴合度与音源优先级重排点播候选，压低翻唱/伴奏/Remix 命中 */
+    /** 语音点播按纯相关度+原唱贴合度+多源共识排序，不再按音源顺序偏置 */
     public static JSONArray rankDemandCandidates(String rawQuery, String normQuery, JSONArray candidates) {
+        return rankDemandCandidates(rawQuery, normQuery, candidates, null);
+    }
+
+    static JSONArray rankDemandCandidates(String rawQuery, String normQuery, JSONArray candidates,
+                                          final Map<JSONObject, Integer> inSrcRanks) {
         if (candidates == null || candidates.length() <= 1) return candidates == null ? new JSONArray() : candidates;
-        String orderCsv = normOrder(ConfigAgent.getStr("music.order"));
-        final Map<String, Integer> srcScore = new LinkedHashMap<String, Integer>();
-        String[] ord = orderCsv.split(",");
-        for (int i = 0; i < ord.length; i++) {
-            srcScore.put(ord[i].trim(), Integer.valueOf((ord.length - i) * 5));
-        }
+
         final String qRaw = rawQuery == null ? "" : rawQuery.trim();
         final String qZh = (normQuery == null || normQuery.trim().isEmpty()) ? qRaw : normQuery.trim();
         final String qCmp = normCmpText(qZh);
         final String qRawLow = (qRaw + " " + qZh).toLowerCase(Locale.ROOT);
 
         List<JSONObject> list = new ArrayList<JSONObject>();
+        Map<String, Set<String>> consensus = new HashMap<String, Set<String>>();
         for (int i = 0; i < candidates.length(); i++) {
             JSONObject o = candidates.optJSONObject(i);
-            if (o != null) list.add(o);
+            if (o == null) continue;
+            list.add(o);
+            String ck = canonicalConsensusKey(o);
+            String src = o.optString("source", "");
+            if (!ck.isEmpty() && !src.isEmpty()) {
+                Set<String> srcs = consensus.get(ck);
+                if (srcs == null) {
+                    srcs = new HashSet<String>();
+                    consensus.put(ck, srcs);
+                }
+                srcs.add(src);
+            }
         }
         final Map<JSONObject, Integer> origIdx = new java.util.IdentityHashMap<JSONObject, Integer>();
         final Map<JSONObject, Integer> scores = new java.util.IdentityHashMap<JSONObject, Integer>();
         for (int i = 0; i < list.size(); i++) {
             JSONObject o = list.get(i);
             origIdx.put(o, Integer.valueOf(i));
-            scores.put(o, Integer.valueOf(scoreCandidate(qRawLow, qCmp, o, srcScore)));
+            int rank = (inSrcRanks != null && inSrcRanks.containsKey(o))
+                    ? inSrcRanks.get(o).intValue() : -1;
+            Set<String> srcs = consensus.get(canonicalConsensusKey(o));
+            int hitSources = srcs == null ? 1 : srcs.size();
+            scores.put(o, Integer.valueOf(scoreCandidate(qRawLow, qCmp, o, rank, hitSources)));
         }
         Collections.sort(list, new Comparator<JSONObject>() {
             @Override
@@ -989,6 +1112,9 @@ public final class MusicAgent {
                 int sa = scores.get(a).intValue();
                 int sb = scores.get(b).intValue();
                 if (sa != sb) return sb - sa;
+                int ra = (inSrcRanks != null && inSrcRanks.containsKey(a)) ? inSrcRanks.get(a).intValue() : 999;
+                int rb = (inSrcRanks != null && inSrcRanks.containsKey(b)) ? inSrcRanks.get(b).intValue() : 999;
+                if (ra != rb) return ra - rb;
                 return origIdx.get(a).intValue() - origIdx.get(b).intValue();
             }
         });
@@ -997,31 +1123,43 @@ public final class MusicAgent {
         return out;
     }
 
-    private static int scoreCandidate(String qLow, String qCmp, JSONObject track, Map<String, Integer> srcScore) {
+    private static String canonicalConsensusKey(JSONObject track) {
+        String title = track.optString("title", "").replaceAll("[（(][^（）()]{1,32}[）)]", "").trim();
+        String tCmp = normCmpText(title);
+        if (tCmp.isEmpty()) return "";
+        String artist = track.optString("artist", "");
+        String firstArt = artist.split("[/,&、]")[0];
+        String aCmp = normCmpText(firstArt);
+        return aCmp.isEmpty() ? "" : (tCmp + "|" + aCmp);
+    }
+
+    private static int scoreCandidate(String qLow, String qCmp, JSONObject track,
+                                      int inSrcIdx, int hitSources) {
         String title = track.optString("title", "");
         String artist = track.optString("artist", "");
         String titleLow = title.toLowerCase(Locale.ROOT);
         int score = 0;
 
-        String[] coverTags = {"翻自", "翻唱", "cover", "原唱", "仿唱"};
+        String[] coverTags = {"翻自", "翻唱", "cover", "原唱", "仿唱", "翻弹", "翻吹"};
         for (int i = 0; i < coverTags.length; i++) {
             if (titleLow.contains(coverTags[i]) && !qLow.contains(coverTags[i])) {
-                score -= 200;
+                score -= 260;
                 break;
             }
         }
         String[] remixTags = {"伴奏", "消音", "dj", "remix", "钢琴版", "手碟版", "纯音乐",
-                "吉他版", "唢呐", "铃声", "片段", "高潮版", "戏腔", "女生版", "男声版", "加快版", "降调版"};
+                "吉他版", "唢呐", "铃声", "片段", "高潮版", "戏腔", "女生版", "男声版",
+                "温柔女版", "烟嗓版", "女版", "男版", "加快版", "降调版", "ver."};
         for (int i = 0; i < remixTags.length; i++) {
             if (titleLow.contains(remixTags[i]) && !qLow.contains(remixTags[i])) {
-                score -= 80;
+                score -= 110;
                 break;
             }
         }
         String[] liveTags = {"live", "现场", "演唱会"};
         for (int i = 0; i < liveTags.length; i++) {
             if (titleLow.contains(liveTags[i]) && !qLow.contains(liveTags[i])) {
-                score -= 25;
+                score -= 40;
                 break;
             }
         }
@@ -1029,20 +1167,6 @@ public final class MusicAgent {
         String rawTitleCmp = normCmpText(title);
         String baseTitle = title.replaceAll("[（(][^（）()]{1,32}[）)]", "").trim();
         String baseTitleCmp = normCmpText(baseTitle);
-        boolean titleMatched = false;
-        if (!baseTitleCmp.isEmpty()) {
-            if (qCmp.equals(baseTitleCmp)) {
-                score += 130;
-                titleMatched = true;
-            } else if (baseTitleCmp.length() >= 2 && qCmp.endsWith(baseTitleCmp)) {
-                score += 90;
-                titleMatched = true;
-            } else if (baseTitleCmp.length() >= 2 && qCmp.contains(baseTitleCmp)) {
-                score += 45;
-                titleMatched = true;
-            }
-            if (rawTitleCmp.equals(qCmp)) score += 10;
-        }
 
         int bestArtLen = 0;
         if (!artist.isEmpty()) {
@@ -1053,16 +1177,51 @@ public final class MusicAgent {
                     bestArtLen = aCmp.length();
                 }
             }
-            if (bestArtLen > 0) {
-                score += 90;
-                if (titleMatched && qCmp.length() <= bestArtLen + baseTitleCmp.length() + 2) {
-                    score += 50;
-                }
+        }
+
+        boolean titleMatched = false;
+        if (!baseTitleCmp.isEmpty()) {
+            if (qCmp.equals(baseTitleCmp)) {
+                score += 220;
+                titleMatched = true;
+            } else if (baseTitleCmp.length() >= 2 && qCmp.endsWith(baseTitleCmp)) {
+                score += 140;
+                titleMatched = true;
+            } else if (baseTitleCmp.length() >= 2 && qCmp.startsWith(baseTitleCmp)) {
+                score += 120;
+                titleMatched = true;
+            } else if (baseTitleCmp.length() >= 2 && qCmp.contains(baseTitleCmp)) {
+                score += 75;
+                titleMatched = true;
+            } else if (!qCmp.isEmpty() && baseTitleCmp.startsWith(qCmp)) {
+                int extra = Math.max(0, baseTitleCmp.length() - qCmp.length());
+                score += 55 - Math.min(35, extra * 8);
+            } else if (!qCmp.isEmpty() && baseTitleCmp.contains(qCmp)) {
+                int extra = Math.max(0, baseTitleCmp.length() - qCmp.length());
+                score += 25 - Math.min(35, extra * 8);
+            } else if (bestArtLen == 0) {
+                score -= 120;
+            }
+            if (rawTitleCmp.equals(qCmp)) {
+                score += 25;
+            } else if (!rawTitleCmp.equals(baseTitleCmp) && !qLow.contains("(") && !qLow.contains("（")) {
+                score -= 10;
             }
         }
 
-        Integer ss = srcScore.get(track.optString("source", ""));
-        if (ss != null) score += ss.intValue();
+        if (bestArtLen > 0) {
+            score += 110;
+            if (titleMatched && qCmp.length() <= bestArtLen + baseTitleCmp.length() + 3) {
+                score += 60;
+            }
+        }
+
+        if (hitSources > 1) {
+            score += Math.min(3, hitSources - 1) * 18;
+        }
+        if (inSrcIdx >= 0) {
+            score += Math.max(0, 12 - inSrcIdx * 2);
+        }
         return score;
     }
 

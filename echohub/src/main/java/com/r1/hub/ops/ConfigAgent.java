@@ -203,6 +203,7 @@ public final class ConfigAgent {
         DEFAULTS.put("device.name", "");
         DEFAULTS.put("device.autoRestart.enabled", Boolean.FALSE);
         DEFAULTS.put("device.autoRestart.time", "03:00");
+        DEFAULTS.put("device.muteBootSound", Boolean.FALSE);
         DEFAULTS.put("voice.asrMaxDuration", Integer.valueOf(25));
         DEFAULTS.put("voice.xiaoaiEnabled", Boolean.FALSE);
         DEFAULTS.put("voice.timeReport.enabled", Boolean.FALSE);
@@ -752,6 +753,7 @@ public final class ConfigAgent {
         J.put(w, "gw_xf_voice", s.optString("gw.xfVoice", ""));
         J.put(w, "asr_max_duration", Integer.valueOf(s.optInt("voice.asrMaxDuration", 25)));
         J.put(w, "xiaoai_enabled", Boolean.valueOf(s.optBoolean("voice.xiaoaiEnabled", false)));
+        J.put(w, "mute_boot_sound", Boolean.valueOf(s.optBoolean("device.muteBootSound", false)));
 
         return w;
     }

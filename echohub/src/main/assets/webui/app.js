@@ -882,24 +882,33 @@
     resCard.appendChild(listWrap);
     box.appendChild(resCard);
 
-    function openBookEpisodes(bk) {
+    function openBookEpisodes(bk, sortVal) {
       var bname = bk.title || bk.name || '未知专辑';
       var bid = bk.id || bk.albumId || '';
+      var sortMode = sortVal ? 1 : 0;
       listWrap.innerHTML = '';
       listWrap.appendChild(el('div', 'empty', '正在加载「' + bname + '」剧集列表…'));
-      send('book.episodes', { albumId: bid, page: 1, size: 30 }, function (ok2, d2, err2) {
+      send('book.episodes', { albumId: bid, page: 1, size: 50, sort: sortMode }, function (ok2, d2, err2) {
         listWrap.innerHTML = '';
         allBtn.style.display = 'none';
+        var navRow = el('div', 'row');
+        navRow.style.marginBottom = '8px';
+        navRow.style.gap = '8px';
         var backLk = el('button', 'btn ghost sm', '← 返回专辑列表');
-        backLk.style.marginBottom = '8px';
+        backLk.type = 'button';
         backLk.onclick = function () { renderResults(); };
-        listWrap.appendChild(backLk);
+        navRow.appendChild(backLk);
+        var sortBtn = el('button', 'btn ghost sm', sortMode === 1 ? '当前：最新倒序（切正序）' : '当前：从头正序（看最新）');
+        sortBtn.type = 'button';
+        sortBtn.onclick = function () { openBookEpisodes(bk, sortMode === 1 ? 0 : 1); };
+        navRow.appendChild(sortBtn);
+        listWrap.appendChild(navRow);
         if (!ok2) {
           listWrap.appendChild(el('div', 'hint eff warn', (d2 && d2.msg) || errText(err2, 'book.episodes')));
           return;
         }
         var eps = (d2 && d2.episodes) || [];
-        hdLbl.textContent = bname + '（' + eps.length + ' 集）';
+        hdLbl.textContent = bname + '（' + eps.length + ' 集' + (sortMode === 1 ? ' · 最新' : '') + '）';
         if (!eps.length) {
           listWrap.appendChild(el('div', 'empty', '该专辑暂无可播放分集'));
           return;
@@ -4940,7 +4949,10 @@
 
     var cRestart = el('div', 'card');
     cRestart.id = 'restartCard';
-    cRestart.appendChild(el('div', 'hd', '定时重启与手动维护'));
+    cRestart.appendChild(el('div', 'hd', '开机设置、定时重启与维护'));
+
+    cfgSwitch(cRestart, '屏蔽开机音效（静音启动）', 'device.muteBootSound');
+    cRestart.appendChild(el('div', 'hint', '开启后音箱开机/重启初始化完成时不再播放“叮咚”开机提示音（已持久化到本机，下次启动生效）。'));
 
     var arRow = el('div', 'kv');
     arRow.appendChild(el('span', null, '启用每日定时重启'));

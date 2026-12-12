@@ -53,6 +53,8 @@ public final class PCtl {
     private static long lastPosMs = -1;
     private static long lastPosTs = 0;
     private static boolean lastPlaying = false;
+    private static volatile boolean userPaused = false;
+    private static volatile long pauseEpoch = 0L;
 
     private PCtl() { }
 
@@ -167,7 +169,17 @@ public final class PCtl {
         if (all != null) {
             J.put(d, "index", Ref.callInt(all, "getPlayIndex", -1));
             J.put(d, "mode", Ref.callInt(all, "getPlayMode", -1));
-            J.put(d, "playState", Ref.callInt(all, "getPlayState", -1));
+            int playState = Ref.callInt(all, "getPlayState", -1);
+            J.put(d, "playState", playState);
+            boolean effPlaying = computeEffectivePlaying(lastPlaying, playState);
+            if (effPlaying != lastPlaying) {
+                lastPlaying = effPlaying;
+                J.put(d, "playing", effPlaying);
+            }
+            if (playState == 1 || playState == 6 || playState == 7
+                    || playState == 0 || playState == 5) {
+                userPaused = false;
+            }
             Object list = brief ? null : Ref.call(all, "getPlayList");
             if (list instanceof List) {
                 List<?> l = (List<?>) list;
@@ -187,7 +199,15 @@ public final class PCtl {
                 J.put(d, "queueSize", l.size());
             }
         }
+        J.put(d, "userPaused", Boolean.valueOf(userPaused));
+        J.put(d, "pauseEpoch", Long.valueOf(pauseEpoch));
+        J.put(d, "miplayActive", Boolean.valueOf(MiPlay.isCastActive()));
         return d;
+    }
+
+    /** 缓冲态(6=BUFFERING_START, 7=BUFFERING_END)仍属于在播周期，避免误判已停止 */
+    public static boolean computeEffectivePlaying(boolean reportedPlaying, int playState) {
+        return reportedPlaying || playState == 1 || playState == 6 || playState == 7;
     }
 
     // ---------------- 控制 ----------------
@@ -195,6 +215,8 @@ public final class PCtl {
     public static boolean pause() {
         Object p = player();
         if (p == null) return false;
+        userPaused = true;
+        pauseEpoch++;
         return Ref.callBool(p, "pause");
     }
 
@@ -202,6 +224,8 @@ public final class PCtl {
     public static boolean resume() {
         Object p = player();
         if (p == null) return false;
+        userPaused = false;
+        MiPlay.disconnectActiveCast();
         // 先试 playIndex(当前索引, true)，startSelf=true 才能在 MEDIA_PREPARING 后立即 start
         int idx = currentIndex(p);
         if (idx >= 0) {
@@ -214,17 +238,26 @@ public final class PCtl {
 
     public static boolean stop() {
         Object p = player();
-        return p != null && Ref.callBool(p, "stop");
+        if (p == null) return false;
+        userPaused = false;
+        pauseEpoch++;
+        return Ref.callBool(p, "stop");
     }
 
     public static boolean next() {
         Object p = player();
-        return p != null && Ref.callBool(p, "playNext", Boolean.TRUE);
+        if (p == null) return false;
+        userPaused = false;
+        MiPlay.disconnectActiveCast();
+        return Ref.callBool(p, "playNext", Boolean.TRUE);
     }
 
     public static boolean prev() {
         Object p = player();
-        return p != null && Ref.callBool(p, "playPre", Boolean.TRUE);
+        if (p == null) return false;
+        userPaused = false;
+        MiPlay.disconnectActiveCast();
+        return Ref.callBool(p, "playPre", Boolean.TRUE);
     }
 
     /** 按索引切歌并立即起播（NetPlayer4.playIndex 第二个参数为 startSelf） */
@@ -232,6 +265,8 @@ public final class PCtl {
         Object p = player();
         if (p == null) return false;
         if (index < 0) return false;
+        userPaused = false;
+        MiPlay.disconnectActiveCast();
         return Ref.callBool(p, "playIndex", Integer.valueOf(index), Boolean.TRUE);
     }
 
@@ -470,6 +505,10 @@ public final class PCtl {
      */
     private static boolean dispatchPlayReq(Object netPlayer, Object req, boolean startSelf) {
         if (req == null) return false;
+        if (startSelf) {
+            userPaused = false;
+            MiPlay.disconnectActiveCast();
+        }
         Boolean start = Boolean.valueOf(startSelf);
         Object easy = easyPlayer();
         if (easy != null && easy != netPlayer) {

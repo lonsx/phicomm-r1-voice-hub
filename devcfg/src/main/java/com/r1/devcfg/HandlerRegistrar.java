@@ -489,6 +489,38 @@ final class HandlerRegistrar {
         return null;
     }
 
+    /** 清除原厂音乐 handler（含 PhicommMusicHandler 子类）的 shouldResume，避免手动暂停/停止后会话结束自动续播 */
+    static void clearMusicShouldResume(Object ctxOrEngine) {
+        try {
+            Object p = pipelineOf(ctxOrEngine);
+            if (p == null && ctxOrEngine != null) {
+                Object eng = Ref.call(ctxOrEngine, "engine");
+                if (eng != null) p = pipelineOf(eng);
+            }
+            if (p == null) {
+                EngineBridge eb = DevCfg.engineBridge();
+                if (eb != null) p = readField(eb, "pipeline");
+                if (p == null && eb != null) p = pipelineOf(readField(eb, "engine"));
+            }
+            if (p == null) return;
+            Object node = readField(p, "head");
+            if (node == null) node = readField(p, "mHead");
+            java.util.IdentityHashMap<Object, Boolean> seen =
+                    new java.util.IdentityHashMap<Object, Boolean>();
+            int n = 0;
+            while (node != null && n++ < 500) {
+                if (seen.put(node, Boolean.TRUE) != null) break;
+                setBooleanField(node, "shouldResume", false);
+                Object h = readField(node, "handler");
+                if (h == null) h = readField(node, "mHandler");
+                if (h != null) setBooleanField(h, "shouldResume", false);
+                Object nx = readField(node, "next");
+                if (nx == null) nx = readField(node, "mNext");
+                node = nx;
+            }
+        } catch (Throwable ignore) { }
+    }
+
     /**
      * 形参是不是 CommonPlayer（接口）或其子类型。
      *
@@ -520,6 +552,24 @@ final class HandlerRegistrar {
             }
         }
         return null;
+    }
+
+    /** 沿类层次往上设布尔字段（含私有） */
+    private static boolean setBooleanField(Object target, String name, boolean val) {
+        Class<?> c = target.getClass();
+        while (c != null) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(name);
+                f.setAccessible(true);
+                f.setBoolean(target, val);
+                return true;
+            } catch (NoSuchFieldException e) {
+                c = c.getSuperclass();
+            } catch (Throwable t) {
+                return false;
+            }
+        }
+        return false;
     }
 
     /** engine.pipeline()；类名不硬编，按方法名找 */

@@ -255,57 +255,116 @@ async def ab_episodes(
     albumId: str = Query(..., min_length=1),
     page: int = Query(1, ge=1),
     size: int = Query(30, ge=1, le=200),
+    sort: int = Query(0, ge=0, le=1),
 ):
     aid = albumId.strip()
-    ts = int(time.time() * 1000)
-    url = f"https://mobile.ximalaya.com/mobile/v1/album/track/ts-{ts}"
-    params = {
-        "albumId": aid,
-        "device": "android",
-        "pageId": str(page),
-        "pageSize": str(size),
-        "isAsc": "true",
-    }
-    try:
-        async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
-            resp = await client.get(url, params=params, headers=_xmly_headers("https://m.ximalaya.com/"))
-            resp.raise_for_status()
-            raw = resp.json()
-    except Exception as e:
-        log.warning("ab/episodes failed albumId=%s: %s", aid, e)
-        return JSONResponse({"episodes": [], "error": str(e)}, status_code=502)
-
-    data = raw.get("data") or {}
-    items = data.get("list") or []
-    total = int(data.get("totalCount") or len(items))
-    max_page = int(data.get("maxPageId") or page)
     base = _public_base(request)
-
-    episodes = []
+    items: List[Dict[str, Any]] = []
+    total = 0
+    max_page = page
     book_name = ""
     narrator = ""
+    last_err: Optional[Exception] = None
+
+    async with httpx.AsyncClient(timeout=12.0, follow_redirects=True) as client:
+        # 1) 有登录态时优先走 web 完整分页列表
+        if _get_active_cookie():
+            try:
+                r_pc = await client.get(
+                    "https://www.ximalaya.com/revision/album/v1/getTracksList",
+                    params={
+                        "albumId": aid,
+                        "pageNum": str(page),
+                        "pageSize": str(size),
+                        "sort": str(sort),
+                    },
+                    headers=_xmly_headers(f"https://www.ximalaya.com/album/{aid}"),
+                )
+                r_pc.raise_for_status()
+                j_pc = r_pc.json()
+                d_pc = j_pc.get("data") or {}
+                if j_pc.get("ret") == 200 and d_pc.get("tracks"):
+                    items = d_pc.get("tracks") or []
+                    total = int(d_pc.get("trackTotalCount") or len(items))
+                    max_page = max(page, (total + size - 1) // size)
+            except Exception as e:
+                last_err = e
+
+        # 2) 兼容尝试 mobile/v1/album/track
+        if not items:
+            ts = int(time.time() * 1000)
+            url = f"https://mobile.ximalaya.com/mobile/v1/album/track/ts-{ts}"
+            params = {
+                "albumId": aid,
+                "device": "android",
+                "pageId": str(page),
+                "pageSize": str(size),
+                "isAsc": "false" if sort == 1 else "true",
+            }
+            try:
+                resp = await client.get(url, params=params, headers=_xmly_headers("https://m.ximalaya.com/"))
+                resp.raise_for_status()
+                raw = resp.json()
+                data = raw.get("data") or {}
+                if raw.get("ret") == 0 and data.get("list"):
+                    items = data.get("list") or []
+                    total = int(data.get("totalCount") or len(items))
+                    max_page = int(data.get("maxPageId") or page)
+            except Exception as e:
+                last_err = e
+
+        # 3) mobile/v1 下线 (ret=924) 时回退至免登录免 webtk 的 revision/play/v1/show（每侧最多 50 集）
+        if not items and page <= 1:
+            try:
+                show_size = max(1, min(size, 50))
+                r_show = await client.get(
+                    "https://www.ximalaya.com/revision/play/v1/show",
+                    params={
+                        "id": aid,
+                        "sort": str(sort),
+                        "size": str(show_size),
+                        "ptype": "0",
+                    },
+                    headers=_xmly_headers(f"https://www.ximalaya.com/album/{aid}"),
+                )
+                r_show.raise_for_status()
+                j_show = r_show.json()
+                d_show = j_show.get("data") or {}
+                if j_show.get("ret") == 200 and d_show.get("tracksAudioPlay"):
+                    items = d_show.get("tracksAudioPlay") or []
+                    total = len(items)
+                    max_page = 1
+            except Exception as e:
+                last_err = e
+
+    if not items and last_err is not None:
+        log.warning("ab/episodes failed albumId=%s: %s", aid, last_err)
+        return JSONResponse({"episodes": [], "error": str(last_err)}, status_code=502)
+
+    episodes = []
     for idx, it in enumerate(items):
         tid = str(it.get("trackId") or it.get("id") or "").strip()
         if not tid:
             continue
         if not book_name:
-            book_name = _clean_text(it.get("albumTitle"))
+            book_name = _clean_text(it.get("albumTitle") or it.get("albumName"))
         if not narrator:
-            narrator = _clean_text(it.get("nickname"))
-        play_url = ""
+            narrator = _clean_text(it.get("nickname") or it.get("anchorName"))
         if PROXY_AUDIO:
             play_url = f"{base}/api/ab/stream?trackId={quote(tid)}"
         else:
             play_url = await _resolve_track_url(tid) or f"{base}/api/ab/stream?trackId={quote(tid)}"
+        raw_index = it.get("index")
+        ep_index = (int(raw_index) - 1) if raw_index is not None else ((page - 1) * size + idx)
         episodes.append({
             "id": tid,
             "trackId": tid,
-            "title": _clean_text(it.get("title") or f"第 {idx + 1} 集"),
+            "title": _clean_text(it.get("title") or it.get("trackName") or f"第 {idx + 1} 集"),
             "url": play_url,
             "playUrl": play_url,
             "duration": int(it.get("duration") or 0),
             "dur": int(it.get("duration") or 0),
-            "index": (page - 1) * size + idx,
+            "index": max(0, ep_index),
             "isPaid": bool(it.get("isPaid")),
         })
 
@@ -316,6 +375,7 @@ async def ab_episodes(
         "total": total,
         "page": page,
         "size": size,
+        "sort": sort,
         "hasMore": page < max_page,
         "episodes": episodes,
     }

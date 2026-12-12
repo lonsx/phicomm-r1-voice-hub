@@ -259,6 +259,25 @@ public final class MiPlay {
         return d;
     }
 
+    /** MiPlay 是否正在串流投屏中（state != 0 或 playbackActive == true） */
+    public static boolean isCastActive() {
+        if (!inited) return false;
+        Class<?> c = hostCls();
+        if (c == null) return false;
+        Object act = Ref.callStatic(c, "getMiPlayPlaybackActive");
+        if (Boolean.TRUE.equals(act)) return true;
+        Object st = Ref.callStatic(c, "getMiPlayState");
+        return st instanceof Number && ((Number) st).intValue() != 0;
+    }
+
+    /** 若 MiPlay 正在串流，先断开其投屏会话，避免与本地点歌双流混播 */
+    public static void disconnectActiveCast() {
+        if (!isCastActive()) return;
+        Class<?> c = hostCls();
+        if (c == null) return;
+        Ref.callStatic(c, "disconnectCast", Long.valueOf(1500L));
+    }
+
     /** 诊断详情（小飞中控面板用的同一个 getMiPlayDiag） */
     public static JSONObject diag() {
         JSONObject d = J.obj();

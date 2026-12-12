@@ -268,6 +268,24 @@ public final class HubTestMain {
         check("player.state 正常返回（不崩）", ops2.optBoolean("ok"));
         check("player.state 标记 available=false",
                 !ops2.getJSONObject("data").optBoolean("available", true));
+        check("PCtl.computeEffectivePlaying BUFFERING_START(6)=true",
+                com.r1.hub.ops.PCtl.computeEffectivePlaying(false, 6));
+        check("PCtl.computeEffectivePlaying BUFFERING_END(7)=true",
+                com.r1.hub.ops.PCtl.computeEffectivePlaying(false, 7));
+        check("PCtl.computeEffectivePlaying PAUSED(2)=false",
+                !com.r1.hub.ops.PCtl.computeEffectivePlaying(false, 2));
+        check("PCtl.computeEffectivePlaying STOPPED(0)=false",
+                !com.r1.hub.ops.PCtl.computeEffectivePlaying(false, 0));
+        check("MiPlay.isCastActive 桌面安全返回 false",
+                !com.r1.hub.ops.MiPlay.isCastActive());
+
+        String xmShowSample = "{\"ret\":200,\"data\":{\"albumId\":260744,\"tracksAudioPlay\":[{\"index\":1,\"trackId\":207966587,\"trackName\":\"爱听故事的小猪卡尼\",\"albumName\":\"晚安妈妈睡前故事\",\"duration\":388}]}}";
+        org.json.JSONArray xmEps = com.r1.hub.ops.BookAgent.parseRevisionShowEpisodes(xmShowSample, "http://192.168.1.12:8091/");
+        check("BookAgent.parseRevisionShowEpisodes 解析非空分集", xmEps.length() == 1
+                && "207966587".equals(xmEps.optJSONObject(0).optString("trackId"))
+                && "http://192.168.1.12:8091/api/ab/stream?trackId=207966587".equals(xmEps.optJSONObject(0).optString("url")));
+        check("BookAgent.parseRevisionShowEpisodes ret!=200 安全返回空数组",
+                com.r1.hub.ops.BookAgent.parseRevisionShowEpisodes("{\"ret\":924}", "http://192.168.1.12:8091").length() == 0);
 
         sendText(out, "{\"id\":\"t8\",\"op\":\"player.pause\"}");
         String pp = readFrame(in);
@@ -883,6 +901,50 @@ public final class HubTestMain {
             org.json.JSONArray ranked = com.r1.hub.ops.MusicAgent.rankDemandCandidates("陈奕迅10年", "陈奕迅十年", cands);
             check("rankDemandCandidates 原唱陈奕迅十年排在翻唱前",
                     ranked.length() == 2 && "66842".equals(ranked.optJSONObject(0).optString("id")));
+
+            // 测试“十年”(不带歌手) 不会被 Navidrome 的“五十年以后”抢占，且不因 music.order 偏置结果
+            com.r1.hub.ops.ConfigAgent.set("music.order", "navidrome,netease,qq,kuwo");
+            org.json.JSONArray cands10 = new org.json.JSONArray();
+            org.json.JSONObject ndOther = new org.json.JSONObject();
+            ndOther.put("source", "navidrome"); ndOther.put("id", "nd_50");
+            ndOther.put("title", "五十年以后"); ndOther.put("artist", "海来阿木");
+            cands10.put(ndOther);
+            org.json.JSONObject ndOther2 = new org.json.JSONObject();
+            ndOther2.put("source", "navidrome"); ndOther2.put("id", "nd_summer");
+            ndOther2.put("title", "他夏了夏天"); ndOther2.put("artist", "苏打绿");
+            cands10.put(ndOther2);
+            org.json.JSONObject neOrig = new org.json.JSONObject();
+            neOrig.put("source", "netease"); neOrig.put("id", "ne_10");
+            neOrig.put("title", "十年"); neOrig.put("artist", "陈奕迅");
+            cands10.put(neOrig);
+            org.json.JSONObject qqOrig = new org.json.JSONObject();
+            qqOrig.put("source", "qq"); qqOrig.put("id", "qq_10");
+            qqOrig.put("title", "十年"); qqOrig.put("artist", "陈奕迅");
+            cands10.put(qqOrig);
+            org.json.JSONObject kwOrig = new org.json.JSONObject();
+            kwOrig.put("source", "kuwo"); kwOrig.put("id", "kw_10");
+            kwOrig.put("title", "十年"); kwOrig.put("artist", "未知翻唱");
+            cands10.put(kwOrig);
+            org.json.JSONArray ranked10 = com.r1.hub.ops.MusicAgent.rankDemandCandidates("十年", "十年", cands10);
+            check("rankDemandCandidates 点歌十年选“十年”且不选“五十年以后”",
+                    ranked10.length() == 5
+                    && "十年".equals(ranked10.optJSONObject(0).optString("title"))
+                    && "陈奕迅".equals(ranked10.optJSONObject(0).optString("artist")));
+            check("rankDemandCandidates 五十年以后在“十年”点歌中排在精确匹配之后",
+                    !"nd_50".equals(ranked10.optJSONObject(0).optString("id"))
+                    && !"nd_50".equals(ranked10.optJSONObject(1).optString("id"))
+                    && !"nd_50".equals(ranked10.optJSONObject(2).optString("id")));
+
+            // 测试 device.muteBootSound 配置写入与 toWebCfgPayload 同步字段
+            sendText(out, "{\"id\":\"mbs1\",\"op\":\"cfg.set\",\"args\":{\"key\":\"device.muteBootSound\",\"value\":true}}");
+            JSONObject ombs1 = readReply(in, "mbs1");
+            JSONObject wcfg = com.r1.hub.ops.ConfigAgent.toWebCfgPayload();
+            check("device.muteBootSound 配置保存且同步 mute_boot_sound=true",
+                    ombs1.optBoolean("ok")
+                    && com.r1.hub.ops.ConfigAgent.getBool("device.muteBootSound")
+                    && wcfg.optBoolean("mute_boot_sound", false));
+            sendText(out, "{\"id\":\"mbs0\",\"op\":\"cfg.set\",\"args\":{\"key\":\"device.muteBootSound\",\"value\":false}}");
+            readReply(in, "mbs0");
 
             sendText(out, "{\"id\":\"lt1\",\"op\":\"light.effect\",\"args\":{\"effect\":\"breath\",\"color\":\"#4C8DFF\"}}");
             JSONObject olt1 = readReply(in, "lt1");

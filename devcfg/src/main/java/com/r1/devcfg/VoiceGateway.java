@@ -88,6 +88,7 @@ final class VoiceGateway {
     private static volatile boolean aiEnabled = false;
     private static volatile String aiEngineMode = "api"; // legacy compat
     private static volatile boolean xiaoaiEnabled = false;
+    private static volatile boolean muteBootSound = false;
     private static volatile String gwUrl = "";
     private static volatile String asrModel = "FunAudioLLM/SenseVoiceSmall";
     private static volatile String sfKey = "";
@@ -108,6 +109,8 @@ final class VoiceGateway {
     private static volatile long lastChatAtMs = 0L;
     private static volatile int chatLeft = 0;
     private static volatile boolean musicPausedByWakeup = false;
+    private static volatile long wakeupHubPauseEpoch = -1L;
+    private static volatile long lastObservedPauseEpoch = -1L;
     private static volatile boolean syntheticWakeup = false;
     private static volatile boolean factoryUtteranceHandled = false;
     private static volatile boolean factoryLoadingLightOn = false;
@@ -175,6 +178,7 @@ final class VoiceGateway {
             xfVoice = nz(spStr(sp, "xf_voice", ""));
             chatRounds = spInt(sp, "chat_rounds", 5);
             asrMaxDurationSec = clampAsrSec(spInt(sp, "asr_max_sec", DEFAULT_ASR_MAX_SEC));
+            muteBootSound = spBool(sp, "mute_boot_sound", false);
             prefsLoaded = true;
             applyRecordingFlag(!isXiaoaiActive() && isGatewayActive());
             PlaybackWakeupSync.start(ctx);
@@ -208,6 +212,11 @@ final class VoiceGateway {
         if (values.has("xiaoai_enabled")) {
             xiaoaiEnabled = asBool(values.opt("xiaoai_enabled"));
             edPutBool(ed, "xiaoai_enabled", xiaoaiEnabled);
+            touched = true;
+        }
+        if (values.has("mute_boot_sound")) {
+            muteBootSound = asBool(values.opt("mute_boot_sound"));
+            edPutBool(ed, "mute_boot_sound", muteBootSound);
             touched = true;
         }
         if (values.has("gw_enabled")) {
@@ -330,6 +339,7 @@ final class VoiceGateway {
         J.put(o, "ai_enabled", Boolean.valueOf(aiEnabled));
         J.put(o, "ai_engine_mode", aiEngineMode);
         J.put(o, "xiaoai_enabled", Boolean.valueOf(xiaoaiEnabled));
+        J.put(o, "mute_boot_sound", Boolean.valueOf(muteBootSound));
         J.put(o, "gw_url", gwUrl);
         J.put(o, "asr_model", asrModel);
         J.put(o, "tts_engine", ttsEngine);
@@ -360,6 +370,11 @@ final class VoiceGateway {
     static boolean isActive(Object ctx) {
         ensurePrefsLoaded(ctx);
         return isXiaoaiActive() || isGatewayActive();
+    }
+
+    static boolean isBootSoundMuted(Object ctx) {
+        ensurePrefsLoaded(ctx);
+        return muteBootSound;
     }
 
     private static void applyRecordingFlag(boolean on) {
@@ -479,6 +494,7 @@ final class VoiceGateway {
                 Object p = HandlerRegistrar.playerOf(null, false);
                 if (p != null) {
                     Ref.call(p, "pause");
+                    wakeupHubPauseEpoch = lastObservedPauseEpoch;
                     musicPausedByWakeup = true;
                 }
             }
@@ -896,7 +912,7 @@ final class VoiceGateway {
 
         Object p = HandlerRegistrar.playerOf(null, false);
         if ("pause".equals(action)) {
-            musicPausedByWakeup = false;
+            onPauseOrStopCleared(lastCtx);
             if (p != null) Ref.call(p, "pause");
             callHubOp("player.pause", new JSONObject());
             PlaybackWakeupSync.triggerSoon(250L);
@@ -913,7 +929,7 @@ final class VoiceGateway {
         }
         if ("stop".equals(action)) {
             AlarmBridge.dismiss();
-            musicPausedByWakeup = false;
+            onPauseOrStopCleared(lastCtx);
             if (p != null) Ref.call(p, "stop");
             callHubOp("player.stop", new JSONObject());
             PlaybackWakeupSync.triggerSoon(250L);
@@ -943,7 +959,7 @@ final class VoiceGateway {
     private static void playMusicQuery(Object ctx, String query) {
         musicPausedByWakeup = false;
         String q = (query == null || query.isEmpty()) ? "热门歌曲" : query;
-        // 1. 优先走 EchoHub music.demand（严格遵循用户在 WebUI 配置的 music.order 与原唱加权）
+        // 1. 优先走 EchoHub music.demand（语音点播默认按相关度+多源共识排序，不按音源顺序偏置）
         try {
             JSONObject dReq = new JSONObject();
             dReq.put("q", q);
@@ -955,7 +971,7 @@ final class VoiceGateway {
             L.w("[gw] music.demand 调起失败，走直连兜底: " + t.getMessage());
         }
 
-        // 2. 次选本地 Navidrome 客户端直连（当 EchoHub 未就绪时的兼容兜底）
+        // 2. 次选本地 Navidrome 客户端直连（当 EchoHub 未就绪时的兼容兜底，按歌名相关度重排）
         try {
             Class<?> ndCls = Class.forName("com.phicomm.speaker.device.custom.music.NavidromeMusicClient");
             Class<?> ctxCls = Class.forName("android.content.Context");
@@ -979,6 +995,7 @@ final class VoiceGateway {
                         song.put("url", "http://127.0.0.1:8080/play?id=" + URLEncoder.encode(id, "UTF-8") + "&type=nd");
                         urls.put(song);
                     }
+                    urls = sortFallbackTracksByRelevance(q, urls);
                     JSONObject req = new JSONObject();
                     req.put("urls", urls);
                     callHubOp("player.playlist", req);
@@ -1007,6 +1024,7 @@ final class VoiceGateway {
                     entry.put("url", "http://127.0.0.1:8080/play?id=" + id + "&type=netease");
                     urls.put(entry);
                 }
+                urls = sortFallbackTracksByRelevance(q, urls);
                 JSONObject req = new JSONObject();
                 req.put("urls", urls);
                 callHubOp("player.playlist", req);
@@ -1020,6 +1038,7 @@ final class VoiceGateway {
                     + URLEncoder.encode(q, "UTF-8") + "&num=10", null, 8000);
             JSONArray urls = parseQqSearchSongs(new JSONObject(raw), q);
             if (urls.length() > 0) {
+                urls = sortFallbackTracksByRelevance(q, urls);
                 JSONObject req = new JSONObject();
                 req.put("urls", urls);
                 callHubOp("player.playlist", req);
@@ -1029,6 +1048,60 @@ final class VoiceGateway {
             L.w("[gw] /direct/qq 搜歌兜底失败: " + t.getMessage());
         }
         playTtsSync(ctx, "没有找到相关歌曲");
+    }
+
+    /** 兜底直连搜歌按歌名相关度排序，避免 Navidrome/在线接口把“五十年以后”排在“十年”前 */
+    static JSONArray sortFallbackTracksByRelevance(String query, JSONArray list) {
+        if (list == null || list.length() <= 1 || query == null || query.trim().isEmpty()) {
+            return list == null ? new JSONArray() : list;
+        }
+        final String qCmp = query.toLowerCase(java.util.Locale.ROOT)
+                .replaceAll("[\\s\\-—_()（）\\[\\]【】·.,，。!！?？'\"、/&]+", "");
+        if (qCmp.isEmpty()) return list;
+        List<JSONObject> items = new ArrayList<JSONObject>();
+        for (int i = 0; i < list.length(); i++) {
+            JSONObject o = list.optJSONObject(i);
+            if (o != null) items.add(o);
+        }
+        final Map<JSONObject, Integer> scores = new java.util.IdentityHashMap<JSONObject, Integer>();
+        final Map<JSONObject, Integer> idxMap = new java.util.IdentityHashMap<JSONObject, Integer>();
+        for (int i = 0; i < items.size(); i++) {
+            JSONObject o = items.get(i);
+            idxMap.put(o, Integer.valueOf(i));
+            String title = nz(o.optString("title", ""));
+            String artist = nz(o.optString("artist", ""));
+            String tLow = title.toLowerCase(java.util.Locale.ROOT);
+            String base = title.replaceAll("[（(][^（）()]{1,32}[）)]", "").trim();
+            String baseCmp = base.toLowerCase(java.util.Locale.ROOT)
+                    .replaceAll("[\\s\\-—_()（）\\[\\]【】·.,，。!！?？'\"、/&]+", "");
+            int sc = 0;
+            if (tLow.contains("翻自") || tLow.contains("翻唱") || tLow.contains("cover")) sc -= 200;
+            if (tLow.contains("伴奏") || tLow.contains("dj") || tLow.contains("remix")) sc -= 100;
+            if (qCmp.equals(baseCmp)) sc += 220;
+            else if (baseCmp.length() >= 2 && (qCmp.endsWith(baseCmp) || qCmp.startsWith(baseCmp))) sc += 130;
+            else if (baseCmp.length() >= 2 && qCmp.contains(baseCmp)) sc += 70;
+            else if (baseCmp.startsWith(qCmp)) sc += 50 - Math.min(35, (baseCmp.length() - qCmp.length()) * 8);
+            else if (baseCmp.contains(qCmp)) sc += 20 - Math.min(35, (baseCmp.length() - qCmp.length()) * 8);
+            else sc -= 100;
+            if (!artist.isEmpty()) {
+                String aCmp = artist.toLowerCase(java.util.Locale.ROOT)
+                        .replaceAll("[\\s\\-—_()（）\\[\\]【】·.,，。!！?？'\"、/&]+", "");
+                if (aCmp.length() >= 2 && qCmp.contains(aCmp)) sc += 100;
+            }
+            scores.put(o, Integer.valueOf(sc));
+        }
+        Collections.sort(items, new java.util.Comparator<JSONObject>() {
+            @Override
+            public int compare(JSONObject a, JSONObject b) {
+                int sa = scores.get(a).intValue();
+                int sb = scores.get(b).intValue();
+                if (sa != sb) return sb - sa;
+                return idxMap.get(a).intValue() - idxMap.get(b).intValue();
+            }
+        });
+        JSONArray out = new JSONArray();
+        for (int i = 0; i < items.size(); i++) out.put(items.get(i));
+        return out;
     }
 
     /** 兼容 EchoHub DirectMusicProxy (`data.song.items`) 与 Docker QQ API (`data.body.song.list`) 搜歌返回 */
@@ -1258,6 +1331,9 @@ final class VoiceGateway {
             case LIGHT:
             case SLEEP_TIMER:
             case HUB_OP:
+                if ("player.pause".equals(dec.action) || "player.stop".equals(dec.action)) {
+                    onPauseOrStopCleared(ctx);
+                }
                 runHubOp(appCtx, ctx, light, dec.action, dec.args,
                         dec.reply.isEmpty() ? "好的，已执行" : dec.reply,
                         "该操作暂不可用", infoOp, false);
@@ -1805,10 +1881,16 @@ final class VoiceGateway {
         final Object resolvedLight = resolveLight(light, ctx);
         lightLamp(resolvedLight, false);
         if (musicPausedByWakeup) {
+            final long wakeEpochSnapshot = wakeupHubPauseEpoch;
             musicPausedByWakeup = false;
             EXEC.submit(new Runnable() {
                 @Override
                 public void run() {
+                    JSONObject st = callHubOp("player.state", new JSONObject());
+                    if (shouldSkipWakeupResume(st, wakeEpochSnapshot)) {
+                        HandlerRegistrar.clearMusicShouldResume(ctx);
+                        return;
+                    }
                     JSONObject r = callHubOp("player.resume", new JSONObject());
                     if (r == null || !r.optBoolean("ok", false)) {
                         Object p = HandlerRegistrar.playerOf(null, false);
@@ -2178,7 +2260,46 @@ final class VoiceGateway {
     static JSONObject queryPlayerBriefState() {
         JSONObject args = new JSONObject();
         J.put(args, "brief", Boolean.TRUE);
-        return callHubOp("player.state", args, 1500);
+        JSONObject res = callHubOp("player.state", args, 1500);
+        observeHubState(res);
+        return res;
+    }
+
+    static void onPauseOrStopCleared(Object ctx) {
+        musicPausedByWakeup = false;
+        HandlerRegistrar.clearMusicShouldResume(ctx != null ? ctx : lastCtx);
+    }
+
+    static boolean shouldSkipWakeupResume(JSONObject stateResp, long wakeEpochSnapshot) {
+        if (stateResp == null) return false;
+        JSONObject d = stateResp.has("data") ? stateResp.optJSONObject("data") : stateResp;
+        if (d == null) return false;
+        if (d.optBoolean("userPaused", false)) return true;
+        if (d.has("pauseEpoch")) {
+            long curEpoch = d.optLong("pauseEpoch", -1L);
+            if (wakeEpochSnapshot >= 0L && curEpoch != wakeEpochSnapshot) return true;
+        }
+        int ps = d.optInt("playState", -1);
+        return ps == 0 || ps == 5;
+    }
+
+    static void observeHubState(JSONObject stateResp) {
+        if (stateResp == null) return;
+        JSONObject d = stateResp.has("data") ? stateResp.optJSONObject("data") : stateResp;
+        if (d == null) return;
+        long epoch = d.optLong("pauseEpoch", -1L);
+        boolean userPaused = d.optBoolean("userPaused", false);
+        boolean epochAdvanced = epoch >= 0L && epoch != lastObservedPauseEpoch;
+        if (epoch >= 0L) lastObservedPauseEpoch = epoch;
+        if (userPaused || epochAdvanced) {
+            if (epochAdvanced && wakeupHubPauseEpoch >= 0L && epoch != wakeupHubPauseEpoch) {
+                musicPausedByWakeup = false;
+            }
+            if (userPaused) {
+                musicPausedByWakeup = false;
+                HandlerRegistrar.clearMusicShouldResume(lastCtx);
+            }
+        }
     }
 
     private static void ensureWakeupAfterWakeFree(final Object ctx) {

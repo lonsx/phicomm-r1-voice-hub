@@ -87,7 +87,12 @@ TARGETS = {
         #   按类名整体替换原厂同名类（PATCHES 列表见下方常量）。
         #   顺序要求：必须在 merge_from 之后（补丁引用的 MiPlayRuntime
         #   得先在 dex 里），且在 hooks 注入之前（注入的是别的类，无冲突）。
-        'patch_types': ['Lcom/phicomm/speaker/player/NetPlayerService;'],
+        'patch_types': [
+            'Lcom/phicomm/speaker/player/NetPlayerService;',
+            'Lcom/phicomm/speaker/player/model/NetPlayer4;',
+            'Lcom/phicomm/speaker/player/model/NetPlayer4$16;',
+            'Lcom/phicomm/speaker/player/model/EasyPlayer;',
+        ],
         # (锚点类描述符, 方法名, 方法描述符, 钩子类, 钩子方法, 钩子描述符, stage)
         'hooks': [
             ('Lcom/phicomm/speaker/player/EchoService;', 'onCreate', '()V',
@@ -122,8 +127,10 @@ TARGETS = {
             (os.path.join(ROOT, 'tools', 'vendor', 'laowang_cfg.dex'),
              '@' + os.path.join(ROOT, 'tools', 'vendor', 'laowang_cfg_merge.txt')),
         ],
-        # 清理掉仅服务于 xiaofei_Handler 的三处补丁，还原纯净原厂基线类
-        'patch_types': [],
+        # 替换 PhicommInitializeHandler：开机就绪时若用户在 WebUI 开启“屏蔽开机音效”则跳过提示音
+        'patch_types': [
+            'Lcom/phicomm/speaker/device/custom/handler/PhicommInitializeHandler;',
+        ],
         'verify_types': [
             # 配置消费端：少了这些，UI 上的 AI/天气/HA/音乐源配置就不会生效
             'Lcom/phicomm/speaker/device/custom/config/WebConfig;',
@@ -591,6 +598,15 @@ def content_check(dex_path, cfg):
                 # 原有方法必须还在（证明是"加"而不是"整类替换丢了东西"）
                 for need in ('onCreate', 'getMyProcessName',
                              'startWindowsService', 'initCustomDevicesIdProcess'):
+                    if need not in txt:
+                        miss.append('原方法 ' + need)
+
+            # ---- PhicommInitializeHandler：屏蔽开机音效判断 ----
+            elif t.endswith('/handler/PhicommInitializeHandler;'):
+                if 'isBootSoundMuted' not in txt:
+                    miss.append('Hook isBootSoundMuted')
+                for need in ('playInitDoneTips', 'initPhicommBusiness',
+                             'onASREventEngineInitDone'):
                     if need not in txt:
                         miss.append('原方法 ' + need)
 

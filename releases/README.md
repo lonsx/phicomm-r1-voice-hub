@@ -7,11 +7,35 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v55.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.55`（`hubCode=55`） | `7,007,579 B` | `582e9e78bb87146286f898fa712b02ca` |
-| `Unisound_MOD_v21.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v21` | `31,238,491 B` | `8bd9ed01fb6ced47986dc139100236cf` |
+| `EchoService_MOD_v58.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.58`（`hubCode=58`） | `7,016,343 B` | `d194599607be03c93a5550c00c710cdb` |
+| `Unisound_MOD_v23.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v23` | `31,241,951 B` | `b8cb84da08543aaf6cd1112b9eca8eb4` |
 | `R1Console_1.5.10.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.10`（`appCode=10`） | `139,422 B` | `ebef6ce81161820a51a9e286f8986a3c652` |
 
-## 更新内容摘要（截至 `v1.3.55` / `v21` / `v1.5.10`）
+## 更新内容摘要（截至 `v1.3.58` / `v23` / `v1.5.10`）
+
+- **屏蔽开机音效设置项 & 语音点歌默认相关度排序（`EchoService_MOD_v58` + `Unisound_MOD_v23`）**：
+  - **新增「屏蔽开机音效（静音启动）」设置项**：
+    - [ConfigAgent.java](../echohub/src/main/java/com/r1/hub/ops/ConfigAgent.java) 新增 `device.muteBootSound`（默认 `false`）并在 `toWebCfgPayload()` 同步为 `mute_boot_sound` 至 `device` 侧。
+    - [VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 将 `mute_boot_sound` 持久化写入 `gateway_prefs`；[DevCfgHook.java](../devcfg/src/main/java/com/r1/devcfg/DevCfgHook.java) 暴露 `isBootSoundMuted(ctx)`；[tools/patch/PhicommInitializeHandler.smali](../tools/patch/PhicommInitializeHandler.smali) 在 `playInitDoneTips()` 初始化就绪前检查该开关，开启时跳过 `bootloader_completed`（`0x7f040001`）开机提示音并直接完成业务初始化。
+    - [app.js](../echohub/src/main/assets/webui/app.js) 在「设备维护 → 开机设置、定时重启与维护」卡片新增「屏蔽开机音效（静音启动）」开关。
+  - **语音点歌默认按相关度排序，音源顺序仅保留给 WebUI 搜索**：
+    - [MusicAgent.java](../echohub/src/main/java/com/r1/hub/ops/MusicAgent.java)：`music.search`（WebUI 搜索）继续走 `searchMulti` 按 `music.order` 顺序呈献多源结果；`music.demand`（语音点歌）改走新增 `searchDemandPool` 从所有已启用音源公平并行采样（不再因 `music.order` 与 `limit=12` 截断后端平台），并在 `rankDemandCandidates` / `scoreCandidate` 中移除 `music.order` 加权，按歌名精确度、歌手匹配、多源共识与平台内热门度重排（避免点歌 `"十年"` 被排序靠前的 `"五十年以后"` 抢占）。
+    - [IntentRouter.java](../devcfg/src/main/java/com/r1/devcfg/IntentRouter.java) 与 [VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java)：扩展 `点歌/点播/我要听/...` 显式点歌前缀解析，并为兜底直连搜索补充 `sortFallbackTracksByRelevance` 相关度重排。
+
+- **喜马拉雅搜书选集与直连兜底修复（`EchoService_MOD_v57` + `docker/r1-ximalaya`）**：
+  - **根因**：喜马拉雅旧移动端接口 `mobile.ximalaya.com/mobile/v1/album/track/...` 全站返回 `ret=924`（`亲，该内容因故已下架，请您谅解`），而 `www.ximalaya.com/revision/album/v1/getTracksList` 在未登录下返回 `ret=401/407`，导致 `r1-ximalaya` `/api/ab/episodes` 返回空数组 `[]`。
+  - **修复**：
+    - [BookAgent.java](../echohub/src/main/java/com/r1/hub/ops/BookAgent.java)：`book.episodes` 与 `book.play` 统一经 `fetchEpisodesWithFallback` 拉取分集；当容器返回空列表时，自动通过 [TlsHttp.java](../echohub/src/main/java/com/r1/hub/net/TlsHttp.java) 直连 `revision/play/v1/show` 获取专辑正序/倒序最多 50 集，并复用容器 `/api/ab/stream` 或直解音频流，无需立即重启 NAS 容器即可选集点播。
+    - [docker/r1-ximalaya/service/app.py](../docker/r1-ximalaya/service/app.py)：同步升级 `/api/ab/episodes`，支持已登录 Cookie 走 `getTracksList` 完整分页，未登录/`mobile/v1` 返回 `ret=924` 时自动回退 `revision/play/v1/show`。
+    - [app.js](../echohub/src/main/assets/webui/app.js)：选集页每次拉取 `size=50` 并新增「正序 / 最新倒序」切换按钮。
+
+- **播放态免唤醒「暂停播放」与防暂停后自动续播 / MiPlay 双流并发修复（`EchoService_MOD_v56` + `Unisound_MOD_v22`）**：
+  - **修复播放期 `playState=6/7` 导致免唤醒词被清空**：`NetPlayer4` 流媒体播放进入 `MEDIA_BUFFERING_START(6)` / `MEDIA_BUFFERING_END(7)` 后，原厂 `NetPlayer4.isPlaying()` 返回 `false`，触发 `PlaybackWakeupSync` 误判退出播放态并移除 `"暂停播放"` / `"停止播放"` 等免唤醒词。现已通过 [tools/patch/NetPlayer4.smali](../tools/patch/NetPlayer4.smali)、[PCtl.java](../echohub/src/main/java/com/r1/hub/ops/PCtl.java) 与 [PlaybackWakeupSync.java](../devcfg/src/main/java/com/r1/devcfg/PlaybackWakeupSync.java) 将状态 `6/7` 纳入播放期判定与 `playing` 状态输出，保持全播放周期免唤醒词常驻，并同步修正 WebUI 播放/暂停按钮状态。
+  - **修复 WebUI / 语音暂停后过一会儿自动续播**：
+    - 通过 [tools/patch/NetPlayer4$16.smali](../tools/patch/NetPlayer4$16.smali) 与 [tools/patch/NetPlayer4.smali](../tools/patch/NetPlayer4.smali) 增加 `mPauseByFocusLoss` 标记：仅因瞬时音频焦点丢失（`AUDIOFOCUS_LOSS_TRANSIENT`）暂停时才允许在 `AUDIOFOCUS_GAIN` 恢复，用户主动 `pause()` / `stop()` 不会再被系统提示音/TTS 夺还焦点后强行拉起播放。
+    - 通过 [VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 与 [HandlerRegistrar.java](../devcfg/src/main/java/com/r1/devcfg/HandlerRegistrar.java) 在执行 `"pause"` / `"stop"` 或观测到 `PCtl` 侧 `userPaused` / `pauseEpoch` 推进时，同步清除原厂 `DefaultMusicHandler` / `PhicommMusicHandler` / `PhicommExternalMusicHandler` 的 `shouldResume` 标记及 `musicPausedByWakeup`，防止唤醒超时会话结束后 `doResume` 自动续播。
+  - **修复 MiPlay 妙播起播时误唤醒后台音乐导致双流同播**：
+    - 通过 [tools/patch/EasyPlayer.smali](../tools/patch/EasyPlayer.smali) 补全 `MiPlayHost` 调用的 `miplaySessionStarted()`（暂停当前 `mOnlinePlayer` / `mNetPlayer` 并置位 `mMiPlaySessionActive`）与 `miplaySessionEnded()`，并在 `EasyPlayer.start()` 拦截来自 `com.xiaofei.miplay.*`（如起播前 `alone_state`）的自动起播请求；同时在 [MiPlay.java](../echohub/src/main/java/com/r1/hub/ops/MiPlay.java) 与 [PCtl.java](../echohub/src/main/java/com/r1/hub/ops/PCtl.java) 起播本地音乐前先调用 `disconnectActiveCast()` 断开活跃投屏，消除双音乐叠加。
 
 - **全仓代码审查与全链路问题修复（`EchoService_MOD_v55` + `Unisound_MOD_v21` + `R1Console_1.5.10` + `docker`）**：
   - **`devcfg` 会话/线程/配置同步**：修复 `VoiceGateway.sessionStartMs` 结束后未归零导致首次唤醒后锁死 `PlaybackWakeupSync` 的缺陷；将 `AlarmBridge.dismiss()` 与 `VoiceGateway.restoreWakeup()` 中的网络请求与小爱未安装提示移至后台线程（消除主线程 `NetworkOnMainThreadException`）；修复 `AlarmBridge.fireRing()` 纯文本提醒不清除 `ringing` 标志、`/direct/qq` 响应解析、`playMusicQuery` 优先遵循 `music.order`、`playTtsSync` 校验 `gwEnabled`、`handleDirectHomeAssistant` 透传 `ha_agent`、`handleQWeather` 空值保护、`gw_xf_voice` 与 `ai_prompt` 同步、`EngineBridge.paramNames` Android 5.1 (API 22) 兼容、`Sp.get()` 与 `Ref` 线程安全。
