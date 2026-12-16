@@ -1629,9 +1629,7 @@ final class VoiceGateway {
                 restoreWakeup(ctx, light);
                 return;
             case LIGHT:
-                runHubOp(appCtx, ctx, light, dec.action, dec.args,
-                        dec.reply.isEmpty() ? "灯光已调整" : dec.reply,
-                        "氛围灯控制失败，请检查音箱服务");
+                dispatchLightDecision(appCtx, ctx, light, dec, true, true);
                 return;
             case SLEEP_TIMER:
                 runHubOp(appCtx, ctx, light, "sleep.timer.set", dec.args,
@@ -1703,6 +1701,10 @@ final class VoiceGateway {
                 ensureWakeupAfterWakeFree(ctx);
                 return;
             case LIGHT:
+                dispatchLightDecision(appCtx, ctx, light, dec, infoOp, false);
+                ensureWakeupAfterWakeFree(ctx);
+                PlaybackWakeupSync.triggerSoon(350L);
+                return;
             case SLEEP_TIMER:
             case HUB_OP:
                 if ("player.pause".equals(dec.action) || "player.stop".equals(dec.action)) {
@@ -1725,6 +1727,31 @@ final class VoiceGateway {
             default:
                 executeDecision(appCtx, ctx, light, dec);
         }
+    }
+
+    private static void dispatchLightDecision(Object appCtx, Object ctx, Object light,
+                                              IntentRouter.Decision dec, boolean speakOk, boolean doRestoreWakeup) {
+        JSONObject args = dec.args;
+        String okReply = dec.reply.isEmpty() ? "灯光已调整" : dec.reply;
+        if ("light.power".equals(dec.action) && args != null && !args.optBoolean("on", true) && nightLightEnabled) {
+            try {
+                JSONObject copy = new JSONObject(args.toString());
+                copy.put("clearNight", true);
+                args = copy;
+                nightLightEnabled = false;
+                if ("好的，已关闭氛围灯".equals(okReply)) {
+                    okReply = "好的，已关闭灯光与夜灯";
+                }
+            } catch (Throwable ignore) { }
+        } else if ("light.night.set".equals(dec.action) && args != null) {
+            if (args.has("enabled")) {
+                nightLightEnabled = args.optBoolean("enabled", nightLightEnabled);
+            } else if (args.has("on")) {
+                nightLightEnabled = args.optBoolean("on", nightLightEnabled);
+            }
+        }
+        runHubOp(appCtx, ctx, light, dec.action, args, okReply,
+                "氛围灯控制失败，请检查音箱服务", speakOk, doRestoreWakeup);
     }
 
     private static void runHubOp(Object appCtx, Object ctx, Object light,

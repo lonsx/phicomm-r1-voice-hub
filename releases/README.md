@@ -7,11 +7,18 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v65.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.65`（`hubCode=65`） | `7,269,659 B` | `aff7943dcdf2bcb89e7b7d21e9bb9eb0` |
-| `Unisound_MOD_v29.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v29` | `31,319,479 B` | `1c47d9a4fb53afcbb5e37836cbd9870b` |
+| `EchoService_MOD_v66.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.66`（`hubCode=66`） | `7,270,327 B` | `9fe2550add16baf50481255b106be2ac` |
+| `Unisound_MOD_v30.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v30` | `31,320,127 B` | `a7f293b611f9ba98a90baa9d2af60263` |
 | `R1Console_1.5.10.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.10`（`appCode=10`） | `139,422 B` | `ebef6ce81161820a51a9e286f8986a3c652` |
 
-## 更新内容摘要（截至 `v1.3.65` / `v29` / `v1.5.10`）
+## 更新内容摘要（截至 `v1.3.66` / `v30` / `v1.5.10`）
+
+- **修复纯夜灯常亮关不掉（`EchoService_MOD_v66` + `Unisound_MOD_v30`）**：
+  - **根因**：原厂 `LedLight.setColor(long, int)` 仅使用单一静态 `mColor` 做同色去重而不区分 `ledMask`；当夜灯开启底部或上下灯环再关闭时，先写 `MASK_TOP = 0` 会把 `mColor` 置为 `0`，随后 `ledOff()` 写 `MASK_ALL = 0` 因 `mColor == 0` 被直接跳过，导致底部 15 颗灯珠保持常亮。
+  - **修复**：
+    - [LightAgent.java](../echohub/src/main/java/com/r1/hub/ops/LightAgent.java)：`setLedMaskColor` 改为优先直调原生 `LedLight.set_color(long, int)` 并重置 `mColor = -1` 哨兵（绕过单色缓存），确保 `bottom` / `top` / `both` 任意区域开关均可靠落到 JNI 硬件驱动；同时收敛 `syncHardwareState` 仅在关闭夜灯时清理 `MASK_TOP`，普通暂停不再误触顶部白灯。
+    - [IntentRouter.java](../devcfg/src/main/java/com/r1/devcfg/IntentRouter.java) 与 [VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java)：扩展 `"把灯关掉/关掉灯"` 识别，并在夜灯开启期间语音说 `"关灯"` 时携带 `clearNight=true` 一并关闭夜灯。
+    - [app.js](../echohub/src/main/assets/webui/app.js)：切换夜灯参数后同步刷新前端 `CFG['light.night.*']` 本地缓存。
 
 - **纯 Java 喜马拉雅有声书直连 & 蜻蜓 FM QR 扫码直登（`EchoService_MOD_v64` ~ `v65`）**：
   - **喜马拉雅去 Docker 化**：新增 [XimalayaDirect.java](../echohub/src/main/java/com/r1/hub/auth/XimalayaDirect.java)，联合 [BookAgent.java](../echohub/src/main/java/com/r1/hub/ops/BookAgent.java) 与 [DirectMusicProxy.java](../echohub/src/main/java/com/r1/hub/ops/DirectMusicProxy.java) 实现纯 Java 在线搜索、选集、`/play?type=ximalaya` Range 流式代理与 App QR 扫码登录，彻底摆脱 `r1-ximalaya` 容器依赖（[docker/r1-music-stack/docker-compose.yml](../docker/r1-music-stack/docker-compose.yml) 已移除 `ximalaya` 服务）。

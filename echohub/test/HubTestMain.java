@@ -1395,6 +1395,13 @@ public final class HubTestMain {
                 check("light.night.set 关闭夜灯恢复普通状态",
                         onl2.optBoolean("ok") && !onl2.getJSONObject("data").getJSONObject("night").optBoolean("enabled"));
 
+                sendText(out, "{\"id\":\"nl3\",\"op\":\"light.night.set\",\"args\":{\"enabled\":true,\"part\":\"bottom\",\"color\":\"#FF8C1A\",\"brightness\":25}}");
+                readReply(in, "nl3");
+                sendText(out, "{\"id\":\"nl4\",\"op\":\"light.power\",\"args\":{\"on\":false,\"clearNight\":true}}");
+                JSONObject onl4 = readReply(in, "nl4");
+                check("light.power(on=false, clearNight=true) 一并关闭纯夜灯",
+                        onl4.optBoolean("ok") && !onl4.getJSONObject("data").getJSONObject("night").optBoolean("enabled"));
+
                 sendText(out, "{\"id\":\"av1\",\"op\":\"cfg.set\",\"args\":{\"key\":\"alarm.volume\",\"value\":75}}");
                 JSONObject oav1 = readReply(in, "av1");
                 check("cfg.set alarm.volume 持久化与 webcfg 映射",

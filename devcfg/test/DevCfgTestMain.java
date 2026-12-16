@@ -983,6 +983,9 @@ public final class DevCfgTestMain {
         IntentRouter.Decision nightOff = IntentRouter.decide("关夜灯", false, false);
         eq("关夜灯 -> LIGHT light.night.set false", "LIGHT:light.night.set:false",
                 nightOff.route + ":" + nightOff.action + ":" + nightOff.args.optBoolean("enabled"));
+        IntentRouter.Decision lightOff = IntentRouter.decide("把灯关掉", false, false);
+        eq("把灯关掉 -> LIGHT light.power false", "LIGHT:light.power:false",
+                lightOff.route + ":" + lightOff.action + ":" + lightOff.args.optBoolean("on"));
 
         IntentRouter.Decision alVol = IntentRouter.decide("闹钟音量调到75", false, false);
         eq("闹钟音量调到75 -> cfg.set alarm.volume=75", "HUB_OP:cfg.set:alarm.volume:75",

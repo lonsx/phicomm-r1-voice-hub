@@ -219,7 +219,7 @@ public final class LightAgent {
         }
         if (!shouldEmitHardwareLight()) {
             if (hasLed()) {
-                setLedMaskColor(MASK_TOP, 0);
+                BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
                 ledOff();
             }
             return;
@@ -358,25 +358,37 @@ public final class LightAgent {
             return false;
         }
         String hex = String.format("mask=0x%X color=#%06X", mask, rgb & 0xFFFFFF);
+        // ★ 优先直调 native set_color(long, int)，绕过原厂 LedLight.setColor 只比较
+        //   单个静态 mColor（不区分 mask）导致的缓存吞调用 bug：否则先关顶部 MASK_TOP=0
+        //   会把 mColor 置 0，紧接着关底部 MASK_ALL=0 时被 setColor 直接跳过，夜灯永远关不掉。
         try {
-            java.lang.reflect.Method m = c.getMethod("setColor", long.class, int.class);
-            m.invoke(null, Long.valueOf(mask), Integer.valueOf(rgb & 0xFFFFFF));
-            L.i("ref:setColor " + hex + " -> OK");
+            java.lang.reflect.Method m2 = c.getMethod("set_color", long.class, int.class);
+            m2.invoke(null, Long.valueOf(mask), Integer.valueOf(rgb & 0xFFFFFF));
+            resetLedCacheSentinel(c);
+            L.i("ref:set_color " + hex + " -> OK");
             return true;
-        } catch (Throwable t) {
-            L.w("ref:setColor " + hex + " 失败(" + t.getClass().getSimpleName()
-                    + ": " + t.getMessage() + ")，试 set_color");
-            // 部分底包只有 set_color(long,int)
+        } catch (Throwable t2) {
+            L.w("ref:set_color " + hex + " 失败(" + t2.getClass().getSimpleName()
+                    + ": " + t2.getMessage() + ")，回退 setColor");
             try {
-                java.lang.reflect.Method m2 = c.getMethod("set_color", long.class, int.class);
-                m2.invoke(null, Long.valueOf(mask), Integer.valueOf(rgb & 0xFFFFFF));
-                L.i("ref:set_color " + hex + " -> OK");
+                java.lang.reflect.Method m = c.getMethod("setColor", long.class, int.class);
+                m.invoke(null, Long.valueOf(mask), Integer.valueOf(rgb & 0xFFFFFF));
+                L.i("ref:setColor " + hex + " -> OK");
                 return true;
-            } catch (Throwable t2) {
-                L.w("ref:set_color " + hex + " 也失败: " + t2.getMessage());
+            } catch (Throwable t) {
+                L.w("ref:setColor " + hex + " 也失败: " + t.getMessage());
                 return false;
             }
         }
+    }
+
+    private static void resetLedCacheSentinel(Class<?> ledCls) {
+        try {
+            java.lang.reflect.Field f = ledCls.getDeclaredField("mColor");
+            f.setAccessible(true);
+            // 置为 24-bit RGB 不可达哨兵 -1，防止原厂 PlayerVisualizer.disable() 等调 setColor(..., 0) 被跳过
+            f.setInt(null, -1);
+        } catch (Throwable ignore) { }
     }
 
     /** 写底部 15 颗灯为某个颜色 */
@@ -640,7 +652,10 @@ public final class LightAgent {
             BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
             applyNightHardware();
         } else {
-            if (hasLed()) setLedMaskColor(MASK_TOP, 0);
+            if (hasLed()) {
+                BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
+                setLedMaskColor(MASK_TOP, 0);
+            }
             syncHardwareState();
         }
         try {
@@ -654,6 +669,9 @@ public final class LightAgent {
             @Override
             public JSONObject handle(String op, JSONObject args) {
                 boolean on = args.optBoolean("on", true);
+                if (!on && args.optBoolean("clearNight", false) && nightEnabled) {
+                    applyNightConfig(Boolean.FALSE, null, null, null);
+                }
                 if (power(on)) return J.ok("", stateSnapshot());
                 return J.err("", "E_BUS_UNAVAILABLE", "总线不可用");
             }

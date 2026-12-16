@@ -132,6 +132,8 @@ final class IntentRouter {
 
     private static final Pattern P_SPEAKER_LIGHT = Pattern.compile(
             "夜灯|氛围灯|音箱灯|灯效|灯光|彩灯|呼吸灯|彩虹灯|流光|跑马灯|极光|律动|"
+                    + "^(?:把|将)?灯(?:打开|开启|关闭|关掉|关了|熄灭)$|"
+                    + "^(?:打开|开启|关闭|关掉|熄灭)灯$|"
                     + "^(?:打开|开启|关闭|关掉|熄灭)?(?:开|关)灯$");
     private static final Pattern P_LIGHT_BRIGHTNESS = Pattern.compile("(?:夜灯|灯光|氛围灯|灯)?亮度.{0,4}?([" + NUM_CHARS + "]{1,4})%?");
     private static final Pattern P_WEATHER = Pattern.compile("(?:天气|气温|预报|下雨|下雪|带伞|几度|多少度|冷不冷|热不热|(?:今天|明天|后天|现在|最近|室外|外面).*温度)");

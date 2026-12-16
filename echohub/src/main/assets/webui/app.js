@@ -5765,9 +5765,10 @@
         }
         if (d && d.night) {
           nlSw.input.checked = !!d.night.enabled;
-          if (d.night.part) nlPart.value = d.night.part;
-          if (d.night.color) nlCol.value = d.night.color;
-          if (d.night.brightness !== undefined) nlBri.value = String(d.night.brightness);
+          CFG['light.night.enabled'] = !!d.night.enabled;
+          if (d.night.part) { nlPart.value = d.night.part; CFG['light.night.part'] = d.night.part; }
+          if (d.night.color) { nlCol.value = d.night.color; CFG['light.night.color'] = d.night.color; }
+          if (d.night.brightness !== undefined) { nlBri.value = String(d.night.brightness); CFG['light.night.brightness'] = d.night.brightness; }
         }
         refreshLightHint(d);
         toast(toastMsg || (en ? '纯夜灯模式已开启' : '纯夜灯模式已关闭'));
