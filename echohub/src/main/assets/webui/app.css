@@ -492,7 +492,28 @@ body { overflow-x: hidden; }
   opacity: 0; transition: max-height .25s, opacity .2s, margin .2s;
   margin-top: 0;
 }
-.gwBody.show { max-height: 3200px; opacity: 1; margin-top: 4px; }
+.gwBody.show { max-height: 8000px; opacity: 1; margin-top: 4px; }
+
+.chainList {
+  display: -webkit-box; display: flex; -webkit-box-orient: vertical; flex-direction: column;
+  gap: 6px; margin: 8px 0 10px;
+}
+.chainRow {
+  display: -webkit-box; display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; border-radius: 10px;
+  background: var(--surface-2); border: 1px solid var(--border);
+}
+.chainRow.off { opacity: .55; }
+.chainRow label.chk {
+  -webkit-box-flex: 1; flex: 1; display: -webkit-box; display: flex;
+  align-items: center; gap: 8px; margin: 0; cursor: pointer; font-size: 13px; color: var(--text);
+}
+.chainBadge {
+  font-size: 11px; padding: 2px 7px; border-radius: 999px;
+  background: var(--primary-soft); color: var(--primary); flex: none;
+}
+.chainRow.off .chainBadge { background: transparent; color: var(--muted); border: 1px solid var(--border); }
+.localTtsPanel.is-disabled { opacity: .58; }
 
 /* 卡片内子区块标题（自建网关的 ①ASR ②TTS 这种）
  * 用左边一道竖线 + 稍亮的字，层级清楚又不抢卡片的视觉重量。 */
@@ -532,20 +553,21 @@ body { overflow-x: hidden; }
   display: block; font-size: 12px; color: var(--muted); margin-bottom: 5px;
 }
 .field input[type=text], .field input[type=password],
-.field input[type=number], .field select {
+.field input[type=number], .field select, .field textarea {
   width: 100%; background: var(--surface-2); border: 1px solid var(--border);
   color: var(--text); border-radius: 10px; padding: 11px 12px;
   font-size: 14px; font-family: inherit;
   -webkit-appearance: none; appearance: none;
   box-sizing: border-box;
 }
+.field textarea { min-height: 68px; resize: vertical; line-height: 1.45; }
 .field select {
   background-image: url("data:image/svg+xml;charset=utf8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M0 0l5 6 5-6z' fill='%23767D87'/%3E%3C/svg%3E");
   background-repeat: no-repeat;
   background-position: right 14px center;
   padding-right: 34px;
 }
-.field input:focus, .field select:focus { outline: none; border-color: var(--primary); }
+.field input:focus, .field select:focus, .field textarea:focus { outline: none; border-color: var(--primary); }
 .hint { font-size: 11.5px; color: var(--muted); margin-top: 7px; line-height: 1.6; }
 
 /* 引导卡片 */

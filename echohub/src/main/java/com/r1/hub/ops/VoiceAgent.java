@@ -2,7 +2,9 @@ package com.r1.hub.ops;
 
 import com.r1.hub.J;
 import com.r1.hub.L;
+import com.r1.hub.net.TlsHttp;
 import com.r1.hub.ref.Ref;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 /**
@@ -91,13 +93,41 @@ public final class VoiceAgent {
             {"zh-CN-shaanxi-XiaoniNeural", "晓妮·女声（陕西）"},
     };
 
-    /** 讯飞发音人白名单（老汪面板用的三个） */
+    /** 讯飞发音人白名单（兼容默认及常见在线发音人） */
     private static final String[][] XF_VOICES = {
             {"", "小燕·女声（默认）"},
+            {"xiaoyan", "小燕·女声（显式）"},
             {"xiaoyu", "小宇·男声"},
             {"vixy", "小研·女声"},
             {"vinn", "小楠·男声"},
+            {"xiaofeng", "小峰·男声"},
+            {"aisxping", "小萍·女声"},
+            {"aisjiuxu", "许久·男声"},
     };
+
+    private static final String[][] DOUBAO_VOICES = {
+            {"zh_female_vv_uranus_bigtts", "Vivi·多语甜美（2.0 默认）"},
+            {"zh_female_xiaohe_uranus_bigtts", "小何·温柔清晰（2.0）"},
+            {"zh_male_m191_uranus_bigtts", "云舟·温暖男声（2.0）"},
+            {"zh_male_taocheng_uranus_bigtts", "小天·阳光男声（2.0）"},
+            {"zh_female_tianmeixiaoyuan_moon_bigtts", "甜美小源（1.0）"},
+            {"zh_female_shuangkuaisisi_moon_bigtts", "爽快思思（1.0）"},
+            {"zh_female_wanwanxiaohe_moon_bigtts", "湾湾小何（1.0）"},
+            {"zh_male_yangguangqingnian_moon_bigtts", "阳光青年（1.0）"},
+            {"zh_female_cancan_mars_bigtts", "灿灿·亲和女声（1.0）"},
+    };
+
+    private static boolean isValidVoiceId(String[][] preset, String val) {
+        if (inSet(preset, val)) return true;
+        if (val == null || val.length() < 2 || val.length() > 64) return false;
+        for (int i = 0; i < val.length(); i++) {
+            char c = val.charAt(i);
+            boolean ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+                    || (c >= '0' && c <= '9') || c == '-' || c == '_';
+            if (!ok) return false;
+        }
+        return true;
+    }
 
     /** 最近一次从总线抓到的唤醒词（原厂引擎上报的真实值） */
     private static volatile String lastWakeWord = "";
@@ -380,6 +410,8 @@ public final class VoiceAgent {
                 J.put(d, "readable", Boolean.valueOf(hasSaved));
                 J.put(d, "isDefault", Boolean.valueOf(!hasSaved));
                 J.put(d, "saved", cached);
+                J.put(d, "overridden", Boolean.valueOf(isFactorySpeakerOverridden()));
+                J.put(d, "tts_chain", joinList(effectiveTtsChain()));
                 return J.ok("", d);
             }
         });
@@ -388,6 +420,11 @@ public final class VoiceAgent {
         r.register("voice.speaker.set", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
+                if (isFactorySpeakerOverridden()) {
+                    return J.err("", "E_OVERRIDDEN",
+                            "当前自建语音模式使用在线 TTS（" + joinList(effectiveTtsChain())
+                                    + "），原厂离线音色切换不生效；请将「原厂离线音色」设为主用或关闭自建语音模式");
+                }
                 String sp = args.optString("speaker", args.optString("value", "")).trim();
                 if (sp.length() == 0) return J.err("", "E_BAD_ARG", "缺少 speaker");
                 if (!inSet(FACTORY_SPEAKERS, sp)) {
@@ -482,16 +519,42 @@ public final class VoiceAgent {
                 JSONObject vals = J.obj();
                 String edge = args.optString("edgeVoice", null);
                 String xf = args.optString("xfVoice", null);
+                String doubao = args.optString("doubaoVoice", null);
                 String engine = args.optString("engine", "");
 
-                if (edge != null && edge.length() > 0 && !inSet(EDGE_VOICES, edge)) {
-                    return J.err("", "E_BAD_ARG", "未知的 Edge 音色: " + edge);
+                if (edge != null && edge.length() > 0) {
+                    java.util.List<String> edges = splitMulti(edge);
+                    if (edges.isEmpty()) return J.err("", "E_BAD_ARG", "Edge 音色为空");
+                    for (int ei = 0; ei < edges.size(); ei++) {
+                        if (!isValidVoiceId(EDGE_VOICES, edges.get(ei))) {
+                            return J.err("", "E_BAD_ARG", "未知的 Edge 音色: " + edges.get(ei));
+                        }
+                    }
+                    edge = joinList(edges);
                 }
-                if (xf != null && xf.length() > 0 && !inSet(XF_VOICES, xf)) {
-                    return J.err("", "E_BAD_ARG", "未知的讯飞发音人: " + xf);
+                if (xf != null && xf.length() > 0) {
+                    java.util.List<String> xfs = splitMulti(xf);
+                    if (xfs.isEmpty()) return J.err("", "E_BAD_ARG", "讯飞发音人为空");
+                    for (int xi = 0; xi < xfs.size(); xi++) {
+                        if (!isValidVoiceId(XF_VOICES, xfs.get(xi))) {
+                            return J.err("", "E_BAD_ARG", "未知的讯飞发音人: " + xfs.get(xi));
+                        }
+                    }
+                    xf = joinList(xfs);
                 }
-                if (engine.length() > 0 && !"edge".equals(engine) && !"xf".equals(engine)) {
-                    return J.err("", "E_BAD_ARG", "engine 只能是 edge 或 xf");
+                if (doubao != null && doubao.length() > 0) {
+                    java.util.List<String> dbs = splitMulti(doubao);
+                    if (dbs.isEmpty()) return J.err("", "E_BAD_ARG", "豆包音色为空");
+                    for (int di = 0; di < dbs.size(); di++) {
+                        if (!isValidVoiceId(DOUBAO_VOICES, dbs.get(di))) {
+                            return J.err("", "E_BAD_ARG", "非法的豆包音色 ID: " + dbs.get(di));
+                        }
+                    }
+                    doubao = joinList(dbs);
+                }
+                if (engine.length() > 0 && !"doubao".equals(engine)
+                        && !"edge".equals(engine) && !"xf".equals(engine) && !"local".equals(engine)) {
+                    return J.err("", "E_BAD_ARG", "engine 只能是 local、doubao、edge 或 xf");
                 }
 
                 if (edge != null) {
@@ -501,6 +564,9 @@ public final class VoiceAgent {
                 if (xf != null) {
                     J.put(vals, "voice.xfVoice", xf);
                     J.put(vals, "gw.xfVoice", xf);
+                }
+                if (doubao != null) {
+                    J.put(vals, "gw.doubaoVoice", doubao);
                 }
                 if (engine.length() > 0) {
                     J.put(vals, "voice.ttsEngine", engine);
@@ -512,6 +578,7 @@ public final class VoiceAgent {
                 JSONObject d = J.obj();
                 J.put(d, "edgeVoice", cfgStr("voice.ttsVoice", ""));
                 J.put(d, "xfVoice", cfgStr("voice.xfVoice", ""));
+                J.put(d, "doubaoVoice", cfgStr("gw.doubaoVoice", ""));
                 J.put(d, "engine", cfgStr("voice.ttsEngine", "edge"));
                 return J.ok("", d);
             }
@@ -526,6 +593,11 @@ public final class VoiceAgent {
         r.register("voice.tts.set", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
+                if (isFactorySpeakerOverridden() && (args.has("speed") || args.has("pitch")) && !args.has("chatRounds")) {
+                    return J.err("", "E_OVERRIDDEN",
+                            "当前自建语音模式使用在线 TTS（" + joinList(effectiveTtsChain())
+                                    + "），原厂语速/音调设置不生效");
+                }
                 int speed = clamp(args.optInt("speed", 70), 0, 100);
                 int pitch = clamp(args.optInt("pitch", 50), 0, 100);
 
@@ -746,28 +818,23 @@ public final class VoiceAgent {
                 String engine = args.optString("engine", cfgStr("voice.ttsEngine", "edge")).trim();
                 if (engine.isEmpty()) engine = cfgStr("voice.ttsEngine", "edge");
                 String voice = args.optString("voice",
-                        "edge".equals(engine) ? cfgStr("voice.ttsVoice", "zh-CN-XiaoxiaoNeural")
-                                : cfgStr("voice.xfVoice", "")).trim();
+                        "doubao".equals(engine) ? cfgStr("gw.doubaoVoice", "zh_female_vv_uranus_bigtts")
+                                : ("edge".equals(engine) ? cfgStr("voice.ttsVoice", "zh-CN-XiaoxiaoNeural")
+                                        : ("xf".equals(engine) ? cfgStr("voice.xfVoice", "") : ""))).trim();
                 String text = args.optString("text", "你好，我是斐讯音箱，这是音色试听");
 
-                String gw = args.optString("url", args.optString("gw_url", cfgStr("gw.url", ""))).trim();
                 JSONObject d = J.obj();
                 J.put(d, "engine", engine);
                 J.put(d, "voice", voice);
                 J.put(d, "text", text);
-                if (gw.length() == 0) {
-                    J.put(d, "ready", false);
-                    return J.err("", "E_NO_GATEWAY",
-                            "还没配置语音网关地址，试听需要网关合成", d);
-                }
                 ConfigAgent.syncToDeviceNow();
                 JSONObject q = J.obj();
                 J.put(q, "action", "ttsPreview");
                 J.put(q, "engine", engine);
                 J.put(q, "voice", voice);
                 J.put(q, "text", text);
-                J.put(q, "url", gw);
-                String[] optKeys = {"sf_key", "app_id", "api_key", "api_secret", "edge_voice", "xf_voice"};
+                String[] optKeys = {"sf_key", "app_id", "api_key", "api_secret", "edge_voice", "xf_voice",
+                        "doubao_app_id", "doubao_token", "doubao_voice", "doubao_tts_resource"};
                 for (String k : optKeys) {
                     if (args.has(k)) J.put(q, k, args.optString(k, ""));
                 }
@@ -776,7 +843,7 @@ public final class VoiceAgent {
                 J.put(d, "ready", ok);
                 if (!ok) {
                     return J.err("", "E_PREVIEW_FAIL",
-                            "网关试听未成功（" + (r2 == null ? "无回包" : r2.optString("msg", r2.optString("err", ""))) + "）", d);
+                            "试听未成功（" + (r2 == null ? "无回包" : r2.optString("msg", r2.optString("err", ""))) + "）", d);
                 }
                 J.put(d, "result", r2.opt("data"));
                 return J.ok("", d);
@@ -786,11 +853,186 @@ public final class VoiceAgent {
         r.register("gateway.ping", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
-                String u = args.optString("url", cfgStr("gw.url", "")).trim();
                 JSONObject q = J.obj();
                 J.put(q, "action", "ping");
-                J.put(q, "url", u);
                 return DevProxy.forward("dev.gateway.ping", q);
+            }
+        });
+
+        r.register("voice.sf.test", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String sf = args.has("sf_key") ? args.optString("sf_key", "") : cfgStr("gw.sfKey", "");
+                if (splitMulti(sf).isEmpty()) {
+                    return J.err("", "E_BAD_ARG", "请先填写硅基流动 API Key");
+                }
+                JSONObject q = J.obj();
+                J.put(q, "action", "sfTest");
+                J.put(q, "sf_key", sf);
+                if (args.has("asr_model")) J.put(q, "asr_model", args.optString("asr_model", ""));
+                return DevProxy.forward("dev.gateway.sfTest", q);
+            }
+        });
+
+        r.register("voice.xf.test", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String id = args.has("app_id") ? args.optString("app_id", "") : cfgStr("gw.xfAppId", "");
+                String key = args.has("api_key") ? args.optString("api_key", "") : cfgStr("gw.xfApiKey", "");
+                String sec = args.has("api_secret") ? args.optString("api_secret", "") : cfgStr("gw.xfApiSecret", "");
+                if (splitMulti(id).isEmpty() || splitMulti(key).isEmpty() || splitMulti(sec).isEmpty()) {
+                    return J.err("", "E_BAD_ARG", "请填写完整的讯飞 AppID / APIKey / APISecret");
+                }
+                JSONObject q = J.obj();
+                J.put(q, "action", "xfTest");
+                J.put(q, "app_id", id);
+                J.put(q, "api_key", key);
+                J.put(q, "api_secret", sec);
+                if (args.has("xf_voice")) J.put(q, "xf_voice", args.optString("xf_voice", ""));
+                if (args.has("check_asr")) J.put(q, "check_asr", Boolean.valueOf(args.optBoolean("check_asr", true)));
+                if (args.has("check_tts")) J.put(q, "check_tts", Boolean.valueOf(args.optBoolean("check_tts", true)));
+                return DevProxy.forward("dev.gateway.xfTest", q);
+            }
+        });
+
+        r.register("voice.doubao.test", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String id = args.has("doubao_app_id")
+                        ? args.optString("doubao_app_id", "") : cfgStr("gw.doubaoAppId", "");
+                String tok = args.has("doubao_token")
+                        ? args.optString("doubao_token", "") : cfgStr("gw.doubaoToken", "");
+                if (splitMulti(tok).isEmpty()) {
+                    return J.err("", "E_BAD_ARG", "请先填写豆包 Access Token（或 API Key）");
+                }
+                JSONObject q = J.obj();
+                J.put(q, "action", "doubaoTest");
+                J.put(q, "doubao_app_id", id);
+                J.put(q, "doubao_token", tok);
+                if (args.has("doubao_voice")) J.put(q, "doubao_voice", args.optString("doubao_voice", ""));
+                if (args.has("doubao_asr_resource")) {
+                    J.put(q, "doubao_asr_resource", args.optString("doubao_asr_resource", ""));
+                }
+                if (args.has("doubao_tts_resource")) {
+                    J.put(q, "doubao_tts_resource", args.optString("doubao_tts_resource", ""));
+                }
+                if (args.has("check_asr")) J.put(q, "check_asr", Boolean.valueOf(args.optBoolean("check_asr", true)));
+                if (args.has("check_tts")) J.put(q, "check_tts", Boolean.valueOf(args.optBoolean("check_tts", true)));
+                return DevProxy.forward("dev.gateway.doubaoTest", q);
+            }
+        });
+
+        r.register("ai.test", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String baseUrl = ConfigAgent.normBaseUrl(
+                        args.has("baseUrl") ? args.optString("baseUrl", "") : cfgStr("ai.baseUrl", ""));
+                String apiKey = (args.has("apiKey") ? args.optString("apiKey", "") : cfgStr("ai.apiKey", "")).trim();
+                String model = (args.has("model") ? args.optString("model", "") : cfgStr("ai.model", "")).trim();
+                if (baseUrl.isEmpty()) return J.err("", "E_BAD_ARG", "请先填写大模型接口地址 Base URL");
+                if (model.isEmpty()) return J.err("", "E_BAD_ARG", "请先填写模型名（Model）");
+
+                String endpoint = baseUrl.endsWith("/chat/completions")
+                        ? baseUrl
+                        : (baseUrl + "/chat/completions");
+                JSONObject d = J.obj();
+                J.put(d, "baseUrl", baseUrl);
+                J.put(d, "model", model);
+                long t0 = System.currentTimeMillis();
+                try {
+                    JSONArray msgs = new JSONArray();
+                    JSONObject u = new JSONObject();
+                    u.put("role", "user");
+                    u.put("content", "Reply OK");
+                    msgs.put(u);
+                    JSONObject req = new JSONObject();
+                    req.put("model", model);
+                    req.put("messages", msgs);
+                    req.put("max_tokens", 16);
+                    req.put("temperature", 0.1);
+                    req.put("stream", false);
+
+                    java.util.Map<String, String> hdr = new java.util.LinkedHashMap<String, String>();
+                    if (!apiKey.isEmpty()) hdr.put("Authorization", "Bearer " + apiKey);
+                    TlsHttp.Resp resp = TlsHttp.request("POST", endpoint,
+                            req.toString().getBytes("UTF-8"),
+                            "application/json; charset=UTF-8", hdr, null, true, 12000);
+                    J.put(d, "httpCode", Integer.valueOf(resp.code));
+                    J.put(d, "latencyMs", Long.valueOf(Math.max(1L, System.currentTimeMillis() - t0)));
+                    String txt = resp.text();
+                    if (resp.code < 200 || resp.code >= 300) {
+                        String em = extractHttpErrorMessage(txt);
+                        String code = (resp.code == 401 || resp.code == 403) ? "E_AUTH" : "E_UPSTREAM";
+                        return J.err("", code, "接口返回 HTTP " + resp.code + (em.isEmpty() ? "" : ": " + em), d);
+                    }
+                    String reply = extractLlmReply(txt);
+                    J.put(d, "reply", reply);
+                    return J.ok("", d);
+                } catch (Throwable t) {
+                    J.put(d, "latencyMs", Long.valueOf(Math.max(1L, System.currentTimeMillis() - t0)));
+                    String em = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                    return J.err("", "E_UPSTREAM", "连接大模型失败：" + em, d);
+                }
+            }
+        });
+
+        r.register("ha.test", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String haUrl = ConfigAgent.normBaseUrl(
+                        args.has("url") ? args.optString("url", "") : cfgStr("ha.url", ""));
+                String token = (args.has("token") ? args.optString("token", "") : cfgStr("ha.token", "")).trim();
+                String agent = (args.has("agent") ? args.optString("agent", "") : cfgStr("ha.agent", "")).trim();
+                if (haUrl.isEmpty()) return J.err("", "E_BAD_ARG", "请先填写 Home Assistant 服务地址");
+                if (token.isEmpty()) return J.err("", "E_BAD_ARG", "请先填写长期访问令牌（Token）");
+
+                JSONObject d = J.obj();
+                J.put(d, "url", haUrl);
+                long t0 = System.currentTimeMillis();
+                try {
+                    java.util.Map<String, String> hdr = new java.util.LinkedHashMap<String, String>();
+                    hdr.put("Authorization", "Bearer " + token);
+                    TlsHttp.Resp resp = TlsHttp.get(haUrl + "/api/", hdr, null, true);
+                    J.put(d, "httpCode", Integer.valueOf(resp.code));
+                    J.put(d, "latencyMs", Long.valueOf(Math.max(1L, System.currentTimeMillis() - t0)));
+                    String txt = resp.text();
+                    if (resp.code == 401 || resp.code == 403) {
+                        return J.err("", "E_AUTH", "令牌认证失败（HTTP " + resp.code + "），请检查长期访问令牌", d);
+                    }
+                    if (resp.code < 200 || resp.code >= 300) {
+                        String em = extractHttpErrorMessage(txt);
+                        return J.err("", "E_UPSTREAM", "连接 HA 失败（HTTP " + resp.code + "）"
+                                + (em.isEmpty() ? "" : ": " + em), d);
+                    }
+                    String apiMsg = "";
+                    try { apiMsg = new JSONObject(txt).optString("message", "").trim(); } catch (Throwable ignore) { }
+                    J.put(d, "message", apiMsg.isEmpty() ? "API running." : apiMsg);
+                    if (!agent.isEmpty()) {
+                        boolean found = false;
+                        try {
+                            TlsHttp.Resp ag = TlsHttp.get(haUrl + "/api/conversation/agents", hdr, null, true);
+                            if (ag.code >= 200 && ag.code < 300) {
+                                JSONArray arr = new JSONObject(ag.text()).optJSONArray("agents");
+                                if (arr != null) {
+                                    for (int i = 0; i < arr.length(); i++) {
+                                        JSONObject it = arr.optJSONObject(i);
+                                        if (it != null && agent.equals(it.optString("id", ""))) {
+                                            found = true;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        } catch (Throwable ignore) { }
+                        J.put(d, "agent", agent);
+                        J.put(d, "agentFound", Boolean.valueOf(found));
+                    }
+                    return J.ok("", d);
+                } catch (Throwable t) {
+                    J.put(d, "latencyMs", Long.valueOf(Math.max(1L, System.currentTimeMillis() - t0)));
+                    String em = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
+                    return J.err("", "E_UPSTREAM", "连接 Home Assistant 失败：" + em, d);
+                }
             }
         });
 
@@ -858,8 +1100,49 @@ public final class VoiceAgent {
                     }
                     J.put(vals, "gw.mode", m);
                 }
-                mapStr(vals, args, "gw.url", "gw_url", "url");
+                String nextAsr = null;
+                if (args.has("asr_chain") || args.has("gw_asr_chain") || args.has("asrChain")) {
+                    String raw = args.optString("asr_chain",
+                            args.optString("gw_asr_chain", args.optString("asrChain", "")));
+                    java.util.List<String> parsed = parseChain(raw, ASR_PROVIDERS);
+                    if (parsed.isEmpty()) {
+                        return J.err("", "E_BAD_ARG", "asr_chain 至少需包含 1 个有效识别引擎");
+                    }
+                    nextAsr = joinList(parsed);
+                    J.put(vals, "gw.asrChain", nextAsr);
+                }
+                String nextTts = null;
+                if (args.has("tts_chain") || args.has("gw_tts_chain") || args.has("ttsChain")) {
+                    String raw = args.optString("tts_chain",
+                            args.optString("gw_tts_chain", args.optString("ttsChain", "")));
+                    java.util.List<String> parsed = parseChain(raw, TTS_PROVIDERS);
+                    if (parsed.isEmpty()) {
+                        return J.err("", "E_BAD_ARG", "tts_chain 至少需包含 1 个有效合成引擎");
+                    }
+                    nextTts = joinList(parsed);
+                    J.put(vals, "gw.ttsChain", nextTts);
+                    // 同步兼容字段 gw.ttsEngine（首个在线引擎，全为 local 时保持原样或设为 edge）
+                    String compatTts = "";
+                    for (int i = 0; i < parsed.size(); i++) {
+                        String p = parsed.get(i);
+                        if ("doubao".equals(p) || "edge".equals(p) || "xf".equals(p)) {
+                            compatTts = p;
+                            break;
+                        }
+                    }
+                    if (!compatTts.isEmpty()) J.put(vals, "gw.ttsEngine", compatTts);
+                }
+                if (nextAsr != null || nextTts != null) {
+                    if (!args.has("gw_mode") && !args.has("mode")) {
+                        J.put(vals, "gw.mode", "direct_ai");
+                    }
+                }
                 mapStr(vals, args, "gw.sfKey", "sf_key", "sfKey");
+                mapStr(vals, args, "gw.doubaoAppId", "doubao_app_id", "doubaoAppId");
+                mapStr(vals, args, "gw.doubaoToken", "doubao_token", "doubaoToken");
+                mapStr(vals, args, "gw.doubaoVoice", "doubao_voice", "doubaoVoice");
+                mapStr(vals, args, "gw.doubaoAsrResource", "doubao_asr_resource", "doubaoAsrResource");
+                mapStr(vals, args, "gw.doubaoTtsResource", "doubao_tts_resource", "doubaoTtsResource");
                 mapStr(vals, args, "gw.xfAppId", "app_id", "appId");
                 mapStr(vals, args, "gw.xfApiKey", "api_key", "apiKey");
                 mapStr(vals, args, "gw.xfApiSecret", "api_secret", "apiSecret");
@@ -868,10 +1151,10 @@ public final class VoiceAgent {
                 mapStr(vals, args, "gw.asrModel", "asr_model", "asrModel");
                 if (args.has("tts_engine") || args.has("ttsEngine")) {
                     String e = args.optString("tts_engine", args.optString("ttsEngine", "edge"));
-                    if (!"edge".equals(e) && !"xf".equals(e)) {
-                        return J.err("", "E_BAD_ARG", "tts_engine 只能是 edge 或 xf");
+                    if (!"doubao".equals(e) && !"edge".equals(e) && !"xf".equals(e) && !"local".equals(e)) {
+                        return J.err("", "E_BAD_ARG", "tts_engine 只能是 local、doubao、edge 或 xf");
                     }
-                    J.put(vals, "gw.ttsEngine", e);
+                    if (!"local".equals(e)) J.put(vals, "gw.ttsEngine", e);
                 }
                 if (args.has("chat_rounds") || args.has("chatRounds")) {
                     int n = args.optInt("chat_rounds", args.optInt("chatRounds", 5));
@@ -886,31 +1169,32 @@ public final class VoiceAgent {
             }
         });
 
-        /* ---------- 网关总开关（对齐老汪 /gateway_toggle）----------
-         * 老汪用按钮而不是 checkbox，但语义一样：切一次翻一个状态。
-         * 这里同时支持显式 on=true/false，不传就翻转。 */
+        /* ---------- 网关总开关（对齐老汪 /gateway_toggle）---------- */
         r.register("gateway.toggle", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
                 boolean cur = Boolean.TRUE.equals(cfgRaw("gw.enabled"));
-                boolean next = args.has("on") ? args.optBoolean("on", false) : !cur;
-                String mode = args.optString("gw_mode", args.optString("mode", cfgStr("gw.mode", "gateway")));
-                // 仅当选择「r1-gateway 容器网关」模式时要求填 gw.url；
-                // 选择 direct_ai（免网关直连 AI）或 xiaoai（小爱 Lite 桥接）无需网关容器地址
-                if (next && "gateway".equals(mode) && cfgStr("gw.url", "").length() == 0) {
-                    JSONObject d = J.obj();
-                    J.put(d, "on", false);
-                    J.put(d, "needUrl", true);
-                    return J.err("", "E_NO_URL", "请先填写网关地址再开启", d);
-                }
+                boolean next = args.has("on") ? args.optBoolean("on", false)
+                        : (args.has("enabled") ? args.optBoolean("enabled", false) : !cur);
+                String mode = args.optString("gw_mode", args.optString("mode", cfgStr("gw.mode", "direct_ai")));
+                java.util.List<String> asr = args.has("asr_chain")
+                        ? parseChain(args.optString("asr_chain", ""), ASR_PROVIDERS)
+                        : parseChain(cfgStr("gw.asrChain", ""), ASR_PROVIDERS);
+                java.util.List<String> tts = args.has("tts_chain")
+                        ? parseChain(args.optString("tts_chain", ""), TTS_PROVIDERS)
+                        : parseChain(cfgStr("gw.ttsChain", ""), TTS_PROVIDERS);
                 JSONObject vals = J.obj();
                 J.put(vals, "gw.enabled", Boolean.valueOf(next));
                 if (args.has("gw_mode") || args.has("mode")) J.put(vals, "gw.mode", mode);
+                if (args.has("asr_chain")) J.put(vals, "gw.asrChain", joinList(asr));
+                if (args.has("tts_chain")) J.put(vals, "gw.ttsChain", joinList(tts));
                 String err = ConfigAgent.setAll(vals);
                 if (err != null) return J.err("", err, "切换失败");
                 JSONObject d = J.obj();
                 J.put(d, "on", next);
                 J.put(d, "gw_mode", mode);
+                J.put(d, "asr_chain", joinList(configuredAsrChain()));
+                J.put(d, "tts_chain", joinList(configuredTtsChain()));
                 return J.ok("", d);
             }
         });
@@ -929,22 +1213,25 @@ public final class VoiceAgent {
         if (text.length() == 0) return J.err("", "E_BAD_ARG", "请输入要播报的文字");
         if (text.length() > 300) text = text.substring(0, 300);
 
-        String gw = cfgStr("gw.url", "").trim();
         boolean gwOn = Boolean.TRUE.equals(cfgRaw("gw.enabled"));
-        if (gwOn && gw.length() > 0) {
-            String eng = cfgStr("gw.ttsEngine", "edge");
-            JSONObject q = J.obj();
-            J.put(q, "action", "ttsPreview");
-            J.put(q, "engine", eng);
-            J.put(q, "voice", "xf".equals(eng) ? cfgStr("gw.xfVoice", "") : cfgStr("gw.edgeVoice", ""));
-            J.put(q, "text", text);
-            J.put(q, "url", gw);
-            JSONObject r2 = DevProxy.forward("dev.gateway.ttsPreview", q);
-            if (r2 != null && r2.optBoolean("ok", false)) {
-                JSONObject d = J.obj();
-                J.put(d, "text", text);
-                J.put(d, "via", "gateway:" + eng);
-                return J.ok("", d);
+        if (gwOn) {
+            java.util.List<String> tts = effectiveTtsChain();
+            for (int i = 0; i < tts.size(); i++) {
+                String eng = tts.get(i);
+                if ("local".equals(eng)) break;
+                JSONObject q = J.obj();
+                J.put(q, "action", "ttsPreview");
+                J.put(q, "engine", eng);
+                J.put(q, "voice", "doubao".equals(eng) ? cfgStr("gw.doubaoVoice", "zh_female_vv_uranus_bigtts")
+                        : ("xf".equals(eng) ? cfgStr("gw.xfVoice", "") : cfgStr("gw.edgeVoice", "")));
+                J.put(q, "text", text);
+                JSONObject r2 = DevProxy.forward("dev.gateway.ttsPreview", q);
+                if (r2 != null && r2.optBoolean("ok", false)) {
+                    JSONObject d = J.obj();
+                    J.put(d, "text", text);
+                    J.put(d, "via", "tts:" + eng);
+                    return J.ok("", d);
+                }
             }
         }
         JSONObject eq = J.obj();
@@ -1052,13 +1339,136 @@ public final class VoiceAgent {
         return sb.toString();
     }
 
+    private static final String[] ASR_PROVIDERS = {"unisound", "doubao", "sf_direct", "xf"};
+    private static final String[] TTS_PROVIDERS = {"local", "doubao", "edge", "xf"};
+
+    private static String extractHttpErrorMessage(String raw) {
+        if (raw == null) return "";
+        String t = raw.trim();
+        if (t.isEmpty()) return "";
+        try {
+            JSONObject jo = new JSONObject(t);
+            JSONObject err = jo.optJSONObject("error");
+            if (err != null) {
+                String m = err.optString("message", "").trim();
+                if (!m.isEmpty()) return m;
+            }
+            String m = jo.optString("message", jo.optString("detail", "")).trim();
+            if (!m.isEmpty()) return m;
+        } catch (Throwable ignore) { }
+        return t.length() > 140 ? t.substring(0, 140) : t;
+    }
+
+    private static String extractLlmReply(String raw) {
+        if (raw == null) return "";
+        try {
+            JSONObject jo = new JSONObject(raw.trim());
+            JSONArray choices = jo.optJSONArray("choices");
+            if (choices != null && choices.length() > 0) {
+                JSONObject c0 = choices.optJSONObject(0);
+                if (c0 != null) {
+                    JSONObject msg = c0.optJSONObject("message");
+                    if (msg != null) {
+                        String c = msg.optString("content", "").trim();
+                        if (!c.isEmpty()) return c;
+                    }
+                    String txt = c0.optString("text", "").trim();
+                    if (!txt.isEmpty()) return txt;
+                }
+            }
+            JSONObject msg = jo.optJSONObject("message");
+            if (msg != null) return msg.optString("content", "").trim();
+        } catch (Throwable ignore) { }
+        return "";
+    }
+
+    private static java.util.List<String> splitMulti(String raw) {
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        if (raw == null) return out;
+        String[] parts = raw.split("[,;，；\\r\\n]+");
+        for (int i = 0; i < parts.length; i++) {
+            String p = parts[i].trim();
+            if (p.length() > 0 && !out.contains(p)) out.add(p);
+        }
+        return out;
+    }
+
+    private static String joinList(java.util.List<String> ls) {
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < ls.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(ls.get(i));
+        }
+        return sb.toString();
+    }
+
+    private static java.util.List<String> parseChain(String raw, String[] allowed) {
+        java.util.List<String> items = splitMulti(raw);
+        java.util.List<String> out = new java.util.ArrayList<String>();
+        for (int i = 0; i < items.size(); i++) {
+            String t = items.get(i).toLowerCase(java.util.Locale.ROOT);
+            if ("gateway_sf".equals(t)) t = "sf_direct";
+            for (int j = 0; j < allowed.length; j++) {
+                if (allowed[j].equals(t) && !out.contains(t)) {
+                    out.add(t);
+                    break;
+                }
+            }
+        }
+        return out;
+    }
+
+    private static java.util.List<String> configuredAsrChain() {
+        java.util.List<String> parsed = parseChain(cfgStr("gw.asrChain", ""), ASR_PROVIDERS);
+        if (!parsed.isEmpty()) return parsed;
+        if ("xfyun".equalsIgnoreCase(cfgStr("gw.asrModel", ""))) {
+            return java.util.Arrays.asList("xf", "sf_direct");
+        }
+        return java.util.Arrays.asList("sf_direct", "xf");
+    }
+
+    private static java.util.List<String> effectiveAsrChain() {
+        if (!Boolean.TRUE.equals(cfgRaw("gw.enabled"))) {
+            return java.util.Collections.singletonList("unisound");
+        }
+        return configuredAsrChain();
+    }
+
+    private static java.util.List<String> configuredTtsChain() {
+        java.util.List<String> parsed = parseChain(cfgStr("gw.ttsChain", ""), TTS_PROVIDERS);
+        if (!parsed.isEmpty()) return parsed;
+        if ("xf".equalsIgnoreCase(cfgStr("gw.ttsEngine", "edge"))) {
+            return java.util.Arrays.asList("xf", "edge", "local");
+        }
+        return java.util.Arrays.asList("edge", "xf", "local");
+    }
+
+    private static java.util.List<String> effectiveTtsChain() {
+        if (!Boolean.TRUE.equals(cfgRaw("gw.enabled"))) {
+            return java.util.Collections.singletonList("local");
+        }
+        return configuredTtsChain();
+    }
+
+    private static boolean isFactorySpeakerOverridden() {
+        if (!Boolean.TRUE.equals(cfgRaw("gw.enabled"))) return false;
+        java.util.List<String> tts = effectiveTtsChain();
+        return !tts.isEmpty() && !"local".equals(tts.get(0));
+    }
+
     /** 网关配置快照，字段名对齐老汪 /xf_config（snake_case） */
     private static JSONObject gatewaySnapshot() {
         JSONObject d = J.obj();
         J.put(d, "enabled", cfgRaw("gw.enabled"));
-        J.put(d, "gw_mode", cfgStr("gw.mode", "gateway"));
-        J.put(d, "gw_url", cfgStr("gw.url", ""));
+        J.put(d, "gw_mode", cfgStr("gw.mode", "direct_ai"));
+        J.put(d, "asr_chain", joinList(configuredAsrChain()));
+        J.put(d, "tts_chain", joinList(configuredTtsChain()));
         J.put(d, "sf_key", cfgStr("gw.sfKey", ""));
+        J.put(d, "doubao_app_id", cfgStr("gw.doubaoAppId", ""));
+        J.put(d, "doubao_token", cfgStr("gw.doubaoToken", ""));
+        J.put(d, "doubao_voice", cfgStr("gw.doubaoVoice", "zh_female_vv_uranus_bigtts"));
+        J.put(d, "doubao_asr_resource", cfgStr("gw.doubaoAsrResource", "volc.seedasr.sauc.duration"));
+        J.put(d, "doubao_tts_resource", cfgStr("gw.doubaoTtsResource", "seed-tts-2.0"));
         J.put(d, "app_id", cfgStr("gw.xfAppId", ""));
         J.put(d, "api_key", cfgStr("gw.xfApiKey", ""));
         J.put(d, "api_secret", cfgStr("gw.xfApiSecret", ""));
@@ -1067,7 +1477,8 @@ public final class VoiceAgent {
         J.put(d, "tts_engine", cfgStr("gw.ttsEngine", "edge"));
         J.put(d, "chat_rounds", cfgRaw("gw.chatRounds"));
         J.put(d, "asr_model", cfgStr("gw.asrModel", "FunAudioLLM/SenseVoiceSmall"));
-        J.put(d, "note", "网关是纯配置下发；激活码体系按定稿已砍掉");
+        J.put(d, "factory_speaker_overridden", Boolean.valueOf(isFactorySpeakerOverridden()));
+        J.put(d, "note", "全功能已原生直连，支持 ASR/TTS 独立组合与多主备");
         return d;
     }
 

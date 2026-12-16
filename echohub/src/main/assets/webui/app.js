@@ -695,12 +695,20 @@
     if (kind === 'sources') return '<svg ' + attrs + '><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>';
     if (kind === 'light') return '<svg ' + attrs + '><path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z"/></svg>';
     if (kind === 'hot') return '<svg ' + attrs + '><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
+    if (kind === 'random') return '<svg ' + attrs + '><polyline points="16 3 21 3 21 8"/><line x1="4" y1="20" x2="21" y2="3"/><polyline points="21 16 21 21 16 21"/><line x1="15" y1="15" x2="21" y2="21"/><line x1="4" y1="4" x2="9" y2="9"/></svg>';
     return '<svg ' + attrs + '><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
   }
 
   var MORE_TILES = [
     { id: 'demand', label: '点播音乐', fn: function () { openDemandModal(); } },
     { id: 'search', label: '音乐搜索', fn: function () { openMusicSearch(); } },
+    { id: 'random', label: '在线随机听', fn: function () {
+      toast('正在挑选在线随机歌曲…');
+      send('music.random', { count: 12, onlineOnly: true }, function (ok, d, err) {
+        if (!ok) toast('随机播放失败：' + ((d && d.msg) || errText(err, 'music.random')));
+        else { toast('已开始在线随机播放'); setTimeout(refreshPlay, 400); }
+      });
+    } },
     { id: 'fav', label: '小讯收藏', fn: function () { showFavorites(); } },
     { id: 'playlists', label: '我的歌单', fn: function () { openPlaylistsPage(); } },
     { id: 'speaker', label: '调整发音人', fn: function () { openQuickSpeaker(); } },
@@ -827,7 +835,7 @@
   }
 
   // ---- 2. 音乐搜索（聚合 / 分源 + 喜马拉雅有声书 + 播放全部 / 插队 / 收藏） ----
-  var searchState = { src: 'all', kw: '', list: [], books: [] };
+  var searchState = { src: 'all', kw: '', list: [], books: [], fmCatId: 0, fmCats: [], fmList: [] };
 
   function openMusicSearch() {
     var box = $('subBody');
@@ -838,9 +846,73 @@
     var bar = el('div', 'searchBar');
     bar.style.marginTop = '10px';
     var inp = mkInput('text', 'musicSearchInput',
-      searchState.src === 'ximalaya' ? '输入书名 / 专辑，如：三体 / 郭德纲' : '输入歌名 / 歌手');
+      searchState.src === 'ximalaya' ? '输入书名 / 专辑，如：三体 / 郭德纲'
+        : (searchState.src === 'fm' ? '输入电台名或城市，如：上海新闻 / 交通广播' : '输入歌名 / 歌手'));
     inp.value = searchState.kw || '';
     var sBtn = el('button', 'btn', '搜索');
+
+    var fmCatBar = el('div', 'row');
+    fmCatBar.style.marginTop = '8px';
+    fmCatBar.style.flexWrap = 'wrap';
+    fmCatBar.style.gap = '6px';
+    fmCatBar.style.display = searchState.src === 'fm' ? 'flex' : 'none';
+
+    function loadFmChannels(catId) {
+      searchState.fmCatId = catId;
+      renderFmCats();
+      listWrap.innerHTML = '';
+      listWrap.appendChild(el('div', 'empty', '正在加载电台 FM 列表…'));
+      send('fm.channels', { catId: catId, page: 1, size: 24 }, function (ok, d, err) {
+        if (!ok) {
+          listWrap.innerHTML = '';
+          listWrap.appendChild(el('div', 'hint eff warn', (d && d.msg) || errText(err, 'fm.channels')));
+          return;
+        }
+        searchState.fmList = (d && d.items) || [];
+        renderResults();
+      });
+    }
+
+    function renderFmCats() {
+      fmCatBar.innerHTML = '';
+      var cats = searchState.fmCats || [];
+      for (var ci = 0; ci < cats.length; ci++) {
+        (function (c) {
+          var b = el('button', c.id === searchState.fmCatId ? 'actBtn pri' : 'actBtn', c.title || '');
+          b.type = 'button';
+          b.onclick = function () { loadFmChannels(c.id); };
+          fmCatBar.appendChild(b);
+        })(cats[ci]);
+      }
+    }
+
+    function ensureFmLoaded() {
+      if (searchState.fmCats && searchState.fmCats.length) {
+        renderFmCats();
+        if (!searchState.fmList || !searchState.fmList.length) {
+          loadFmChannels(searchState.fmCatId || 0);
+        }
+        return;
+      }
+      send('fm.categories', {}, function (ok, d) {
+        if (ok && d && d.categories && d.categories.length) {
+          searchState.fmCats = d.categories;
+        } else {
+          searchState.fmCats = [{ id: 0, title: '推荐热门' }, { id: -99, title: '央广与自定义' }];
+        }
+        renderFmCats();
+        if (!searchState.fmList || !searchState.fmList.length) {
+          loadFmChannels(0);
+        }
+      });
+    }
+
+    function loadProgList() {
+      send('prog.list', {}, function (ok, d) {
+        searchState.progs = (ok && d && d.items) ? d.items : [];
+        if (searchState.src === 'prog') renderResults();
+      });
+    }
 
     var srcRow = mkChips([
       { v: 'all', t: '全网聚合' },
@@ -848,10 +920,18 @@
       { v: 'qq', t: 'QQ 音乐' },
       { v: 'kuwo', t: '酷我' },
       { v: 'navidrome', t: '本地库' },
-      { v: 'ximalaya', t: '喜马拉雅' }
+      { v: 'ximalaya', t: '喜马拉雅' },
+      { v: 'prog', t: '我的节目' },
+      { v: 'fm', t: '电台 FM' }
     ], function (v) {
       searchState.src = v;
-      inp.placeholder = (v === 'ximalaya') ? '输入书名 / 专辑，如：三体 / 郭德纲' : '输入歌名 / 歌手';
+      inp.placeholder = (v === 'ximalaya')
+        ? '输入书名 / 专辑，如：三体 / 郭德纲'
+        : (v === 'prog' ? '在「我的节目」中筛选或直接点下方续播'
+          : (v === 'fm' ? '输入电台名或城市，如：上海新闻 / 交通广播' : '输入歌名 / 歌手'));
+      fmCatBar.style.display = (v === 'fm') ? 'flex' : 'none';
+      if (v === 'fm') ensureFmLoaded();
+      if (v === 'prog') loadProgList();
       renderResults();
     }, searchState.src);
     topCard.appendChild(srcRow);
@@ -859,6 +939,7 @@
     bar.appendChild(inp);
     bar.appendChild(sBtn);
     topCard.appendChild(bar);
+    topCard.appendChild(fmCatBar);
     box.appendChild(topCard);
 
     var resCard = el('div', 'card');
@@ -902,6 +983,39 @@
         sortBtn.type = 'button';
         sortBtn.onclick = function () { openBookEpisodes(bk, sortMode === 1 ? 0 : 1); };
         navRow.appendChild(sortBtn);
+        var favBookBtn = el('button', 'btn ghost sm', '☆ 收藏节目');
+        favBookBtn.type = 'button';
+        var isProgSaved = false;
+        function syncFavBookBtn(saved) {
+          isProgSaved = !!saved;
+          favBookBtn.textContent = isProgSaved ? '★ 已收藏节目' : '☆ 收藏节目';
+          favBookBtn.className = isProgSaved ? 'btn sm' : 'btn ghost sm';
+        }
+        send('prog.has', { albumId: bid, album: bname }, function (hok, hd) {
+          if (hok && hd) syncFavBookBtn(!!hd.has);
+        });
+        favBookBtn.onclick = function () {
+          var firstEp = (eps && eps.length) ? eps[0] : {};
+          if (isProgSaved) {
+            send('prog.remove', { albumId: bid, album: bname }, function (rok) {
+              if (rok) { syncFavBookBtn(false); toast('已从我的节目移出'); }
+            });
+          } else {
+            send('prog.add', {
+              albumId: bid,
+              album: bname,
+              anchor: bk.anchor || bk.author || '',
+              cover: bk.cover || '',
+              epIndex: 0,
+              epTitle: firstEp.title || '',
+              url: firstEp.url || firstEp.playUrl || ''
+            }, function (aok, ad, aerr) {
+              if (!aok) toast('收藏失败：' + ((ad && ad.msg) || errText(aerr, 'prog.add')));
+              else { syncFavBookBtn(true); toast('已收藏到「我的节目」'); }
+            });
+          }
+        };
+        navRow.appendChild(favBookBtn);
         listWrap.appendChild(navRow);
         if (!ok2) {
           listWrap.appendChild(el('div', 'hint eff warn', (d2 && d2.msg) || errText(err2, 'book.episodes')));
@@ -959,7 +1073,7 @@
       hdLbl.textContent = books.length ? ('有声书结果（' + books.length + ' 项）') : '喜马拉雅有声书';
       if (!books.length) {
         listWrap.appendChild(el('div', 'empty', searchState.kw
-          ? '未搜到相关有声书，请确认「设备 → 音源 → 有声书」已启用并填写服务地址'
+          ? '未搜到相关有声书，请确认「设备 → 音源 → 有声书」已开启或更换关键词重试'
           : '输入书名或主播名搜喜马拉雅专辑'));
         return;
       }
@@ -988,9 +1102,150 @@
       }
     }
 
+    function renderFmResults() {
+      listWrap.innerHTML = '';
+      allBtn.style.display = 'none';
+      var list = searchState.fmList || [];
+      hdLbl.textContent = list.length ? ('电台 FM（' + list.length + ' 个台）') : '蜻蜓 FM 电台';
+      if (!list.length) {
+        listWrap.appendChild(el('div', 'empty', searchState.kw
+          ? '未搜到相关电台，请换个城市或频道名试试'
+          : '点击上方分类浏览电台，或输入城市/电台名称搜索'));
+        return;
+      }
+      for (var fi = 0; fi < list.length; fi++) {
+        (function (ch, idx) {
+          var row = el('div', 'songRow');
+          row.appendChild(el('span', 'songIdx', String(idx + 1)));
+          var cname = ch.title || ch.name || '未知电台';
+          var main = el('div', 'songMain');
+          main.appendChild(el('div', 'songTitle', cname));
+          var meta = el('div', 'songMeta');
+          meta.appendChild(el('span', 'srcTag', ch.sourceName || '蜻蜓FM'));
+          var sub = [];
+          if (ch.category) sub.push(ch.category);
+          if (ch.nowplaying) sub.push('正在播出：' + ch.nowplaying);
+          else if (ch.description) sub.push(String(ch.description).slice(0, 32));
+          meta.appendChild(document.createTextNode(sub.join(' · ') || '网络直播电台'));
+          main.appendChild(meta);
+          var playCh = function () {
+            toast('正在连接电台「' + cname + '」…');
+            send('fm.play', {
+              id: ch.id || '',
+              title: cname,
+              url: ch.url || '',
+              fallbackUrl: ch.fallbackUrl || '',
+              broadcaster: ch.sourceName || '蜻蜓FM'
+            }, function (ok, d, err) {
+              if (!ok) toast('播放失败：' + ((d && d.msg) || errText(err, 'fm.play')));
+              else { toast('正在播放：' + cname); setTimeout(refreshPlay, 400); }
+            });
+          };
+          main.onclick = playCh;
+          row.appendChild(main);
+          var acts = el('div', 'songActs');
+          var fbtn = el('button', 'actBtn pri', '▶ 收听');
+          fbtn.type = 'button';
+          fbtn.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); playCh(); };
+          acts.appendChild(fbtn);
+          row.appendChild(acts);
+          listWrap.appendChild(row);
+        })(list[fi], fi);
+      }
+    }
+
+    function fmtPosText(ms) {
+      var sec = Math.floor(Math.max(0, Number(ms) || 0) / 1000);
+      var m = Math.floor(sec / 60);
+      var s = sec % 60;
+      return m + ':' + (s < 10 ? '0' : '') + s;
+    }
+
+    function renderProgResults() {
+      listWrap.innerHTML = '';
+      allBtn.style.display = 'none';
+      var list = searchState.progs || [];
+      var kw = String(inp.value || '').trim().toLowerCase();
+      if (kw) {
+        var filtered = [];
+        for (var k = 0; k < list.length; k++) {
+          var it0 = list[k];
+          var hay = ((it0.album || '') + ' ' + (it0.anchor || '') + ' ' + (it0.epTitle || '')).toLowerCase();
+          if (hay.indexOf(kw) >= 0) filtered.push(it0);
+        }
+        list = filtered;
+      }
+      hdLbl.textContent = list.length ? ('我的节目（' + list.length + ' 部有声书）') : '我的节目';
+      if (!list.length) {
+        listWrap.appendChild(el('div', 'empty', kw
+          ? '没有匹配的已收藏节目'
+          : '暂无已收藏的有声书。在「喜马拉雅」打开任意专辑点「☆ 收藏节目」，或播书时说「收藏这本书」'));
+        return;
+      }
+      for (var pi = 0; pi < list.length; pi++) {
+        (function (pg, idx) {
+          var row = el('div', 'songRow');
+          row.appendChild(el('span', 'songIdx', String(idx + 1)));
+          var bname = pg.album || '未知节目';
+          var main = el('div', 'songMain');
+          main.appendChild(el('div', 'songTitle', bname));
+          var meta = el('div', 'songMeta');
+          meta.appendChild(el('span', 'srcTag', '第 ' + ((Number(pg.epIndex) || 0) + 1) + ' 集'));
+          var ptxt = pg.epTitle ? (pg.epTitle + ' · ') : '';
+          ptxt += '上次听到 ' + fmtPosText(pg.posMs || 0);
+          meta.appendChild(document.createTextNode(ptxt));
+          main.appendChild(meta);
+          var resumeProg = function () {
+            toast('正在续播「' + bname + '」…');
+            send('prog.play', { albumId: pg.albumId || '', q: bname }, function (ok3, d3, err3) {
+              if (!ok3) toast('续播失败：' + ((d3 && d3.msg) || errText(err3, 'prog.play')));
+              else { toast((d3 && d3.spoken) || ('已开始续播：' + bname)); setTimeout(refreshPlay, 400); }
+            });
+          };
+          main.onclick = resumeProg;
+          row.appendChild(main);
+          var acts = el('div', 'songActs');
+          var rbtn = el('button', 'actBtn pri', '续播');
+          rbtn.type = 'button';
+          rbtn.onclick = function (e) { if (e && e.stopPropagation) e.stopPropagation(); resumeProg(); };
+          var ebtn = el('button', 'actBtn', '选集');
+          ebtn.type = 'button';
+          ebtn.onclick = function (e) {
+            if (e && e.stopPropagation) e.stopPropagation();
+            openBookEpisodes({ id: pg.albumId || '', title: bname, anchor: pg.anchor || '', cover: pg.cover || '' });
+          };
+          var dbtn = el('button', 'actBtn', '移除');
+          dbtn.type = 'button';
+          dbtn.onclick = function (e) {
+            if (e && e.stopPropagation) e.stopPropagation();
+            send('prog.remove', { albumId: pg.albumId || '', album: bname }, function (ok4, d4) {
+              if (ok4) {
+                searchState.progs = (d4 && d4.items) || [];
+                renderResults();
+                toast('已移出「我的节目」');
+              }
+            });
+          };
+          acts.appendChild(rbtn);
+          acts.appendChild(ebtn);
+          acts.appendChild(dbtn);
+          row.appendChild(acts);
+          listWrap.appendChild(row);
+        })(list[pi], pi);
+      }
+    }
+
     function renderResults() {
       if (searchState.src === 'ximalaya') {
         renderBookResults();
+        return;
+      }
+      if (searchState.src === 'prog') {
+        renderProgResults();
+        return;
+      }
+      if (searchState.src === 'fm') {
+        renderFmResults();
         return;
       }
       listWrap.innerHTML = '';
@@ -1011,12 +1266,38 @@
     }
 
     function runSearch() {
+      if (searchState.src === 'prog') {
+        renderProgResults();
+        return;
+      }
       var kw = String(inp.value || '').trim();
-      if (!kw) { toast(searchState.src === 'ximalaya' ? '请输入书名关键词' : '请输入搜索关键词'); return; }
+      if (!kw) {
+        toast(searchState.src === 'ximalaya' ? '请输入书名关键词'
+          : (searchState.src === 'fm' ? '请输入电台名或城市' : '请输入搜索关键词'));
+        return;
+      }
       searchState.kw = kw;
       sBtn.disabled = true;
       sBtn.textContent = '搜索中…';
       listWrap.innerHTML = '';
+      if (searchState.src === 'fm') {
+        listWrap.appendChild(el('div', 'empty', '正在检索蜻蜓 FM 电台…'));
+        send('fm.search', { q: kw, limit: 20 }, function (ok, d, err) {
+          sBtn.disabled = false;
+          sBtn.textContent = '搜索';
+          if (!ok) {
+            listWrap.innerHTML = '';
+            allBtn.style.display = 'none';
+            hdLbl.textContent = '蜻蜓 FM 电台';
+            listWrap.appendChild(el('div', 'hint eff warn', (d && d.msg) || errText(err, 'fm.search')));
+            searchState.fmList = [];
+            return;
+          }
+          searchState.fmList = (d && d.items) || [];
+          renderResults();
+        });
+        return;
+      }
       if (searchState.src === 'ximalaya') {
         listWrap.appendChild(el('div', 'empty', '正在检索喜马拉雅有声书…'));
         send('book.search', { q: kw, n: 15 }, function (ok, d, err) {
@@ -1051,6 +1332,7 @@
 
     sBtn.onclick = runSearch;
     inp.onkeydown = function (e) { if (e && e.key === 'Enter') runSearch(); };
+    if (searchState.src === 'fm') ensureFmLoaded();
     renderResults();
     $('sub').style.display = 'block';
     $('sub').scrollTop = 0;
@@ -1476,17 +1758,29 @@
 
   // ---- 7. 快捷氛围灯 ----
   function openQuickLight() {
-    openDlg('氛围灯快捷控制', function (box) {
+    openDlg('音乐氛围灯控制', function (box) {
       var wrap = el('div');
       box.appendChild(wrap);
       send('light.state', {}, function (ok, st) {
         var on = !!(st && st.powered);
-        var curEff = (st && st.effect) || 'mono';
+        var musicOnly = !(st && st.musicOnly === false);
+        var musicPlaying = !!(st && st.musicPlaying);
+        var curEff = (st && st.effect && st.effect !== 'off') ? st.effect : 'mono';
         var curColor = (st && st.color) || '#4C8DFF';
         var curBri = (st && st.brightness) || 80;
 
+        function statusText(isOn, onlyMusic, playing) {
+          if (!isOn) return '当前已关闭';
+          if (onlyMusic) {
+            return playing
+              ? '已开启（原厂音乐联动 · 正在随音乐亮起）'
+              : '已开启（原厂音乐联动 · 播放音乐时自动亮起，暂停/待机熄灭）';
+          }
+          return '已开启（常亮模式）';
+        }
+
         var kv = el('div', 'kv');
-        kv.appendChild(el('span', null, '氛围灯开关'));
+        kv.appendChild(el('span', null, '音乐氛围灯开关'));
         var sw = el('label', 'sw');
         var cb = document.createElement('input');
         cb.type = 'checkbox';
@@ -1495,9 +1789,26 @@
         sw.appendChild(el('i'));
         kv.appendChild(sw);
         wrap.appendChild(kv);
+
+        var stHint = el('div', 'hint', statusText(on, musicOnly, musicPlaying));
+        wrap.appendChild(stHint);
+
         cb.onchange = function () {
-          send('light.power', { on: this.checked }, function (ok2) {
-            toast(ok2 ? (cb.checked ? '已打开氛围灯' : '已关闭氛围灯') : '切换失败');
+          send('light.power', { on: this.checked }, function (ok2, d2) {
+            if (ok2) {
+              on = cb.checked;
+              if (d2) {
+                musicOnly = !(d2.musicOnly === false);
+                musicPlaying = !!d2.musicPlaying;
+              }
+              stHint.textContent = statusText(on, musicOnly, musicPlaying);
+              toast(cb.checked
+                ? (musicOnly && !musicPlaying ? '已启用（播放音乐时自动亮起）' : '已打开氛围灯')
+                : '已关闭氛围灯');
+            } else {
+              cb.checked = !cb.checked;
+              toast('切换失败');
+            }
           });
         };
 
@@ -1510,8 +1821,18 @@
         ], function (eff) {
           curEff = eff;
           send('light.effect', { effect: eff, color: curColor }, function (ok2, d2, err2) {
-            if (ok2) cb.checked = true;
-            toast(ok2 ? '灯效已应用' : ('设置失败：' + errText(err2, 'light.effect')));
+            if (ok2) {
+              cb.checked = true;
+              on = true;
+              if (d2) {
+                musicOnly = !(d2.musicOnly === false);
+                musicPlaying = !!d2.musicPlaying;
+              }
+              stHint.textContent = statusText(on, musicOnly, musicPlaying);
+            }
+            toast(ok2
+              ? (musicOnly && !musicPlaying ? '灯效已保存（播放音乐时自动亮起）' : '灯效已应用')
+              : ('设置失败：' + errText(err2, 'light.effect')));
           });
         }, curEff));
 
@@ -1527,8 +1848,17 @@
               curColor = hex;
               var targetEff = (curEff === 'pulse') ? 'pulse' : 'mono';
               curEff = targetEff;
-              send('light.effect', { effect: targetEff, color: hex }, function (ok2) {
-                if (ok2) { cb.checked = true; toast('颜色已更新'); }
+              send('light.effect', { effect: targetEff, color: hex }, function (ok2, d2) {
+                if (ok2) {
+                  cb.checked = true;
+                  on = true;
+                  if (d2) {
+                    musicOnly = !(d2.musicOnly === false);
+                    musicPlaying = !!d2.musicPlaying;
+                  }
+                  stHint.textContent = statusText(on, musicOnly, musicPlaying);
+                  toast(musicOnly && !musicPlaying ? '颜色已保存（播放音乐时自动亮起）' : '颜色已更新');
+                }
               });
             };
             swRow.appendChild(sb);
@@ -2247,7 +2577,7 @@
 
   var MENU = [
     { id: 'ai', t: 'AI 大模型', d: '对话模型与提示词' },
-    { id: 'music', t: '音源', d: '曲库、平台账号、在线喜马拉雅' },
+    { id: 'music', t: '音源', d: '曲库、平台账号、有声书与电台 FM' },
     { id: 'ha', t: '智能家居', d: 'Home Assistant 接入' },
     { id: 'weather', t: '天气', d: '和风天气密钥' },
     { id: 'voice', t: '语音设置', d: '唤醒、休眠与麦克风、语音网关' },
@@ -2406,6 +2736,36 @@
     return b;
   }
 
+  function runCredTest(btn, outEl, op, buildArgsFn, fmtOkFn) {
+    var old = btn.textContent;
+    btn.disabled = true;
+    btn.textContent = '测试中…';
+    if (outEl) {
+      outEl.textContent = '正在校验连接与密钥…';
+      outEl.className = 'hint eff';
+    }
+    var args = buildArgsFn ? buildArgsFn() : {};
+    send(op, args, function (ok, d, err, errMsg) {
+      btn.disabled = false;
+      btn.textContent = old;
+      if (!ok) {
+        var msg = errMsg || (d && (d.msg || d.detail || d.errors)) || errText(err, op);
+        if (outEl) {
+          outEl.textContent = '校验失败：' + msg;
+          outEl.className = 'hint eff warn';
+        }
+        toast('测试失败：' + msg);
+        return;
+      }
+      var okText = fmtOkFn ? fmtOkFn(d || {}) : ((d && d.note) || '校验通过');
+      if (outEl) {
+        outEl.textContent = okText;
+        outEl.className = (d && (d.partial || d.agentFound === false)) ? 'hint eff warn' : 'hint eff';
+      }
+      toast(okText);
+    });
+  }
+
   function buildAboutPage(box) {
     var card = el('div', 'card');
     card.appendChild(el('div', 'hd', '连接信息'));
@@ -2424,7 +2784,48 @@
 
     send('device.info', {}, function (ok, d) {
       if (!ok || !d) return;
-      var c2 = el('div', 'card');
+      var cVol = el('div', 'card');
+    cVol.appendChild(el('div', 'hd', '独立闹钟音量'));
+    var avInit = Number(CFG['alarm.volume']);
+    if (isNaN(avInit)) avInit = 60;
+    var avRow = el('div', 'kv');
+    var avLbl = el('span', null, avInit <= 0 ? '跟随当前媒体音量 (0%)' : ('闹钟响铃独立音量：' + avInit + '%'));
+    avRow.appendChild(avLbl);
+    cVol.appendChild(avRow);
+    var avRange = document.createElement('input');
+    avRange.type = 'range';
+    avRange.min = '0';
+    avRange.max = '100';
+    avRange.step = '5';
+    avRange.value = String(avInit);
+    avRange.style.width = '100%';
+    avRange.style.margin = '8px 0';
+    avRange.oninput = function () {
+      var v = parseInt(avRange.value, 10) || 0;
+      avLbl.textContent = v <= 0 ? '跟随当前媒体音量 (0%)' : ('闹钟响铃独立音量：' + v + '%');
+    };
+    cVol.appendChild(avRange);
+    cVol.appendChild(mkChips([
+      { v: '0', t: '0% 跟随当前' },
+      { v: '35', t: '35% 轻柔' },
+      { v: '60', t: '60% 适中' },
+      { v: '85', t: '85% 响亮' }
+    ], function (v) {
+      avRange.value = v;
+      avRange.oninput();
+    }, String(avInit)));
+    cVol.appendChild(el('div', 'hint', '由于 R1 系统限制，闹钟响铃复用媒体通道。设大于 0 后，响铃瞬间自动切到此处独立音量，关闭或播完后自动恢复原先听歌音量。'));
+    var avSaveBtn = el('button', 'btn ghost', '保存独立闹钟音量');
+    avSaveBtn.onclick = function () {
+      var v = parseInt(avRange.value, 10) || 0;
+      send('alarm.vol', { volume: v }, function () {
+        saveCfg({ 'alarm.volume': v }, v <= 0 ? '闹钟音量已设为跟随当前音量' : ('独立闹钟音量已设为 ' + v + '%'));
+      });
+    };
+    cVol.appendChild(avSaveBtn);
+    box.appendChild(cVol);
+
+    var c2 = el('div', 'card');
       c2.appendChild(el('div', 'hd', '设备'));
       var keys = ['hub_ver', 'model', 'android', 'ip', 'pkg', 'uptime_s'];
       var names = { hub_ver: 'Hub 版本', model: '型号', android: 'Android',
@@ -2509,10 +2910,29 @@
     ], '绝大多数厂商与中转站均选 OpenAI 兼容接口即可。');
     var urlIn = cfgField(card, '接口地址 Base URL', 'ai.baseUrl',
       '一般以 /v1 结尾，如 https://api.deepseek.com/v1');
-    cfgField(card, 'API Key', 'ai.apiKey',
+    var keyIn = cfgField(card, 'API Key', 'ai.apiKey',
       '填入服务商控制台申请的 sk-... 密钥（Ollama 本地可留空）', true);
     var modIn = cfgField(card, '模型名（Model）', 'ai.model',
       '例如：deepseek-chat / Qwen/Qwen2.5-7B-Instruct');
+    var bAiTest = el('button', 'btn ghost', '测试主模型连通');
+    bAiTest.id = 'btnAiTest';
+    var aiTestOut = el('div', 'hint', '');
+    aiTestOut.id = 'aiTestOut';
+    card.appendChild(bAiTest);
+    card.appendChild(aiTestOut);
+    bAiTest.onclick = function () {
+      runCredTest(bAiTest, aiTestOut, 'ai.test', function () {
+        return {
+          provider: pSel.value,
+          baseUrl: urlIn.value,
+          apiKey: keyIn.value,
+          model: modIn.value
+        };
+      }, function (d) {
+        return '主模型可用（' + (d.model || modIn.value) + ' · ' + (d.latencyMs || 0) + 'ms'
+          + (d.reply ? (' · 回复：' + d.reply) : '') + '）';
+      });
+    };
     preSel.onchange = function () {
       var pr = PRESETS[this.value];
       if (!pr) return;
@@ -2536,6 +2956,7 @@
     ], '音箱语音播报不宜过长，推荐 512~1024。');
     cfgField(card, '系统提示词（System Prompt）', 'ai.prompt',
       '控制音箱说话风格，例如：用口语回答，100 字以内');
+    cfgSwitch(card, 'AI 流式输出（边想边说 · 首句秒答）', 'ai.stream');
     aiApiWrap.appendChild(card);
 
     var bk = el('div', 'card');
@@ -2545,7 +2966,7 @@
     cfgSwitch(bk, '启用备用模型', 'ai.backupEnabled');
     var bkUrl = cfgField(bk, '备用 Base URL', 'ai.backupBaseUrl',
       '例如：https://api.siliconflow.cn/v1（留空则复用主模型地址）');
-    cfgField(bk, '备用 API Key', 'ai.backupApiKey', 'sk-...（可选，留空同主模型）', true);
+    var bkKey = cfgField(bk, '备用 API Key', 'ai.backupApiKey', 'sk-...（可选，留空同主模型）', true);
     var bkMod = cfgField(bk, '备用 Model', 'ai.backupModel', '例如：Qwen/Qwen3-8B');
     bk.appendChild(mkChips([
       { v: 'sf_qwen', t: '填入硅基流动 Qwen3-8B' },
@@ -2560,6 +2981,25 @@
       }
       toast('已填入备用模型示例');
     }, ''));
+    var bAiBkTest = el('button', 'btn ghost', '测试备用模型连通');
+    bAiBkTest.id = 'btnAiBkTest';
+    var aiBkTestOut = el('div', 'hint', '');
+    aiBkTestOut.id = 'aiBkTestOut';
+    bk.appendChild(bAiBkTest);
+    bk.appendChild(aiBkTestOut);
+    bAiBkTest.onclick = function () {
+      runCredTest(bAiBkTest, aiBkTestOut, 'ai.test', function () {
+        return {
+          provider: pSel.value,
+          baseUrl: bkUrl.value || urlIn.value,
+          apiKey: bkKey.value || keyIn.value,
+          model: bkMod.value || modIn.value
+        };
+      }, function (d) {
+        return '备用模型可用（' + (d.model || bkMod.value) + ' · ' + (d.latencyMs || 0) + 'ms'
+          + (d.reply ? (' · 回复：' + d.reply) : '') + '）';
+      });
+    };
     aiApiWrap.appendChild(bk);
     box.appendChild(aiApiWrap);
 
@@ -2599,9 +3039,9 @@
   function pageMusic(box) {
     box.appendChild(mkGuide(
       '<b>音源分为三大独立类别：</b><br>'
-      + '· <b>1. 在线音乐</b>：可选「多容器 API」（按平台填自建服务地址，URL 留空则点扫码默认走设备直登通道），或「聚合音乐 API」（<code>go-music-api</code> 单容器）。<br>'
+      + '· <b>1. 在线音乐</b>：可选「多容器 API」（按平台填自建服务地址，URL 留空则点扫码默认走设备直登通道），或「聚合音乐 API」（<code>go-music-api</code> / 落雪 <code>lxserver</code>）。<br>'
       + '· <b>2. NAS 音乐</b>：自建 <code>Navidrome</code> 本地曲库（:4533），无论在线采用哪种模式均可单独开启并叠加搜歌。<br>'
-      + '· <b>3. 有声书</b>：对接 <code>r1-ximalaya</code>（:8091）在线专辑检索、选集与断点续播。'
+      + '· <b>3. 有声书与电台 FM</b>：内置喜马拉雅与蜻蜓 FM 纯 Java 直连（免外部容器），支持有声书搜集/续播/「我的节目」及全国直播电台。'
     ));
 
     var initOnlineMode = resolveInitOnlineMode();
@@ -2824,28 +3264,93 @@
     }
     catOnline.appendChild(splitWrap);
 
-    /* ---------- 聚合音乐 API 面板（go-music-api） ---------- */
+    /* ---------- 聚合音乐 API 面板（go-music-api / 落雪 Docker lxserver） ---------- */
     var aggWrap = el('div');
     aggWrap.id = 'aggSourcesWrap';
-    var aggNotApp = mkGuide(
-      '<b>当前为聚合音乐 API 模式（单容器统一聚合）：</b><br>'
-      + '· 分平台多容器地址配置、分平台优先级排序以及播放页「调整音乐源」操作均<b>不适用</b>，已自动隐藏。<br>'
-      + '· 如需给 VIP 账号授权，可在下方直接点击对应平台「扫码登录」（凭证自动写入聚合容器 <code>cookies.json</code>）。',
-      true
-    );
+    var aggNotApp = mkGuide('', true);
     aggNotApp.id = 'aggNotApplicableNotice';
     aggWrap.appendChild(aggNotApp);
 
+    var aggProvF = el('div', 'field');
+    aggProvF.appendChild(el('label', null, '聚合服务引擎'));
+    var aggProvSel = mkSelect('agg-provider', [
+      { v: 'gomusic', t: 'go-music-api（多平台扫码聚合 · :3302）' },
+      { v: 'lxserver', t: '落雪 Docker · lxserver（自定义订阅源 · :9527）' }
+    ]);
+    aggProvF.appendChild(aggProvSel);
+    aggWrap.appendChild(aggProvF);
+
     var aggUrlIn = mkInput('text', 'api-agg', 'http://192.168.1.20:3302');
     var aggField = labelWithInput('聚合音乐 API 服务地址（go-music-api）', aggUrlIn);
+    var aggFieldLbl = aggField.querySelector('label');
     aggWrap.appendChild(aggField);
 
+    var aggLxAuthWrap = el('div');
+    aggLxAuthWrap.id = 'aggLxAuthWrap';
+    var aggCredRow = el('div', 'field2');
+    aggCredRow.style.marginTop = '8px';
+    var aggUserF = el('div', 'field');
+    aggUserF.style.marginBottom = '0';
+    aggUserF.appendChild(el('label', null, '落雪用户名（open 公开用户可留空）'));
+    var aggUserIn = mkInput('text', 'agg-user', '留空=open');
+    aggUserF.appendChild(aggUserIn);
+    var aggTokF = el('div', 'field');
+    aggTokF.style.marginBottom = '0';
+    aggTokF.appendChild(el('label', null, '持久化 API Token（非公开时填写）'));
+    var aggTokenIn = mkInput('password', 'agg-token', '可选 x-user-token');
+    aggTokF.appendChild(aggTokenIn);
+    aggCredRow.appendChild(aggUserF);
+    aggCredRow.appendChild(aggTokF);
+    aggLxAuthWrap.appendChild(aggCredRow);
+    aggLxAuthWrap.appendChild(el('div', 'hint',
+      '在 http://<NAS>:9527/admin 导入落雪自定义订阅源脚本（.js）；若未限制公开用户 open，用户名和 Token 均留空即可。'));
+    aggWrap.appendChild(aggLxAuthWrap);
+
     var aggBar = el('div', 'row2');
+    aggBar.style.marginTop = '8px';
     var aggPingBtn = el('button', 'btn ghost mini', '测试聚合服务连通性');
     var aggRefreshBtn = el('button', 'btn ghost mini', '刷新平台授权状态');
     var aggPingHint = el('div', 'hint', '');
     aggPingHint.style.display = 'none';
     aggPingBtn.onclick = function () {
+      if (aggProvSel.value === 'lxserver') {
+        var u = String(aggUrlIn.value || '').trim();
+        if (!u) {
+          aggPingHint.textContent = '请先填写落雪 Docker 服务地址（如 http://192.168.1.12:9527）';
+          aggPingHint.className = 'hint eff warn';
+          aggPingHint.style.display = '';
+          return;
+        }
+        aggPingBtn.disabled = true;
+        aggPingHint.textContent = '正在执行四步自检（首页→搜歌→取链→直链）…';
+        aggPingHint.className = 'hint';
+        aggPingHint.style.display = '';
+        send('auth.docker.ping', {
+          app: 'lxserver',
+          provider: 'lxserver',
+          url: u,
+          user: aggUserIn.value,
+          token: aggTokenIn.value
+        }, function (ok, d, err) {
+          aggPingBtn.disabled = false;
+          var parts = [];
+          if (d && d.steps && d.steps.length) {
+            for (var si = 0; si < d.steps.length; si++) {
+              var st = d.steps[si];
+              parts.push((st.ok ? '✓ ' : '✗ ') + st.name + (st.detail ? '(' + st.detail + ')' : ''));
+            }
+          }
+          if (ok && d && d.urlOk && d.audioOk) {
+            aggPingHint.textContent = (d.note || '落雪连通正常') + (parts.length ? ' · ' + parts.join(' | ') : '');
+            aggPingHint.className = 'hint eff';
+          } else {
+            aggPingHint.textContent = '检测未通过：' + ((d && d.note) || errText(err, 'auth.docker.ping'))
+              + (parts.length ? ' · ' + parts.join(' | ') : '');
+            aggPingHint.className = 'hint eff warn';
+          }
+        });
+        return;
+      }
       runDockerPing('agg', aggUrlIn.value, aggPingBtn, aggPingHint);
     };
     aggRefreshBtn.onclick = function () {
@@ -2862,8 +3367,10 @@
     qF.appendChild(el('label', null, '默认音质档位'));
     var aggQual = mkSelect('agg-quality', [
       { v: 'auto', t: 'auto · 自动最高可用（推荐）' },
-      { v: 'high', t: 'high · 高品质 320k' },
-      { v: 'lossless', t: 'lossless · 无损（由网关转流）' },
+      { v: '128k', t: '128k · 标准稳定（落雪最稳最快）' },
+      { v: '192k', t: '192k · 较高品质' },
+      { v: 'high', t: 'high / 320k · 高品质 320k' },
+      { v: 'lossless', t: 'lossless / flac · 无损音质' },
       { v: 'hires', t: 'hires · Hi-Res' }
     ]);
     qF.appendChild(aggQual);
@@ -2875,10 +3382,12 @@
     sF.appendChild(aggSrcs);
     aggWrap.appendChild(sF);
 
+    var aggQrSec = el('div');
+    aggQrSec.id = 'aggQrSec';
     var qrSecTitle = el('div', 'hint', '聚合容器平台扫码登录（直接把 Cookie 写入聚合服务）：');
     qrSecTitle.style.marginTop = '10px';
     qrSecTitle.style.fontWeight = '600';
-    aggWrap.appendChild(qrSecTitle);
+    aggQrSec.appendChild(qrSecTitle);
 
     var aggQrGrid = el('div', 'aggQrGrid');
     aggQrGrid.id = 'aggQrGrid';
@@ -2891,11 +3400,36 @@
         aggQrGrid.appendChild(qb2);
       })(AGG_QR_PLATFORMS[qi]);
     }
-    aggWrap.appendChild(aggQrGrid);
+    aggQrSec.appendChild(aggQrGrid);
 
     var aggAuthList = el('div', 'aggAuthList');
     aggAuthList.id = 'aggAuthList';
-    aggWrap.appendChild(aggAuthList);
+    aggQrSec.appendChild(aggAuthList);
+    aggWrap.appendChild(aggQrSec);
+
+    function syncAggProvider() {
+      var isLx = (aggProvSel.value === 'lxserver');
+      aggLxAuthWrap.style.display = isLx ? '' : 'none';
+      aggQrSec.style.display = isLx ? 'none' : '';
+      aggRefreshBtn.style.display = isLx ? 'none' : '';
+      if (aggFieldLbl) {
+        aggFieldLbl.textContent = isLx
+          ? '落雪 Docker 服务地址（lxserver :9527）'
+          : '聚合音乐 API 服务地址（go-music-api :3302）';
+      }
+      aggUrlIn.placeholder = isLx ? 'http://192.168.1.12:9527' : 'http://192.168.1.20:3302';
+      aggSrcs.placeholder = isLx
+        ? '留空=默认全源 (kw,wy,tx,kg,mg)，或填 kw,wy,tx'
+        : '留空=默认全平台，或填 netease,qq,kuwo,kugou,soda';
+      aggNotApp.innerHTML = isLx
+        ? '<b>当前为聚合音乐 API（落雪 Docker · lxserver）模式：</b><br>'
+          + '· 搜索与取链统一中继到 <code>lxserver</code>（复用你后台配置的自定义订阅源，支持 <code>kw/wy/tx/kg/mg</code>），分平台容器配置已隐藏。<br>'
+          + '· 完整编排教程见仓库 <code>docker/r1-lxserver/</code>。'
+        : '<b>当前为聚合音乐 API（go-music-api）模式：</b><br>'
+          + '· 分平台多容器地址配置、分平台优先级排序以及播放页「调整音乐源」操作均<b>不适用</b>，已自动隐藏。<br>'
+          + '· 如需给 VIP 账号授权，可在下方直接点击对应平台「扫码登录」（凭证自动写入聚合容器 <code>cookies.json</code>）。';
+    }
+    aggProvSel.onchange = syncAggProvider;
 
     catOnline.appendChild(aggWrap);
     box.appendChild(catOnline);
@@ -2959,24 +3493,31 @@
     catNas.appendChild(nasItem);
     box.appendChild(catNas);
 
-    /* ==================== 第三类：有声书（在线喜马拉雅） ==================== */
+    /* ==================== 第三类：有声书与电台 FM（喜马拉雅 / 蜻蜓 FM） ==================== */
     var ab = el('div', 'card');
     ab.id = 'catBookCard';
     var abHd = el('div', 'hd');
     abHd.appendChild(el('span', 'srcCatTag', '分类 3'));
-    abHd.appendChild(document.createTextNode('有声书（在线喜马拉雅）'));
+    abHd.appendChild(document.createTextNode('有声书与电台 FM（喜马拉雅 / 蜻蜓 FM）'));
     ab.appendChild(abHd);
     ab.appendChild(el('div', 'hint',
-      '对接 r1-ximalaya（:8091）在线喜马拉雅与 NAS 有声书服务，支持搜专辑、选集并推送音箱续播。'));
-    var abOn = mkSwitch('abOn', CFG['book.enabled'] === true);
+      '内置喜马拉雅与蜻蜓 FM 纯 Java 直连引擎（零 Docker 容器依赖），支持搜专辑、选集、「我的节目」收藏与按书断点续播。'));
+    var abOn = mkSwitch('abOn', CFG['book.enabled'] !== false && CFG['book.enabled'] !== 'false');
     var abRow = el('div', 'kv');
-    abRow.appendChild(el('span', null, '启用在线喜马拉雅有声书'));
+    abRow.appendChild(el('span', null, '启用喜马拉雅有声书（免容器直连）'));
     abRow.appendChild(abOn.wrap);
     ab.appendChild(abRow);
-    var abUrl = mkInput('text', 'ab-url', 'http://192.168.1.20:8090');
-    ab.appendChild(labelWithInput('喜马拉雅服务地址', abUrl));
+
+    var abSrcF = el('div', 'field');
+    abSrcF.style.marginTop = '8px';
+    abSrcF.appendChild(el('label', null, '有声书来源'));
+    var abSrcSel = mkSelect('ab-source', [
+      { v: 'ximalaya', t: '喜马拉雅（免容器直连 + 断点续播）' }
+    ]);
+    abSrcF.appendChild(abSrcSel);
+    ab.appendChild(abSrcF);
     ab.appendChild(el('div', 'hint',
-      '服务需提供 /api/ab/search、/api/ab/episodes 等接口；语音说「听有声书/喜马拉雅 书名」也可直接点播。'));
+      '开箱即用收听免费专辑；VIP 专辑可点下方「喜马拉雅扫码」直登本人账号；语音说「听有声书/喜马拉雅 书名」或「继续听上次那本」即可点播。'));
 
     /* 有声书播放行为（复刻 App 设置项，归类在有声书内） */
     var abSubHd = el('div', 'hint', '有声书播放行为');
@@ -3028,8 +3569,8 @@
     });
 
     var abBtnRow = el('div', 'row2');
-    var abTest = el('button', 'btn ghost', '测试连通性');
-    var abQr = el('button', 'btn ghost', '喜马拉雅扫码');
+    var abTest = el('button', 'btn ghost', '测试喜马拉雅连通性');
+    var abQr = qrBtn('喜马拉雅扫码', 'ximalaya', null, false, 'btn ghost');
     abQr.id = 'abQrBtn';
     abBtnRow.appendChild(abTest);
     abBtnRow.appendChild(abQr);
@@ -3042,7 +3583,7 @@
     abLogoutBtn.style.display = 'none';
     abLogoutBtn.onclick = function () {
       abLogoutBtn.disabled = true;
-      send('auth.logout', { app: 'ximalaya', url: abUrl.value }, function (ok) {
+      send('auth.logout', { app: 'ximalaya' }, function (ok) {
         abLogoutBtn.disabled = false;
         if (ok) {
           toast('已清除喜马拉雅登录态');
@@ -3055,39 +3596,110 @@
     ab.appendChild(abAuthBar);
     var abOut = el('div', 'hint', '');
     ab.appendChild(abOut);
-    abQr.onclick = function () {
-      var u = String(abUrl.value || '').replace(/\s/g, '');
-      if (!u) {
-        abOut.textContent = '请先填写喜马拉雅服务地址（r1-ximalaya）';
-        abOut.className = 'hint eff warn';
-        toast('请先填写喜马拉雅服务地址');
-        return;
-      }
-      saveCfg({ 'book.url': abUrl.value }, null, function () {
-        startDockerQr('ximalaya', function () { return abUrl.value; }, abQr, abOut, 'ximalaya');
-      });
-    };
     abTest.onclick = function () {
       abTest.disabled = true;
-      abOut.textContent = '正在测试…';
+      abOut.textContent = '正在探测喜马拉雅直连…';
       abOut.className = 'hint';
-      saveCfg({ 'book.url': abUrl.value }, null, function () {
-        send('book.ping', {}, function (ok, d, err) {
-          abTest.disabled = false;
-          if (!ok) {
-            abOut.textContent = '连接失败：' + ((d && d.msg) || errText(err, 'book.ping'));
-            abOut.className = 'hint eff warn';
-            return;
-          }
-          abOut.textContent = '服务正常：' + (d && d.url ? d.url : '');
-          abOut.className = 'hint eff';
-        });
+      send('book.ping', {}, function (ok, d, err) {
+        abTest.disabled = false;
+        if (!ok || !d || d.reachable === false) {
+          abOut.textContent = '喜马拉雅连接失败：' + ((d && d.msg) || errText(err, 'book.ping'));
+          abOut.className = 'hint eff warn';
+          return;
+        }
+        abOut.textContent = '喜马拉雅直连正常（已搜到测试专辑 ' + (d.count || 0) + ' 条，延迟 ' + (d.ms || 0) + 'ms'
+          + (d.logged ? (' · 已登录' + (d.nick ? '：' + d.nick : '')) : '') + '）';
+        abOut.className = 'hint eff';
       });
     };
 
     var abTip = el('div', 'hint', '配置并开启后，可在「音乐 → 更多功能 → 音乐搜索 → 喜马拉雅」搜索专辑选集播放，或直接语音说「听有声书三体」。');
     abTip.style.marginTop = '8px';
     ab.appendChild(abTip);
+
+    /* ---------- 在线电台 FM 配置（蜻蜓 FM + 自定义电台） ---------- */
+    var fmHd = el('div', 'hint', '在线电台 FM 节目（蜻蜓 FM）');
+    fmHd.style.marginTop = '14px';
+    fmHd.style.paddingTop = '10px';
+    fmHd.style.borderTop = '1px solid rgba(255,255,255,.08)';
+    fmHd.style.fontWeight = '600';
+    ab.appendChild(fmHd);
+
+    var fmOn = mkSwitch('fmOn', CFG['fm.enabled'] !== false && CFG['fm.enabled'] !== 'false');
+    var fmRow = el('div', 'kv');
+    fmRow.appendChild(el('span', null, '启用在线电台 FM（蜻蜓 FM 频道与直播）'));
+    fmRow.appendChild(fmOn.wrap);
+    ab.appendChild(fmRow);
+
+    var fmSrcF = el('div', 'field');
+    fmSrcF.style.marginTop = '8px';
+    fmSrcF.appendChild(el('label', null, '电台 FM 来源'));
+    var fmSrcSel = mkSelect('fm-source', [
+      { v: 'qingting', t: '蜻蜓 FM（免容器直连全国电台 + 央广总台兜底）' }
+    ]);
+    fmSrcF.appendChild(fmSrcSel);
+    ab.appendChild(fmSrcF);
+
+    var fmStF = el('div', 'field');
+    fmStF.appendChild(el('label', null, '自定义电台清单（可选，兼容小智 radios.json 或「台名|流地址」逐行）'));
+    var fmStationsIn = mkTextarea('fm-stations', '留空即用蜻蜓FM+央广总台；也可填例如：上海交通广播|http://lhttp.qingting.fm/live/267/64k.mp3', 3);
+    fmStF.appendChild(fmStationsIn);
+    ab.appendChild(fmStF);
+
+    var fmBtnRow = el('div', 'row2');
+    var fmTestBtn = el('button', 'btn ghost', '测试蜻蜓 FM 连通性');
+    var fmQr = qrBtn('蜻蜓扫码', 'qingting', null, false, 'btn ghost');
+    fmQr.id = 'fmQrBtn';
+    fmBtnRow.appendChild(fmTestBtn);
+    fmBtnRow.appendChild(fmQr);
+    ab.appendChild(fmBtnRow);
+    var fmAuthBar = el('div', 'row2');
+    fmAuthBar.style.marginTop = '6px';
+    var fmAuthTxt = el('span', 'hint', '');
+    fmAuthTxt.id = 'auth-st-qingting';
+    var fmLogoutBtn = el('button', 'btn ghost mini', '退出登录');
+    fmLogoutBtn.style.display = 'none';
+    fmLogoutBtn.onclick = function () {
+      fmLogoutBtn.disabled = true;
+      send('auth.logout', { app: 'qingting' }, function (ok) {
+        fmLogoutBtn.disabled = false;
+        if (ok) {
+          toast('已清除蜻蜓 FM 登录态');
+          refreshAuthStatus();
+        }
+      });
+    };
+    fmAuthBar.appendChild(fmAuthTxt);
+    fmAuthBar.appendChild(fmLogoutBtn);
+    ab.appendChild(fmAuthBar);
+    var fmOpenBtn = el('button', 'btn ghost mini', '打开电台 FM 浏览 →');
+    fmOpenBtn.style.marginTop = '6px';
+    ab.appendChild(fmOpenBtn);
+    var fmOut = el('div', 'hint', '语音可说「打开上海新闻广播」「听北京交通广播」「打开收音机」「听 FM91.8」。');
+    fmOut.style.marginTop = '6px';
+    ab.appendChild(fmOut);
+
+    fmTestBtn.onclick = function () {
+      fmTestBtn.disabled = true;
+      fmOut.textContent = '正在探测蜻蜓 FM 接口…';
+      fmOut.className = 'hint';
+      send('fm.ping', {}, function (ok, d, err) {
+        fmTestBtn.disabled = false;
+        if (ok && d && d.reachable) {
+          fmOut.textContent = '蜻蜓 FM 连通正常（已加载 ' + (d.categoryCount || 0) + ' 个电台分类，延迟 ' + (d.ms || 0) + 'ms'
+            + (d.logged ? (' · 已登录' + (d.nick ? '：' + d.nick : '')) : '') + '）';
+          fmOut.className = 'hint eff';
+        } else {
+          fmOut.textContent = '蜻蜓 FM 连接失败：' + ((d && d.msg) || errText(err, 'fm.ping'));
+          fmOut.className = 'hint eff warn';
+        }
+      });
+    };
+    fmOpenBtn.onclick = function () {
+      searchState.src = 'fm';
+      openMusicSearch();
+    };
+
     box.appendChild(ab);
 
     /* ---------- 保存 ---------- */
@@ -3114,7 +3726,10 @@
 
       var vals = {
         'music.online.mode': modeNow,
+        'music.agg.provider': aggProvSel.value,
         'music.agg.api': aggUrlIn.value,
+        'music.agg.user': aggUserIn.value,
+        'music.agg.token': aggTokenIn.value,
         'music.agg.quality': aggQual.value,
         'music.agg.sources': aggSrcs.value,
         'music.order': fullOrd.join(','),
@@ -3133,9 +3748,12 @@
         'music.kuwo.enabled': true,
         'music.local.enabled': !!(INPUTS.navidrome.enabled.isOn() && INPUTS.navidrome.url.value && INPUTS.navidrome.pass.value),
         'book.enabled': abOn.isOn(),
-        'book.url': abUrl.value,
+        'book.source': abSrcSel.value,
         'book.autoplayNext': abAuto.isOn(),
-        'book.resume': abResume.isOn()
+        'book.resume': abResume.isOn(),
+        'fm.enabled': fmOn.isOn(),
+        'fm.source': fmSrcSel.value,
+        'fm.stations': fmStationsIn.value
       };
       saveCfg(vals, '音源配置已保存');
     };
@@ -3145,14 +3763,20 @@
     INPUTS.netease.url.value = CFG['music.netease.api'] || '';
     INPUTS.qq.url.value = CFG['music.qq.api'] || '';
     INPUTS.kuwo.url.value = CFG['music.kuwo.api'] || '';
+    aggProvSel.value = CFG['music.agg.provider'] || 'gomusic';
     aggUrlIn.value = CFG['music.agg.api'] || '';
+    aggUserIn.value = CFG['music.agg.user'] || '';
+    aggTokenIn.value = CFG['music.agg.token'] || '';
     aggQual.value = CFG['music.agg.quality'] || 'auto';
     aggSrcs.value = CFG['music.agg.sources'] || '';
+    syncAggProvider();
     INPUTS.navidrome.url.value = CFG['music.local.url'] || '';
     INPUTS.navidrome.user.value = CFG['music.local.user'] || '';
     INPUTS.navidrome.pass.value = CFG['music.local.pass'] || '';
     if (CFG['music.local.bitrate']) INPUTS.navidrome.bitrate.value = String(CFG['music.local.bitrate']);
-    abUrl.value = CFG['book.url'] || '';
+    abSrcSel.value = CFG['book.source'] || 'ximalaya';
+    fmSrcSel.value = CFG['fm.source'] || 'qingting';
+    fmStationsIn.value = CFG['fm.stations'] || '';
 
     function syncOnlineView() {
       var isAgg = (currentOnlineMode() === 'docker_agg');
@@ -3205,15 +3829,11 @@
     }
 
     function refreshAuthStatus() {
-      var stArgs = { agg: currentOnlineMode() === 'docker_agg' || !!aggUrlIn.value };
+      var stArgs = { agg: currentOnlineMode() === 'docker_agg' && aggProvSel.value !== 'lxserver' };
       if (aggUrlIn.value) stArgs.aggUrl = aggUrlIn.value;
       if (INPUTS.kuwo && INPUTS.kuwo.url && INPUTS.kuwo.url.value) {
         stArgs.kuwo = true;
         stArgs.kuwoUrl = INPUTS.kuwo.url.value;
-      }
-      if (abUrl.value) {
-        stArgs.ximalaya = true;
-        stArgs.bookUrl = abUrl.value;
       }
       send('auth.status', stArgs, function (ok, d) {
         if (!ok || !d) return;
@@ -3236,12 +3856,17 @@
         if (xm && xm.logged) {
           abAuthTxt.textContent = '已登录' + (xm.nick ? '：' + xm.nick : (xm.uid ? '（' + xm.uid + '）' : '（Cookie 有效）'));
           abLogoutBtn.style.display = '';
-        } else if (abUrl.value) {
+        } else {
           abAuthTxt.textContent = '未登录（免费专辑可直接收听，VIP 需扫码）';
           abLogoutBtn.style.display = 'none';
+        }
+        var qt = d.qingting;
+        if (qt && qt.logged) {
+          fmAuthTxt.textContent = '已登录' + (qt.nick ? '：' + qt.nick : (qt.uid ? '（' + qt.uid + '）' : '（凭证有效）'));
+          fmLogoutBtn.style.display = '';
         } else {
-          abAuthTxt.textContent = '';
-          abLogoutBtn.style.display = 'none';
+          fmAuthTxt.textContent = '未登录（免费直播台可直接收听，扫码可同步账号收藏）';
+          fmLogoutBtn.style.display = 'none';
         }
       });
     }
@@ -3332,6 +3957,7 @@
       if (a === 'soda') return '汽水音乐';
       if (a === 'bilibili') return '哔哩哔哩';
       if (a === 'ximalaya' || a === 'xmly' || a === 'book') return '喜马拉雅';
+      if (a === 'qingting' || a === 'qtfm' || a === 'fm') return '蜻蜓 FM';
       return 'QQ 音乐';
     }
 
@@ -3567,19 +4193,41 @@
     var card = el('div', 'card');
     card.appendChild(el('div', 'hd', 'Home Assistant 接入'));
     cfgSwitch(card, '启用智能家居控制与对话', 'ha.enabled');
-    cfgField(card, '服务地址', 'ha.url', '例如：http://192.168.1.12:8123');
-    cfgField(card, '长期访问令牌（Token）', 'ha.token', '在 HA 个人资料 → 安全最底部创建', true);
-    cfgField(card, '对话代理 ID（可选）', 'ha.agent',
+    var haUrlIn = cfgField(card, '服务地址', 'ha.url', '例如：http://192.168.1.12:8123');
+    var haTokIn = cfgField(card, '长期访问令牌（Token）', 'ha.token', '在 HA 个人资料 → 安全最底部创建', true);
+    var haAgIn = cfgField(card, '对话代理 ID（可选）', 'ha.agent',
       '如 conversation.ollama_conversation，不确定请留空');
     box.appendChild(card);
-    saveBtn(box, '保存 HA 配置', 'HA 配置已保存并同步到音箱');
+
+    var haBtns = el('div', 'row2');
+    var bSaveHa = el('button', 'btn', '保存 HA 配置');
+    var bHaTest = el('button', 'btn ghost', '测试 HA 连通');
+    bHaTest.id = 'btnHaTest';
+    haBtns.appendChild(bSaveHa);
+    haBtns.appendChild(bHaTest);
+    box.appendChild(haBtns);
+    var haTestOut = el('div', 'hint', '');
+    haTestOut.id = 'haTestOut';
+    box.appendChild(haTestOut);
+    bSaveHa.onclick = function () {
+      saveCfg(readCfgInputs(box), 'HA 配置已保存并同步到音箱');
+    };
+    bHaTest.onclick = function () {
+      runCredTest(bHaTest, haTestOut, 'ha.test', function () {
+        return { url: haUrlIn.value, token: haTokIn.value, agent: haAgIn.value };
+      }, function (d) {
+        var msg = 'Home Assistant 连通正常（' + (d.message || 'API running.') + ' · ' + (d.latencyMs || 0) + 'ms';
+        if (d.agent) msg += d.agentFound ? (' · 对话代理 ' + d.agent + ' 已就绪') : (' · 未找到对话代理 ' + d.agent);
+        return msg + '）';
+      });
+    };
   }
 
   function pageWeather(box) {
     box.appendChild(mkGuide(
-      '<b>和风天气（QWeather）两种认证怎么选：</b><br>'
-      + '· <b>方式 A · 传统 API Key（最简单）</b>：在 dev.qweather.com 创建项目并选 API KEY 凭据，只需填 <b>API Key + 默认地点</b>，下面 JWT 三项留空。<br>'
-      + '· <b>方式 B · JWT（Ed25519）</b>：新版推荐，填入 <b>JWT 凭据 ID (Kid)</b>、<b>项目 ID (Project ID)</b> 与 <b>签发者</b>。'
+      '<b>天气查询说明：</b>未开启和风天气或未填专属 Host 时，问天气会自动使用内置实时天气/免费兜底（不再错发给离线大模型）。<br>'
+      + '· <b>方式 A · 传统 API Key</b>：填入控制台「我的 API Host」（如 <code>https://xxxx.re.qweatherapi.com</code>）+ <b>API Key + 默认城市</b>。<br>'
+      + '· <b>方式 B · JWT（Ed25519）</b>：填入专属 API Host、<b>Kid</b>、<b>Project ID</b> 与 <b>Issuer</b>。'
     ));
     var card = el('div', 'card');
     card.appendChild(el('div', 'hd', '和风天气'));
@@ -3588,12 +4236,14 @@
     var authModeF = el('div', 'field');
     authModeF.appendChild(el('label', null, '认证方式指引'));
     var authSel = mkSelect('qw-auth-mode', [
-      { v: 'key', t: '传统 API Key（仅填 API Key + 默认城市）' },
-      { v: 'jwt', t: 'Ed25519 JWT 认证（填 Kid + 项目 ID + Issuer）' }
+      { v: 'key', t: '传统 API Key（API Host + API Key + 默认城市）' },
+      { v: 'jwt', t: 'Ed25519 JWT 认证（API Host + Kid + 项目 ID）' }
     ]);
     authModeF.appendChild(authSel);
     card.appendChild(authModeF);
 
+    cfgField(card, 'API Host（和风专属域名）', 'weather.url',
+      '新控制台必填专属 Host（如 https://xxxx.re.qweatherapi.com），留空默认 devapi.qweather.com');
     cfgField(card, 'API Key（传统 Key 认证填写）', 'weather.key',
       '使用 JWT 认证时可留空', true);
     cfgField(card, 'JWT 凭据 ID (Kid)', 'weather.kid',
@@ -3608,16 +4258,36 @@
     if (CFG['weather.kid'] || CFG['weather.projectId']) authSel.value = 'jwt';
     authSel.onchange = function () {
       toast(this.value === 'key'
-        ? 'API Key 模式：只需填写 API Key 与默认城市'
-        : 'JWT 模式：请填写 Kid 与 Project ID');
+        ? 'API Key 模式：请填写 API Host、API Key 与默认城市'
+        : 'JWT 模式：请填写 API Host、Kid 与 Project ID');
     };
-    saveBtn(box, '保存天气配置', '天气配置已保存并同步到音箱');
+    var wBtns = el('div', 'row');
+    var bSaveW = el('button', 'btn', '保存天气配置');
+    var bTestW = el('button', 'btn ghost', '测试查询天气');
+    wBtns.appendChild(bSaveW);
+    wBtns.appendChild(bTestW);
+    box.appendChild(wBtns);
+    bSaveW.onclick = function () {
+      saveCfg(readCfgInputs(box), '天气配置已保存并同步到音箱');
+    };
+    bTestW.onclick = function () {
+      bTestW.disabled = true;
+      var vals = readCfgInputs(box);
+      send('weather.query', { city: vals['weather.city'] || '', dayOffset: 0 }, function (ok, d, err) {
+        bTestW.disabled = false;
+        if (!ok || !d) {
+          toast('查询失败：' + errText(err, 'weather.query'));
+          return;
+        }
+        toast((d.spoken || '查询成功') + (d.source ? (' [' + d.source + ']') : ''));
+      });
+    };
   }
 
   /* 音色选项表：与老汪面板 1.3.12 的下拉逐项一致（含文字措辞）。
    * 老汪是所有安装包都验证过能用的，照抄不会有"网关不认这个 voice 名"的问题。 */
   var EDGE_VOICES = [
-    { v: '', t: '默认（晓晓·女声）' },
+    { v: 'zh-CN-XiaoxiaoNeural', t: '晓晓·女声（默认）' },
     { v: 'zh-CN-YunxiNeural', t: '云希·男声（年轻）' },
     { v: 'zh-CN-YunjianNeural', t: '云健·男声（浑厚）' },
     { v: 'zh-CN-XiaoyiNeural', t: '晓伊·女声（活泼）' },
@@ -3627,18 +4297,70 @@
   ];
 
   var XF_VOICES = [
-    { v: '', t: '默认（小燕·女声）' },
+    { v: 'xiaoyan', t: '小燕·女声（默认）' },
     { v: 'xiaoyu', t: '小宇·男声' },
     { v: 'vixy', t: '小研·女声' },
-    { v: 'vinn', t: '小楠·男声' }
+    { v: 'vinn', t: '小楠·男声' },
+    { v: 'xiaofeng', t: '小峰·男声' },
+    { v: 'aisxping', t: '小萍·女声' },
+    { v: 'aisjiuxu', t: '许久·男声' }
   ];
 
-  /* 设备侧默认音色是显式的 zh-CN-XiaoxiaoNeural，而老汪下拉里
-   * 「晓晓」对应空 value（option value='' = 默认）。不归一化的话
-   * select.value 赋了个不存在的值 → 下拉显示空白。 */
-  function normEdgeVoice(v) {
-    if (!v || v === 'zh-CN-XiaoxiaoNeural') return '';
-    return v;
+  var DOUBAO_VOICES = [
+    { v: 'zh_female_vv_uranus_bigtts', t: 'Vivi·多语甜美（2.0 默认推荐）' },
+    { v: 'zh_female_xiaohe_uranus_bigtts', t: '小何·温柔清晰（2.0）' },
+    { v: 'zh_male_m191_uranus_bigtts', t: '云舟·温暖男声（2.0）' },
+    { v: 'zh_male_taocheng_uranus_bigtts', t: '小天·阳光男声（2.0）' },
+    { v: 'zh_female_tianmeixiaoyuan_moon_bigtts', t: '甜美小源（1.0）' },
+    { v: 'zh_female_shuangkuaisisi_moon_bigtts', t: '爽快思思（1.0）' },
+    { v: 'zh_female_wanwanxiaohe_moon_bigtts', t: '湾湾小何（1.0）' },
+    { v: 'zh_male_yangguangqingnian_moon_bigtts', t: '阳光青年（1.0）' },
+    { v: 'zh_female_cancan_mars_bigtts', t: '灿灿·亲和女声（1.0）' }
+  ];
+
+  function mkVoicePairSelect(idPrefix, list, defaultVal) {
+    var row = el('div', 'field2');
+    var primary = mkSelect(idPrefix, list);
+    var backupOpts = [{ v: '', t: '不使用备用' }].concat(list);
+    var backup = mkSelect(idPrefix + '-backup', backupOpts);
+    primary.value = defaultVal;
+    backup.value = '';
+    row.appendChild(labelWithInput('主用音色（首选）', primary));
+    row.appendChild(labelWithInput('备用音色（可选 · 故障切换）', backup));
+
+    function ensureOpt(sel, val) {
+      if (!val) return;
+      for (var i = 0; i < sel.childNodes.length; i++) {
+        if (sel.childNodes[i].value === val) return;
+      }
+      var opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = val;
+      sel.appendChild(opt);
+    }
+
+    return {
+      el: row,
+      setValue: function (csv) {
+        var arr = splitVoiceTokens(csv);
+        var p = arr.length > 0 ? arr[0] : defaultVal;
+        if (!p) p = defaultVal;
+        ensureOpt(primary, p);
+        primary.value = p;
+        var b = arr.length > 1 ? arr[1] : '';
+        if (b === p) b = '';
+        ensureOpt(backup, b);
+        backup.value = b;
+      },
+      getValue: function () {
+        var p = primary.value || defaultVal;
+        var b = backup.value || '';
+        return (b && b !== p) ? (p + ',' + b) : p;
+      },
+      getPrimary: function () {
+        return primary.value || defaultVal;
+      }
+    };
   }
 
   /* ============================================================
@@ -3690,25 +4412,631 @@
     { v: '-1.5', t: '提高灵敏度（-1.5）' }
   ];
 
-  function pageVoice(box) {
-    var STATE = { engine: 'edge' };
+  var ASR_PROVIDERS = [
+    { v: 'unisound', t: '原厂云知声（实时流式 · 免配置）' },
+    { v: 'doubao', t: '豆包双向流式识别（实时高精度 · 火山引擎）' },
+    { v: 'sf_direct', t: '硅基流动（直连 API · 免费推荐）' },
+    { v: 'xf', t: '讯飞语音识别（直连官方 WSS）' }
+  ];
 
+  var TTS_PROVIDERS = [
+    { v: 'local', t: '原厂离线音色（本机内置 · 无网络依赖）' },
+    { v: 'doubao', t: '豆包大模型语音（高拟真情感音色 · 火山引擎）' },
+    { v: 'edge', t: '微软 Edge-TTS（直连官方 · 免费免密钥）' },
+    { v: 'xf', t: '讯飞在线语音（直连官方 WSS）' }
+  ];
+
+  function splitVoiceTokens(raw) {
+    var out = [];
+    if (!raw) return out;
+    var parts = String(raw).split(/[,;，；\r\n]+/);
+    for (var i = 0; i < parts.length; i++) {
+      var s = parts[i].replace(/^\s+|\s+$/g, '');
+      if (!s) continue;
+      var dup = false;
+      for (var j = 0; j < out.length; j++) {
+        if (out[j] === s) { dup = true; break; }
+      }
+      if (!dup) out.push(s);
+    }
+    return out;
+  }
+
+  function appendMultiToken(inputEl, token) {
+    var list = splitVoiceTokens(inputEl.value);
+    for (var i = 0; i < list.length; i++) {
+      if (list[i] === token) return;
+    }
+    list.push(token);
+    inputEl.value = list.join(', ');
+  }
+
+  function mkTextarea(id, ph, rows) {
+    var t = document.createElement('textarea');
+    t.id = id;
+    if (ph) t.placeholder = ph;
+    if (rows) t.rows = rows;
+    return t;
+  }
+
+  function mkPriorityChain(id, defs, defaultEnabled, onChange) {
+    var wrap = el('div', 'chainList');
+    wrap.id = id;
+    var state = [];
+    for (var i = 0; i < defs.length; i++) {
+      var isDef = false;
+      for (var k = 0; k < defaultEnabled.length; k++) {
+        if (defaultEnabled[k] === defs[i].v) { isDef = true; break; }
+      }
+      state.push({ v: defs[i].v, t: defs[i].t, on: isDef, disabled: false, reason: '' });
+    }
+
+    function render() {
+      wrap.innerHTML = '';
+      var onIdx = 0;
+      for (var i = 0; i < state.length; i++) {
+        (function (idx, item) {
+          var active = item.on && !item.disabled;
+          var row = el('div', 'chainRow' + (active ? '' : ' off'));
+          var lbl = el('label', 'chk');
+          var cb = document.createElement('input');
+          cb.type = 'checkbox';
+          cb.id = id + '-' + item.v;
+          cb.checked = !!active;
+          cb.disabled = !!item.disabled;
+          cb.onchange = function () {
+            if (item.disabled) { cb.checked = false; return; }
+            var enabledCount = 0;
+            for (var j = 0; j < state.length; j++) {
+              var nextOn = (j === idx ? cb.checked : state[j].on) && !state[j].disabled;
+              if (nextOn) enabledCount++;
+            }
+            if (enabledCount === 0) {
+              cb.checked = true;
+              toast('至少保留 1 个有效启用项');
+              return;
+            }
+            item.on = cb.checked;
+            render();
+            if (onChange) onChange(getActive());
+          };
+          lbl.appendChild(cb);
+          lbl.appendChild(el('span', null, item.t));
+          row.appendChild(lbl);
+
+          var badgeText = item.disabled
+            ? (item.reason || '需先填网关')
+            : (active ? (onIdx === 0 ? '首选' : ('备选' + onIdx)) : '未启用');
+          if (active) onIdx++;
+          row.appendChild(el('span', 'chainBadge', badgeText));
+
+          var mv = el('div', 'miMove');
+          var up = el('button', 'btn ghost mini', '↑');
+          up.type = 'button';
+          up.disabled = (idx === 0);
+          up.onclick = function () {
+            if (idx <= 0) return;
+            var tmp = state[idx - 1];
+            state[idx - 1] = state[idx];
+            state[idx] = tmp;
+            render();
+            if (onChange) onChange(getActive());
+          };
+          var dn = el('button', 'btn ghost mini', '↓');
+          dn.type = 'button';
+          dn.disabled = (idx === state.length - 1);
+          dn.onclick = function () {
+            if (idx >= state.length - 1) return;
+            var tmp = state[idx + 1];
+            state[idx + 1] = state[idx];
+            state[idx] = tmp;
+            render();
+            if (onChange) onChange(getActive());
+          };
+          mv.appendChild(up);
+          mv.appendChild(dn);
+          row.appendChild(mv);
+          wrap.appendChild(row);
+        })(i, state[i]);
+      }
+    }
+
+    function setOrder(csvOrArr) {
+      var arr = typeof csvOrArr === 'string' ? splitVoiceTokens(csvOrArr) : (csvOrArr || []);
+      var next = [];
+      var used = {};
+      var map = {};
+      var prevDis = {};
+      var prevReason = {};
+      for (var i = 0; i < defs.length; i++) map[defs[i].v] = defs[i].t;
+      for (var p = 0; p < state.length; p++) {
+        prevDis[state[p].v] = !!state[p].disabled;
+        prevReason[state[p].v] = state[p].reason || '';
+      }
+      for (var j = 0; j < arr.length; j++) {
+        var key = arr[j] === 'gateway_sf' ? 'sf_direct' : arr[j];
+        if (map[key] && !used[key]) {
+          used[key] = true;
+          next.push({ v: key, t: map[key], on: true, disabled: !!prevDis[key], reason: prevReason[key] || '' });
+        }
+      }
+      for (var k = 0; k < defs.length; k++) {
+        if (!used[defs[k].v]) {
+          next.push({ v: defs[k].v, t: defs[k].t, on: false, disabled: !!prevDis[defs[k].v], reason: prevReason[defs[k].v] || '' });
+        }
+      }
+      var anyOn = false;
+      for (var m = 0; m < next.length; m++) { if (next[m].on) anyOn = true; }
+      if (!anyOn && next.length > 0) next[0].on = true;
+      state = next;
+      render();
+    }
+
+    function setDisabled(val, isDisabled, reason) {
+      var changed = false;
+      for (var i = 0; i < state.length; i++) {
+        if (state[i].v === val) {
+          if (state[i].disabled !== !!isDisabled || state[i].reason !== (reason || '')) {
+            state[i].disabled = !!isDisabled;
+            state[i].reason = reason || '';
+            changed = true;
+          }
+          break;
+        }
+      }
+      if (changed) render();
+    }
+
+    function getActive() {
+      var out = [];
+      for (var i = 0; i < state.length; i++) {
+        if (state[i].on && !state[i].disabled) out.push(state[i].v);
+      }
+      return out;
+    }
+
+    render();
+    return {
+      el: wrap,
+      setOrder: setOrder,
+      setDisabled: setDisabled,
+      getActive: getActive,
+      has: function (v) {
+        var a = getActive();
+        for (var i = 0; i < a.length; i++) { if (a[i] === v) return true; }
+        return false;
+      }
+    };
+  }
+
+  function pageVoice(box) {
     /* ============================================================
-     * 第一区：原厂「声音与休眠」（与自建网关无关，永远可用）
+     * 第一区：基础唤醒与硬件控制（与 ASR/TTS 引擎选择无关，永远可用）
      * ============================================================ */
     var c0 = el('div', 'card');
-    c0.appendChild(el('div', 'hd', '声音与休眠（原厂）'));
+    var hd0 = el('div', 'hd');
+    hd0.appendChild(el('span', 'srcCatTag', '分类 1'));
+    hd0.appendChild(document.createTextNode('唤醒、识别时长与麦克风（硬件基础）'));
+    c0.appendChild(hd0);
     c0.appendChild(el('div', 'hint',
-      '这一组是音箱固件自带的离线语音能力，关掉下面的自建语音网关也照样生效。'));
+      '此区控制音箱本地唤醒与拾音硬件，无论选用哪种语音识别/合成方式均生效。原厂离线发音人已移至下方「语音合成 TTS 设置」。'));
 
-    /* ---------- 1. 发音人 ---------- */
+    var sensF = el('div', 'field');
+    sensF.style.marginTop = '12px';
+    sensF.appendChild(el('label', null, '唤醒灵敏度'));
+    var sensSel = mkSelect('wake-sens', WAKE_SENS);
+    var sensCur = parseFloat(CFG['voice.wakeupSens']);
+    if (isNaN(sensCur)) sensCur = 0;
+    for (var si = 0; si < WAKE_SENS.length; si++) {
+      if (parseFloat(WAKE_SENS[si].v) === sensCur) sensSel.value = WAKE_SENS[si].v;
+    }
+    sensF.appendChild(sensSel);
+    c0.appendChild(sensF);
+    c0.appendChild(el('div', 'hint',
+      '唤醒阈值偏移：正数抗电视/人声误唤醒；负数更灵敏。保存立即生效，重启保持。'));
+    var bSens = el('button', 'btn ghost', '保存唤醒灵敏度');
+    c0.appendChild(bSens);
+
+    var wakeF = el('div', 'field');
+    wakeF.style.marginTop = '14px';
+    wakeF.appendChild(el('label', null, '自定义唤醒词（4-6 个字）'));
+    var wakeIn = mkInput('text', 'wakeWord', '小讯小讯');
+    wakeF.appendChild(wakeIn);
+    c0.appendChild(wakeF);
+    var wakeEff = effectiveNote(c0, '正在读取设备实际生效值…');
+    var wakeTag = el('div', 'hint', '');
+    c0.appendChild(wakeTag);
+    var wRow = el('div', 'row2');
+    var bChk = el('button', 'btn ghost', '校验是否可用');
+    var bWakeSet = el('button', 'btn', '修改唤醒词');
+    wRow.appendChild(bChk);
+    wRow.appendChild(bWakeSet);
+    c0.appendChild(wRow);
+
+    var asrMaxIn = mkInput('number', 'asr-max-sec', '25');
+    asrMaxIn.min = '1'; asrMaxIn.max = '30';
+    asrMaxIn.value = String(CFG['voice.asrMaxDuration'] || 25);
+    c0.appendChild(labelWithInput('最长识别时长（1-30 秒，默认 25）', asrMaxIn));
+    var bAsrMax = el('button', 'btn ghost', '保存识别时长');
+    c0.appendChild(bAsrMax);
+
+    c0.appendChild(el('div', 'subhd', '语音助手、休眠与麦克风'));
+    var assistNote = effectiveNote(c0, '正在读取当前休眠与麦克风状态…');
+    var assistList = el('div', 'actList');
+    var bWakeNow = el('button', 'btn soft', '唤醒');
+    bWakeNow.id = 'btnWakeAssistant';
+    var bDormant = el('button', 'btn ghost', '执行');
+    bDormant.id = 'btnDormantToggle';
+    var bMic = el('button', 'btn danger', '禁用');
+    bMic.id = 'btnMicToggle';
+    assistList.appendChild(mkActionRow('🔊', '唤醒小讯', '立即唤醒音箱语音助手进入聆听', bWakeNow));
+    var rDormant = mkActionRow('🌙', '开始休眠', '让设备进入低功耗休眠（停止语音响应）', bDormant);
+    rDormant.id = 'rowDormant';
+    assistList.appendChild(rDormant);
+    var rMic = mkActionRow('🎙', '禁用麦克风', '临时关闭麦克风拾音（重启后自动恢复）', bMic);
+    rMic.id = 'rowMic';
+    assistList.appendChild(rMic);
+    c0.appendChild(assistList);
+    box.appendChild(c0);
+
+    /* ============================================================
+     * 第二区：小爱同学 Lite 集成（独立独占接管）
+     * ============================================================ */
+    var cXa = el('div', 'card');
+    cXa.id = 'xiaoaiCard';
+    var hdXa = el('div', 'hd');
+    hdXa.appendChild(el('span', 'srcCatTag', '分类 2'));
+    hdXa.appendChild(document.createTextNode('小爱同学 Lite 集成（独立接管）'));
+    cXa.appendChild(hdXa);
+    cXa.appendChild(el('div', 'hint',
+      '开启后唤醒将直接拉起小爱 Lite（com.xiaomi.xiaoailite）对话，优先级高于下方 ASR/TTS 与大模型；关闭即恢复。'));
+    cfgSwitch(cXa, '启用小爱同学接管', 'voice.xiaoaiEnabled');
+    var xiaoaiNote = effectiveNote(cXa, '正在检测设备是否安装小爱 Lite…');
+    var xiaoaiList = el('div', 'actList');
+    var bXiaoaiWake = el('button', 'btn soft', '唤醒');
+    bXiaoaiWake.id = 'btnXiaoaiWake';
+    var bXiaoaiRestart = el('button', 'btn ghost', '重启');
+    bXiaoaiRestart.id = 'btnXiaoaiRestart';
+    xiaoaiList.appendChild(mkActionRow('🎙', '唤醒小爱', '向 com.xiaomi.xiaoailite 发送语音唤醒指令', bXiaoaiWake));
+    xiaoaiList.appendChild(mkActionRow('⟳', '重启小爱服务', '小爱响应异常时可尝试重启服务进程', bXiaoaiRestart));
+    cXa.appendChild(xiaoaiList);
+    box.appendChild(cXa);
+
+    /* ============================================================
+     * 第三区：自建语音模式总开关（全原生直连 · 免网关容器）
+     * ============================================================ */
+    var cGw = el('div', 'card');
+    cGw.id = 'gwCard';
+    var hdGw = el('div', 'hd');
+    hdGw.appendChild(el('span', 'srcCatTag', '分类 3'));
+    hdGw.appendChild(document.createTextNode('自建语音模式（全原生直连 · 免网关容器）'));
+    cGw.appendChild(hdGw);
+
+    var gwRow = el('div', 'kv');
+    gwRow.appendChild(el('span', null, '启用自建语音模式（ASR / TTS 自由组合）'));
+    var swWrap = el('label', 'sw');
+    var gwCb = document.createElement('input');
+    gwCb.type = 'checkbox';
+    gwCb.id = 'gwOn';
+    swWrap.appendChild(gwCb);
+    swWrap.appendChild(el('i'));
+    gwRow.appendChild(swWrap);
+    cGw.appendChild(gwRow);
+    var gwModeNote = effectiveNote(cGw, '关闭时：固定使用「原厂云知声识音」+「原厂离线音色」（仍支持意图决策与 AI 大模型兜底）。');
+    cGw.appendChild(mkGuide(
+      '<b>全原生免容器直连说明：</b><br>'
+      + '· 硅基流动 ASR、微软 Edge-TTS、讯飞 ASR/TTS 均已由音箱纯 Java 原生直连实现，<b>无需部署任何 Docker 语音网关容器</b>。<br>'
+      + '· 下方 <b>ASR（分类 4）</b> 与 <b>TTS（分类 5）</b> 可独立自由组合并调整主备顺序。',
+      false
+    ));
+    box.appendChild(cGw);
+
+    /* ============================================================
+     * 第四区：语音识别（ASR）设置（独立自由组合 + 多项主备）
+     * ============================================================ */
+    var cAsr = el('div', 'card');
+    cAsr.id = 'asrCard';
+    var hdAsr = el('div', 'hd');
+    hdAsr.appendChild(el('span', 'srcCatTag', '分类 4'));
+    hdAsr.appendChild(document.createTextNode('语音识别（ASR）设置'));
+    cAsr.appendChild(hdAsr);
+    var asrClosedHint = el('div', 'hint', '当前未开启「自建语音模式」，默认固定使用原厂云知声识音；开启上方总开关后可自由组合并排序主备 ASR 引擎。');
+    cAsr.appendChild(asrClosedHint);
+
+    var gwBody = el('div', 'gwBody');
+    gwBody.id = 'gwBody';
+    gwBody.appendChild(mkGuide(
+      '<b>ASR 主备容灾与自由组合：</b><br>'
+      + '· 勾选多个识别引擎并用 <b>↑ / ↓</b> 排序；第 1 个为首选，失败或超时自动切换至备选。<br>'
+      + '· 「豆包双向流式识别」放首位时边说话边实时传输，识别延迟更低且精准度高；「原厂云知声」亦支持流式识音。<br>'
+      + '· <b>所有输入框均可用逗号或换行填多个值作为主备</b>。',
+      true
+    ));
+
+    gwBody.appendChild(el('div', 'subhd', 'ASR 识别引擎优先级（勾选并排序）'));
+    var asrChainCtrl = mkPriorityChain('asrChainList', ASR_PROVIDERS, ['unisound', 'doubao', 'sf_direct', 'xf'], syncAllVoicePanels);
+    gwBody.appendChild(asrChainCtrl.el);
+
+    /* ---- 硅基流动参数（sf_direct 时显示） ---- */
+    var sfWrap = el('div', '');
+    sfWrap.id = 'sfWrap';
+    sfWrap.appendChild(el('div', 'subhd', '硅基流动 ASR 参数（支持多 Key / 多模型主备）'));
+    sfWrap.appendChild(mkGuide(
+      '<b>硅基流动 Key 获取方式：</b><br>'
+      + '1. 打开官网 <code>cloud.siliconflow.cn</code> 注册并登录；<br>'
+      + '2. 左侧菜单进入「API 密钥」→ 点击「新建 API 密钥」，复制 <code>sk-</code> 开头的密钥填入下方（<code>SenseVoiceSmall</code> 为免费模型）。<br>'
+      + '3. 支持用<b>逗号或换行</b>填写多个 Key 作为主备，额度耗尽或限流时自动切换。',
+      false
+    ));
+    var sfKey = mkTextarea('sf-key', 'sk-...（可用逗号或换行填多个 Key 作为主备）', 2);
+    sfWrap.appendChild(labelWithInput('硅基流动 API Key（主备列表）', sfKey));
+    var asrModelIn = mkInput('text', 'asr-model', 'FunAudioLLM/SenseVoiceSmall');
+    sfWrap.appendChild(labelWithInput('ASR 识别模型（支持逗号填多个作主备）', asrModelIn));
+    sfWrap.appendChild(mkChips([
+      { v: 'FunAudioLLM/SenseVoiceSmall', t: '+ SenseVoiceSmall（推荐）' },
+      { v: 'TeleAI/TeleSpeechASR', t: '+ TeleSpeechASR（方言）' }
+    ], function (v) { appendMultiToken(asrModelIn, v); }, ''));
+    var bSfTest = el('button', 'btn ghost', '测试硅基流动 Key');
+    bSfTest.id = 'btnSfTest';
+    var sfTestOut = el('div', 'hint', '');
+    sfTestOut.id = 'sfTestOut';
+    sfWrap.appendChild(bSfTest);
+    sfWrap.appendChild(sfTestOut);
+    gwBody.appendChild(sfWrap);
+
+    var crIn = mkSelect('chat-rounds', [
+      { v: '1', t: '1 轮（单次问答结束）' },
+      { v: '3', t: '3 轮' },
+      { v: '5', t: '5 轮（推荐 · 连续追问）' },
+      { v: '10', t: '10 轮' },
+      { v: '20', t: '20 轮（上限）' }
+    ]);
+    var crF = el('div', 'field');
+    crF.style.marginTop = '12px';
+    crF.appendChild(el('label', null, '连续对话轮数（自建模式生效）'));
+    crF.appendChild(crIn);
+    gwBody.appendChild(crF);
+
+    cAsr.appendChild(gwBody);
+    box.appendChild(cAsr);
+
+    /* ============================================================
+     * 第五区：语音合成 TTS 设置（原厂离线音色 / Edge-TTS / 讯飞语音）
+     * ============================================================ */
+    var cTts = el('div', 'card');
+    cTts.id = 'ttsCard';
+    var hdTts = el('div', 'hd');
+    hdTts.appendChild(el('span', 'srcCatTag', '分类 5'));
+    hdTts.appendChild(document.createTextNode('语音合成（TTS）与音色设置'));
+    cTts.appendChild(hdTts);
+
+    var ttsChainWrap = el('div', '');
+    ttsChainWrap.id = 'ttsChainWrap';
+    ttsChainWrap.appendChild(el('div', 'subhd', 'TTS 合成引擎优先级（勾选并排序）'));
+    var ttsChainCtrl = mkPriorityChain('ttsChainList', TTS_PROVIDERS, ['doubao', 'edge', 'xf', 'local'], syncAllVoicePanels);
+    ttsChainWrap.appendChild(ttsChainCtrl.el);
+    cTts.appendChild(ttsChainWrap);
+
+    /* ---- 原厂离线音色面板（自建在线 TTS 接管时自动禁用） ---- */
+    var localTtsPanel = el('div', 'localTtsPanel');
+    localTtsPanel.id = 'localTtsPanel';
+    localTtsPanel.appendChild(el('div', 'subhd', '原厂离线音色设置'));
+    var localLockNote = effectiveNote(localTtsPanel, '当前使用原厂离线音色');
+    localLockNote.id = 'localLockNote';
+
     var spkSel = mkSelect('factory-speaker', FACTORY_SPEAKERS);
-    c0.appendChild(labelWithInput('发音人（音色）', spkSel));
-    var spkEff = effectiveNote(c0, '正在读取设备实际生效值…');
+    localTtsPanel.appendChild(labelWithInput('原厂发音人（音色）', spkSel));
+    var spkEff = effectiveNote(localTtsPanel, '正在读取设备实际生效值…');
     var bSpkApply = el('button', 'btn', '切换音色');
-    c0.appendChild(bSpkApply);
+    bSpkApply.id = 'btnSpeakerSet';
+    localTtsPanel.appendChild(bSpkApply);
 
-    /* 与后端 voice.speaker.options 同步下拉项文案，确保永不漂移 */
+    var speedIn = mkInput('number', 'tts-speed', '70');
+    speedIn.min = '0'; speedIn.max = '100';
+    var pitchIn = mkInput('number', 'tts-pitch', '50');
+    pitchIn.min = '0'; pitchIn.max = '100';
+    var ttF = el('div', 'field2');
+    ttF.style.marginTop = '12px';
+    var sf = el('div', 'field');
+    sf.appendChild(el('label', null, '语速（0-100，默认 70）'));
+    sf.appendChild(speedIn);
+    var pf = el('div', 'field');
+    pf.appendChild(el('label', null, '音调（0-100，默认 50）'));
+    pf.appendChild(pitchIn);
+    ttF.appendChild(sf);
+    ttF.appendChild(pf);
+    localTtsPanel.appendChild(ttF);
+    var speedChips = mkChips([
+      { v: '45,50', t: '慢速清晰 (45/50)' },
+      { v: '70,50', t: '原厂标准 (70/50)' },
+      { v: '85,55', t: '轻快活泼 (85/55)' }
+    ], function (v) {
+      var parts = v.split(',');
+      speedIn.value = parts[0];
+      pitchIn.value = parts[1];
+    }, '70,50');
+    localTtsPanel.appendChild(speedChips);
+    var bTts = el('button', 'btn ghost', '应用语速/音调');
+    bTts.id = 'btnTtsSet';
+    localTtsPanel.appendChild(bTts);
+    cTts.appendChild(localTtsPanel);
+
+    /* ---- Edge-TTS 面板 ---- */
+    var edgeTtsPanel = el('div', '');
+    edgeTtsPanel.id = 'edgeTtsPanel';
+    edgeTtsPanel.appendChild(el('div', 'subhd', 'Edge-TTS 音色设置（下拉选择 · 支持主备切换）'));
+    var edgeVoiceCtrl = mkVoicePairSelect('edge-voice', EDGE_VOICES, 'zh-CN-XiaoxiaoNeural');
+    edgeTtsPanel.appendChild(edgeVoiceCtrl.el);
+    var bPrevEdge = el('button', 'btn ghost', '试听 Edge 音色');
+    edgeTtsPanel.appendChild(bPrevEdge);
+    cTts.appendChild(edgeTtsPanel);
+
+    /* ---- 火山引擎豆包共享凭证 + ASR 资源 + 音色面板 ---- */
+    var doubaoCredPanel = el('div', '');
+    doubaoCredPanel.id = 'doubaoCredPanel';
+    doubaoCredPanel.appendChild(el('div', 'subhd', '豆包语音（火山引擎 · ASR/TTS 共用凭证）'));
+    doubaoCredPanel.appendChild(mkGuide(
+      '<b>豆包语音凭证获取方式（需实名认证 · 新应用通常含约 20 小时识别 / 2 万字合成体验额度，超出后按量计费）：</b><br>'
+      + '1. 登录火山引擎控制台 <code>console.volcengine.com/speech/app</code> 创建应用；<br>'
+      + '2. 在服务管理按需开通「<b>流式语音识别大模型</b>」与「<b>语音合成大模型（Seed-TTS）</b>」；<br>'
+      + '3. 在应用概览复制 <b>App ID</b> 和 <b>Access Token</b>（若使用统一 API Key，App ID 可留空并将 API Key 填入下方 Token 框）。',
+      false
+    ));
+    var dbApp = mkTextarea('doubao-appid', 'App ID（逗号/换行可填多个主备；若用统一 API Key 可留空）', 1);
+    var dbTok = mkTextarea('doubao-token', 'Access Token 或 X-Api-Key（逗号/换行可填多个主备）', 2);
+    doubaoCredPanel.appendChild(labelWithInput('豆包 App ID（主备列表）', dbApp));
+    doubaoCredPanel.appendChild(labelWithInput('豆包 Access Token / API Key（主备列表）', dbTok));
+
+    var dbAsrSub = el('div', '');
+    dbAsrSub.id = 'doubaoAsrSub';
+    var dbAsrRes = mkInput('text', 'doubao-asr-res', 'volc.seedasr.sauc.duration');
+    dbAsrSub.appendChild(labelWithInput('豆包 ASR Resource-Id', dbAsrRes));
+    dbAsrSub.appendChild(mkChips([
+      { v: 'volc.seedasr.sauc.duration', t: '2.0 小时版（推荐）' },
+      { v: 'volc.bigasr.sauc.duration', t: '1.0 小时版（兼容）' },
+      { v: 'volc.bigasr.auc_turbo', t: '极速录音 REST 版' }
+    ], function (v) { dbAsrRes.value = v; }, 'volc.seedasr.sauc.duration'));
+    doubaoCredPanel.appendChild(dbAsrSub);
+
+    var dbTtsSub = el('div', '');
+    dbTtsSub.id = 'doubaoTtsSub';
+    var dbTtsRes = mkInput('text', 'doubao-tts-res', 'seed-tts-2.0');
+    dbTtsSub.appendChild(labelWithInput('豆包 TTS Resource-Id', dbTtsRes));
+    dbTtsSub.appendChild(mkChips([
+      { v: 'seed-tts-2.0', t: 'Seed-TTS 2.0（uranus 音色）' },
+      { v: 'seed-tts-1.0', t: 'Seed-TTS 1.0（moon/mars 音色）' }
+    ], function (v) { dbTtsRes.value = v; }, 'seed-tts-2.0'));
+    dbTtsSub.appendChild(el('div', 'subhd', '豆包语音音色设置（支持 2.0 / 1.0 音色主备）'));
+    var dbVoiceCtrl = mkVoicePairSelect('doubao-voice', DOUBAO_VOICES, 'zh_female_vv_uranus_bigtts');
+    dbTtsSub.appendChild(dbVoiceCtrl.el);
+    var dbCustomVoice = mkInput('text', 'doubao-custom-voice', '');
+    dbCustomVoice.placeholder = '可选：自定义/复刻音色 ID（如 S_xxx 或 zh_female_xxx，填写后优先覆盖主音色）';
+    dbTtsSub.appendChild(labelWithInput('自定义音色 ID（可选）', dbCustomVoice));
+    doubaoCredPanel.appendChild(dbTtsSub);
+
+    var dbTestRow = el('div', 'row2');
+    dbTestRow.style.marginTop = '8px';
+    var bDbTest = el('button', 'btn ghost', '测试豆包 ASR/TTS');
+    bDbTest.id = 'btnDoubaoTest';
+    var bPrevDb = el('button', 'btn ghost', '试听豆包音色');
+    bPrevDb.id = 'btnPrevDoubao';
+    dbTestRow.appendChild(bDbTest);
+    dbTestRow.appendChild(bPrevDb);
+    doubaoCredPanel.appendChild(dbTestRow);
+    var dbTestOut = el('div', 'hint', '');
+    dbTestOut.id = 'doubaoTestOut';
+    doubaoCredPanel.appendChild(dbTestOut);
+    cTts.appendChild(doubaoCredPanel);
+
+    /* ---- 讯飞共享凭证 + 发音人面板 ---- */
+    var xfCredPanel = el('div', '');
+    xfCredPanel.id = 'xfCredPanel';
+    xfCredPanel.appendChild(el('div', 'subhd', '科大讯飞密钥组（ASR/TTS 共用 · 每行/逗号一组作主备）'));
+    xfCredPanel.appendChild(mkGuide(
+      '<b>讯飞三件套（AppID / APIKey / APISecret）获取方式：</b><br>'
+      + '1. 打开讯飞开放平台 <code>console.xfyun.cn</code> 注册登录后点击「创建新应用」；<br>'
+      + '2. 为同一应用按需开通「<b>语音听写（流式版）</b>」（用于 ASR）或「<b>在线语音合成（流式版）</b>」（用于 TTS，新用户一般含免费体验额度）；<br>'
+      + '3. 在应用概览右侧复制对应的 <b>AppID</b>、<b>APIKey</b>、<b>APISecret</b> 按顺序填入（可填多组逗号/换行作主备）。',
+      false
+    ));
+    var xfApp = mkTextarea('xf-appid', 'AppID（可逗号或换行填多组，第1个为主账号）', 2);
+    var xfKey = mkTextarea('xf-apikey', 'APIKey（与 AppID 按顺序一一对应）', 2);
+    var xfSec = mkTextarea('xf-apisecret', 'APISecret（与 AppID 按顺序一一对应）', 2);
+    xfCredPanel.appendChild(labelWithInput('讯飞 AppID（主备列表）', xfApp));
+    xfCredPanel.appendChild(labelWithInput('讯飞 APIKey（主备列表）', xfKey));
+    xfCredPanel.appendChild(labelWithInput('讯飞 APISecret（主备列表）', xfSec));
+    var bXfTest = el('button', 'btn ghost', '测试讯飞密钥');
+    bXfTest.id = 'btnXfTest';
+    var xfTestOut = el('div', 'hint', '');
+    xfTestOut.id = 'xfTestOut';
+    xfCredPanel.appendChild(bXfTest);
+    xfCredPanel.appendChild(xfTestOut);
+
+    var xfTtsSub = el('div', '');
+    xfTtsSub.id = 'xfTtsSub';
+    xfTtsSub.appendChild(el('div', 'subhd', '讯飞发音人设置（下拉选择 · 支持主备切换）'));
+    var xfVoiceCtrl = mkVoicePairSelect('xf-voice', XF_VOICES, 'xiaoyan');
+    xfTtsSub.appendChild(xfVoiceCtrl.el);
+    var bPrevXf = el('button', 'btn ghost', '试听讯飞音色');
+    xfTtsSub.appendChild(bPrevXf);
+    xfCredPanel.appendChild(xfTtsSub);
+    cTts.appendChild(xfCredPanel);
+
+    var gwActRow = el('div', 'row2');
+    gwActRow.style.marginTop = '14px';
+    var bSave = el('button', 'btn', '保存 ASR 与 TTS 全部配置');
+    bSave.id = 'bGwSave';
+    gwActRow.appendChild(bSave);
+    cTts.appendChild(gwActRow);
+    box.appendChild(cTts);
+
+    /* ===================== 联动显隐与原厂音色锁定 ===================== */
+    function syncAllVoicePanels() {
+      var on = !!gwCb.checked;
+      gwBody.className = 'gwBody' + (on ? ' show' : '');
+      asrClosedHint.style.display = on ? 'none' : '';
+      ttsChainWrap.style.display = on ? '' : 'none';
+      bSave.style.display = on ? '' : 'none';
+
+      var asrActive = asrChainCtrl.getActive();
+      var ttsList = on ? ttsChainCtrl.getActive() : ['local'];
+      if (on && asrActive.length === 0) asrActive = ['unisound'];
+      if (on && ttsList.length === 0) ttsList = ['local'];
+
+      var needSf = on && asrChainCtrl.has('sf_direct');
+      var needDbAsr = on && asrChainCtrl.has('doubao');
+      var needDbTts = on && ttsChainCtrl.has('doubao');
+      var needDb = needDbAsr || needDbTts;
+      var needEdge = on && ttsChainCtrl.has('edge');
+      var needXfAsr = on && asrChainCtrl.has('xf');
+      var needXfTts = on && ttsChainCtrl.has('xf');
+      var needXf = needXfAsr || needXfTts;
+
+      sfWrap.style.display = needSf ? '' : 'none';
+      doubaoCredPanel.style.display = needDb ? '' : 'none';
+      dbAsrSub.style.display = needDbAsr ? '' : 'none';
+      dbTtsSub.style.display = needDbTts ? '' : 'none';
+      bPrevDb.style.display = needDbTts ? '' : 'none';
+      edgeTtsPanel.style.display = needEdge ? '' : 'none';
+      xfCredPanel.style.display = needXf ? '' : 'none';
+      xfTtsSub.style.display = needXfTts ? '' : 'none';
+
+      var primaryTts = ttsList[0] || 'local';
+      var hasLocal = false;
+      for (var i = 0; i < ttsList.length; i++) {
+        if (ttsList[i] === 'local') hasLocal = true;
+      }
+      var lockLocal = on && primaryTts !== 'local';
+      spkSel.disabled = lockLocal;
+      bSpkApply.disabled = lockLocal;
+      speedIn.disabled = lockLocal;
+      pitchIn.disabled = lockLocal;
+      bTts.disabled = lockLocal;
+      localTtsPanel.className = 'localTtsPanel' + (lockLocal ? ' is-disabled' : '');
+
+      if (!on) {
+        gwModeNote.textContent = '关闭时：固定使用「原厂云知声识音」+「原厂离线音色」（仍支持意图决策与 AI 大模型兜底）。';
+        gwModeNote.className = 'hint eff';
+        localLockNote.textContent = '当前未开启自建语音模式，直接由原厂离线音色播报。';
+        localLockNote.className = 'hint eff';
+      } else {
+        gwModeNote.textContent = '自建已开启 · ASR=' + asrActive.join(' → ')
+          + ' ｜ TTS=' + ttsList.join(' → ');
+        gwModeNote.className = 'hint eff';
+        if (!lockLocal) {
+          localLockNote.textContent = '当前首选「原厂离线音色」，切换音色与语速音调立即生效。';
+          localLockNote.className = 'hint eff';
+        } else if (hasLocal) {
+          localLockNote.textContent = '当前首选在线 TTS（' + primaryTts + '），原厂音色切换已禁用（仅作离线兜底及唤醒提示音）。';
+          localLockNote.className = 'hint eff warn';
+        } else {
+          localLockNote.textContent = '当前自建语音模式已完全接管在线 TTS，切换原厂音色不会生效（将「原厂离线音色」调至首位或关闭自建语音后恢复）。';
+          localLockNote.className = 'hint eff warn';
+        }
+      }
+    }
+
+    /* ===================== 初始化加载 ===================== */
     send('voice.speaker.options', {}, function (ok, d) {
       if (!ok || !d || !d.speakers || !d.speakers.length) return;
       var keep = spkSel.value;
@@ -3735,8 +5063,8 @@
         if (cur) {
           spkSel.value = cur;
           spkEff.textContent = d.isDefault
-            ? '当前实际生效：' + (d.label || cur) + '（原厂出厂默认，从未修改过）'
-            : '当前实际生效：' + (d.label || cur);
+            ? '设备当前原厂音色：' + (d.label || cur) + '（出厂默认）'
+            : '设备当前原厂音色：' + (d.label || cur);
           spkEff.className = 'hint eff';
         } else {
           spkEff.textContent = '读不到实际生效值；可先选一项再点「切换音色」';
@@ -3745,140 +5073,6 @@
       });
     }
     loadSpeaker();
-
-    bSpkApply.onclick = function () {
-      bSpkApply.disabled = true;
-      send('voice.speaker.set', { speaker: spkSel.value }, function (ok, d, err) {
-        bSpkApply.disabled = false;
-        if (!ok) {
-          toast('切换失败：' + ((d && d.note) || errText(err, 'voice.speaker.set')));
-          return;
-        }
-        toast((d && d.note) || '已切换');
-        loadSpeaker();
-      });
-    };
-
-    /* ---------- 2. 唤醒灵敏度 ---------- */
-    var sensF = el('div', 'field');
-    sensF.style.marginTop = '15px';
-    sensF.appendChild(el('label', null, '唤醒灵敏度'));
-    var sensSel = mkSelect('wake-sens', WAKE_SENS);
-    /* 老汪存的是 0.0/1.5/3.0/4.5/-1.5，可能是字符串也可能是数，
-     * 统一按数值比较，避免 "3.0" 和 "3" 对不上导致下拉空白。 */
-    var sensCur = parseFloat(CFG['voice.wakeupSens']);
-    if (isNaN(sensCur)) sensCur = 0;
-    for (var si = 0; si < WAKE_SENS.length; si++) {
-      if (parseFloat(WAKE_SENS[si].v) === sensCur) sensSel.value = WAKE_SENS[si].v;
-    }
-    sensF.appendChild(sensSel);
-    c0.appendChild(sensF);
-    c0.appendChild(el('div', 'hint',
-      '唤醒阈值偏移：正数更难唤醒，可抗电视/环境声误唤醒，但小声说话可能叫不应；'
-      + '负数更灵敏。保存后立即生效，重启保持。'));
-    var bSens = el('button', 'btn ghost', '保存唤醒灵敏度');
-    c0.appendChild(bSens);
-
-    /* ---------- 3. 自定义唤醒词 ---------- */
-    var wakeF = el('div', 'field');
-    wakeF.style.marginTop = '15px';
-    wakeF.appendChild(el('label', null, '自定义唤醒词（4-6 个字）'));
-    var wakeIn = mkInput('text', 'wakeWord', '小讯小讯');
-    wakeF.appendChild(wakeIn);
-    c0.appendChild(wakeF);
-
-    /* ★ 当前实际生效值：定稿要求显示"设备真正在用的"，不是我们存的那份。
-     *   ① 总线：原厂云知声引擎每次唤醒都投 type=33554432，
-     *      载荷 {"wakeupWord":"小讯小讯"} —— 引擎自己报的，最可信
-     *   ② 原厂 UserPerferenceUtil（effectiveWakeupword / 主唤醒词 / 唤醒词表） */
-    var wakeEff = effectiveNote(c0, '正在读取设备实际生效值…');
-    var wakeTag = el('div', 'hint', '');
-    c0.appendChild(wakeTag);
-
-    var wRow = el('div', 'row2');
-    var bChk = el('button', 'btn ghost', '校验是否可用');
-    var bWakeSet = el('button', 'btn', '修改唤醒词');
-    wRow.appendChild(bChk);
-    wRow.appendChild(bWakeSet);
-    c0.appendChild(wRow);
-
-    /* ---------- 4. 语速 / 音调（原厂 TTS，不是网关的）---------- */
-    /* 语速/音调并排两列：用 .field2 而不是 .row2 —— row2 是给按钮用的，
-     * 套在输入框上会把输入框压成窄条（已踩到，截图里只有 60px 宽）。 */
-    var speedIn = mkInput('number', 'tts-speed', '70');
-    speedIn.min = '0'; speedIn.max = '100';
-    var pitchIn = mkInput('number', 'tts-pitch', '50');
-    pitchIn.min = '0'; pitchIn.max = '100';
-    var ttF = el('div', 'field2');
-    ttF.style.marginTop = '15px';
-    var sf = el('div', 'field');
-    sf.appendChild(el('label', null, '语速（0-100，默认 70）'));
-    sf.appendChild(speedIn);
-    var pf = el('div', 'field');
-    pf.appendChild(el('label', null, '音调（0-100，默认 50）'));
-    pf.appendChild(pitchIn);
-    ttF.appendChild(sf);
-    ttF.appendChild(pf);
-    c0.appendChild(ttF);
-    c0.appendChild(mkChips([
-      { v: '45,50', t: '慢速清晰 (45/50)' },
-      { v: '70,50', t: '原厂标准 (70/50)' },
-      { v: '85,55', t: '轻快活泼 (85/55)' }
-    ], function (v) {
-      var parts = v.split(',');
-      speedIn.value = parts[0];
-      pitchIn.value = parts[1];
-    }, '70,50'));
-    var bTts = el('button', 'btn ghost', '应用语速/音调');
-    c0.appendChild(bTts);
-
-    /* ---------- 5. 最长识别时长 + 唤醒与休眠 / 麦克风 ---------- */
-    var asrMaxIn = mkInput('number', 'asr-max-sec', '25');
-    asrMaxIn.min = '1'; asrMaxIn.max = '30';
-    asrMaxIn.value = String(CFG['voice.asrMaxDuration'] || 25);
-    c0.appendChild(labelWithInput('最长识别时长（1-30 秒，默认 25）', asrMaxIn));
-    var bAsrMax = el('button', 'btn ghost', '保存识别时长');
-    c0.appendChild(bAsrMax);
-
-    c0.appendChild(el('div', 'subhd', '语音助手、休眠与麦克风'));
-    var assistNote = effectiveNote(c0, '正在读取当前休眠与麦克风状态…');
-    var assistList = el('div', 'actList');
-    var bWakeNow = el('button', 'btn soft', '唤醒');
-    bWakeNow.id = 'btnWakeAssistant';
-    var bDormant = el('button', 'btn ghost', '执行');
-    bDormant.id = 'btnDormantToggle';
-    var bMic = el('button', 'btn danger', '禁用');
-    bMic.id = 'btnMicToggle';
-    assistList.appendChild(mkActionRow('🔊', '唤醒小讯', '立即唤醒音箱语音助手进入聆听', bWakeNow));
-    var rDormant = mkActionRow('🌙', '开始休眠', '让设备进入低功耗休眠（停止语音响应）', bDormant);
-    rDormant.id = 'rowDormant';
-    assistList.appendChild(rDormant);
-    var rMic = mkActionRow('🎙', '禁用麦克风', '临时关闭麦克风拾音（重启后自动恢复）', bMic);
-    rMic.id = 'rowMic';
-    assistList.appendChild(rMic);
-    c0.appendChild(assistList);
-
-    box.appendChild(c0);
-
-    /* ============================================================
-     * 第二区：小爱同学 Lite 集成（独立接管唤醒，与 AI 大模型互不互斥）
-     * ============================================================ */
-    var cXa = el('div', 'card');
-    cXa.id = 'xiaoaiCard';
-    cXa.appendChild(el('div', 'hd', '小爱同学 Lite 集成（独立接管）'));
-    cXa.appendChild(el('div', 'hint',
-      '开启后音箱被唤醒时将直接拉起小爱 Lite（com.xiaomi.xiaoailite）对话，优先级高于自建网关与原厂云知声；与「AI 大模型」互不冲突，关闭即恢复「ASR → 意图决策 → AI 兜底」链路。'));
-    cfgSwitch(cXa, '启用小爱同学接管', 'voice.xiaoaiEnabled');
-    var xiaoaiNote = effectiveNote(cXa, '正在检测设备是否安装小爱 Lite…');
-    var xiaoaiList = el('div', 'actList');
-    var bXiaoaiWake = el('button', 'btn soft', '唤醒');
-    bXiaoaiWake.id = 'btnXiaoaiWake';
-    var bXiaoaiRestart = el('button', 'btn ghost', '重启');
-    bXiaoaiRestart.id = 'btnXiaoaiRestart';
-    xiaoaiList.appendChild(mkActionRow('🎙', '唤醒小爱', '向 com.xiaomi.xiaoailite 发送语音唤醒指令', bXiaoaiWake));
-    xiaoaiList.appendChild(mkActionRow('⟳', '重启小爱服务', '小爱响应异常时可尝试重启服务进程', bXiaoaiRestart));
-    cXa.appendChild(xiaoaiList);
-    box.appendChild(cXa);
 
     send('voice.xiaoai.state', {}, function (ok, xd) {
       if (ok && xd && xd.installed) {
@@ -3889,209 +5083,44 @@
         xiaoaiNote.className = 'hint eff warn';
       }
     });
-    bXiaoaiWake.onclick = function () {
-      send('voice.xiaoai.wake', {}, function (ok, d, err) {
-        toast(ok ? '已发送小爱唤醒指令' : ('操作失败：' + ((d && d.msg) || errText(err, 'voice.xiaoai.wake'))));
-      });
-    };
-    bXiaoaiRestart.onclick = function () {
-      if (!confirm('确认重启小爱同学 Lite 服务？')) return;
-      send('voice.xiaoai.restart', {}, function (ok, d, err) {
-        toast(ok ? '已尝试重启小爱服务' : ('操作失败：' + ((d && d.msg) || errText(err, 'voice.xiaoai.restart'))));
-      });
-    };
-
-    /* ============================================================
-     * 第三区：自建语音网关（参考老汪面板 · 清晰拆解所需 API）
-     * ============================================================ */
-    var c1 = el('div', 'card');
-    c1.appendChild(el('div', 'hd', '自建语音网关（参考老汪方案）'));
-    c1.appendChild(mkGuide(
-      '<b>看不懂需要填哪些项？按模式拆解如下（关掉下方开关则全部不用填）：</b><br>'
-      + '· <b>免网关 · 本机直连</b>：只需填写下方<b>硅基流动 ASR Key</b>，并在「AI 大模型」页配好模型；<b>播报直接使用音箱本地离线音色</b>，无需 Edge/讯飞 TTS。<br>'
-      + '· <b>Docker 容器网关（r1-gateway）</b>：填入局域网容器地址（如 <code>http://192.168.1.12:8090</code>），可选硅基流动或讯飞识别，并使用微软 Edge-TTS（免密钥）或讯飞 TTS 播报。<br>'
-      + '<span style="color:#58D68D">关闭下方开关时仍可保留原厂云知声 ASR + 本地意图决策 + 已配置的 AI 大模型兜底（未配大模型则放行回原厂）。</span>',
-      true
-    ));
-
-    var gwRow = el('div', 'kv');
-    gwRow.appendChild(el('span', null, '自建语音模式'));
-    var swWrap = el('label', 'sw');
-    var gwCb = document.createElement('input');
-    gwCb.type = 'checkbox';
-    gwCb.id = 'gwOn';
-    swWrap.appendChild(gwCb);
-    swWrap.appendChild(el('i'));
-    gwRow.appendChild(swWrap);
-    c1.appendChild(gwRow);
-    c1.appendChild(el('div', 'hint',
-      '开启后由自建网关 / 硅基流动负责语音转文字（不走云知声 ASR）；关闭则使用原厂云知声 ASR，依然经过意图决策器执行本地技能与 AI 大模型兜底。'));
-
-    var gwBody = el('div', 'gwBody');
-    gwBody.id = 'gwBody';
-
-    /* ---- 0. 对话模式选择（容器网关 / 免网关本机直连） ---- */
-    var gwModeSel = mkSelect('gw-mode', [
-      { v: 'gateway', t: '自建语音网关容器（r1-gateway · 完整能力）' },
-      { v: 'direct_ai', t: '免网关 · 本机直连大模型（硅基流动 ASR + AI 大模型页配置）' }
-    ]);
-    gwBody.appendChild(labelWithInput('语音网关运行模式', gwModeSel));
-    var gwModeHint = el('div', 'hint', '');
-    gwBody.appendChild(gwModeHint);
-
-    /* ---- ① 网关地址（仅 gateway 模式必填） ---- */
-    var gwUrlWrap = el('div', '');
-    gwUrlWrap.id = 'gwUrlWrap';
-    gwUrlWrap.appendChild(el('div', 'subhd', '① 网关服务（容器模式必选）'));
-    var gwUrl = mkInput('text', 'gw-url', 'http://192.168.1.12:8090');
-    gwUrlWrap.appendChild(labelWithInput('网关容器地址（r1-gateway）', gwUrl));
-    gwUrlWrap.appendChild(el('div', 'hint',
-      '填局域网部署的 r1-gateway 地址（含 http:// 和端口，如 http://192.168.1.12:8090）；音箱将把麦克风音频 POST 到 /asr、对话发给 /nlu、合成走 /tts。'));
-    gwBody.appendChild(gwUrlWrap);
-
-    /* ---- ② 语音识别 ASR ---- */
-    gwBody.appendChild(el('div', 'subhd', '② 语音识别 ASR（人声转文字）'));
-    var asrSel = mkSelect('asr-model', [
-      { v: 'FunAudioLLM/SenseVoiceSmall', t: '硅基流动 SenseVoiceSmall（默认推荐 · 免费）' },
-      { v: 'TeleAI/TeleSpeechASR', t: '硅基流动 TeleSpeechASR（中文方言增强）' },
-      { v: 'xfyun', t: '仅使用讯飞语音听写（容器网关模式下可用）' }
-    ]);
-    gwBody.appendChild(labelWithInput('ASR 识别模型', asrSel));
-    var sfKey = mkInput('password', 'sf-key', 'sk-...（cloud.siliconflow.cn 获取）');
-    gwBody.appendChild(labelWithInput('硅基流动 API Key（ASR 必填/网关可选）', sfKey));
-    var asrGwGuide = mkGuide(
-      '<b>语音识别说明：</b><br>'
-      + '主力：<b>硅基流动 SenseVoiceSmall</b>（免费，需实名认证）。API Key 获取：<code>cloud.siliconflow.cn</code> 控制台 - API 密钥。<b>留空 = 识别走讯飞备用</b>。<br>'
-      + '备用：<b>讯飞语音听写</b>，与下方语音合成密钥共用一套（同一 AppID，需在讯飞控制台开通「语音听写」服务；新用户礼包最高 50 万次/年 + 每日 500 次）。'
-    );
-    gwBody.appendChild(asrGwGuide);
-    var asrDirectGuide = mkGuide(
-      '<b>免网关 · 本机直连说明：</b><br>'
-      + '本模式直接把四麦录音上传到<b>硅基流动</b>识别，再走本地意图决策 /「AI 大模型」页配置的模型，并用<b>音箱本地离线音色</b>播报回复，<b>无需 Edge-TTS 或讯飞 TTS</b>（已自动隐藏相关选项）。'
-    );
-    asrDirectGuide.style.display = 'none';
-    gwBody.appendChild(asrDirectGuide);
-
-    var crIn = mkSelect('chat-rounds', [
-      { v: '1', t: '1 轮（单次问答结束）' },
-      { v: '3', t: '3 轮' },
-      { v: '5', t: '5 轮（推荐 · 连续追问）' },
-      { v: '10', t: '10 轮' },
-      { v: '20', t: '20 轮（上限）' }
-    ]);
-    var crF = el('div', 'field');
-    crF.style.marginTop = '12px';
-    crF.appendChild(el('label', null, '连续对话轮数（用完自动回到待唤醒状态）'));
-    crF.appendChild(crIn);
-    gwBody.appendChild(crF);
-
-    /* ---- ③ 语音合成 TTS（仅容器网关生效，免网关模式自动隐藏） ---- */
-    var gwTtsWrap = el('div', '');
-    gwTtsWrap.id = 'gwTtsWrap';
-    gwTtsWrap.appendChild(el('div', 'subhd', '③ 语音合成 TTS（仅容器网关模式生效）'));
-    var engSel = mkSelect('tts-engine', [
-      { v: 'edge', t: '微软 Edge-TTS（主力 · 免费免密钥）' },
-      { v: 'xf', t: '科大讯飞在线语音合成（需填下方三件套）' }
-    ]);
-    gwTtsWrap.appendChild(labelWithInput('默认合成引擎', engSel));
-
-    var xfApp = mkInput('text', 'xf-appid', '不用讯飞可留空');
-    gwTtsWrap.appendChild(labelWithInput('讯飞 AppID（备用识别/合成，可选）', xfApp));
-    var xfKey = mkInput('password', 'xf-apikey', '不用讯飞可留空');
-    gwTtsWrap.appendChild(labelWithInput('讯飞 APIKey（可选）', xfKey));
-    var xfSec = mkInput('password', 'xf-apisecret', '不用讯飞可留空');
-    gwTtsWrap.appendChild(labelWithInput('讯飞 APISecret（可选）', xfSec));
-    gwTtsWrap.appendChild(mkGuide(
-      '<b>语音合成与讯飞密钥说明：</b><br>'
-      + '主引擎为<b>微软 Edge-TTS</b>（免费、免配置）。此处填讯飞密钥后，Edge 故障时自动切换讯飞发音人（每日 500 次免费额度），并同时兼作 ASR 备用识别。<br>'
-      + '密钥获取：<code>xfyun.cn</code> 控制台 - 在线语音合成服务页（创建应用并领取免费额度后，若兼作 ASR 备用还需在同一应用开通语音听写）。<b>三项全部留空 = 仅使用 Edge-TTS</b>。'
-    ));
-
-    var edgeSel = mkSelect('edge-voice', EDGE_VOICES);
-    gwTtsWrap.appendChild(labelWithInput('Edge-TTS 音色', edgeSel));
-
-    var xfSel = mkSelect('xf-voice', XF_VOICES);
-    gwTtsWrap.appendChild(labelWithInput('讯飞发音人（备用音色）', xfSel));
-
-    var pRow = el('div', 'row2');
-    var bPrevEdge = el('button', 'btn ghost', '试听 Edge 音色');
-    var bPrevXf = el('button', 'btn ghost', '试听讯飞音色');
-    pRow.appendChild(bPrevEdge);
-    pRow.appendChild(bPrevXf);
-    gwTtsWrap.appendChild(pRow);
-    gwBody.appendChild(gwTtsWrap);
-
-    c1.appendChild(gwBody);
-    box.appendChild(c1);
-
-    /* ---------- 保存与测试 ---------- */
-    var gwActRow = el('div', 'row2');
-    var bSave = el('button', 'btn', '保存全部网关配置');
-    var bGwPing = el('button', 'btn ghost', '测试网关连通');
-    bGwPing.id = 'bGwPing';
-    gwActRow.appendChild(bSave);
-    gwActRow.appendChild(bGwPing);
-    box.appendChild(gwActRow);
-    var gwPingOut = el('div', 'hint', '');
-    box.appendChild(gwPingOut);
-    bGwPing.onclick = function () {
-      bGwPing.disabled = true;
-      gwPingOut.textContent = '正在测试…';
-      send('gateway.ping', { url: gwUrl.value }, function (ok, d, err) {
-        bGwPing.disabled = false;
-        if (!ok) {
-          gwPingOut.textContent = '网关不可达：' + ((d && d.msg) || errText(err, 'gateway.ping'));
-          gwPingOut.className = 'hint eff warn';
-        } else {
-          gwPingOut.textContent = '网关连通正常（' + (d && d.url ? d.url : '') + '）';
-          gwPingOut.className = 'hint eff';
-        }
-      });
-    };
-
-    /* ===================== 装载 ===================== */
-    function applyEngine(e) {
-      STATE.engine = (e === 'xf') ? 'xf' : 'edge';
-      engSel.value = STATE.engine;
-    }
-    engSel.onchange = function () { applyEngine(this.value); };
-
-    function syncGwModeUi(mode) {
-      if (mode !== 'direct_ai') mode = 'gateway';
-      var isGw = (mode === 'gateway');
-      gwModeSel.value = mode;
-      gwUrlWrap.style.display = isGw ? '' : 'none';
-      gwTtsWrap.style.display = isGw ? '' : 'none';
-      bGwPing.style.display = isGw ? '' : 'none';
-      asrGwGuide.style.display = isGw ? '' : 'none';
-      asrDirectGuide.style.display = isGw ? 'none' : '';
-      if (!isGw) {
-        gwPingOut.textContent = '';
-        gwModeHint.textContent = '免部署 Docker 容器：直接使用下方硅基流动 API Key 识别人声，再调用「AI 大模型」页配置的模型对话，并用音箱本地离线音色播报回复。';
-      } else {
-        gwModeHint.textContent = '需在局域网 NAS/PC 运行 r1-gateway 容器，支持完整四麦 ASR + 多模型 + Edge/讯飞 TTS + Home Assistant。';
-      }
-    }
-    gwModeSel.onchange = function () { syncGwModeUi(this.value); };
 
     send('gateway.get', {}, function (ok, g) {
-      if (!ok || !g) return;
+      if (!ok || !g) { syncAllVoicePanels(); return; }
       gwCb.checked = !!g.enabled;
-      gwBody.className = 'gwBody' + (g.enabled ? ' show' : '');
-      syncGwModeUi(g.gw_mode || 'gateway');
-      gwUrl.value = g.gw_url || '';
+      var defAsr = g.asr_chain || 'sf_direct,xf';
+      var defTts = g.tts_chain || (g.tts_engine === 'xf' ? 'xf,edge,local' : 'edge,xf,local');
+      asrChainCtrl.setOrder(defAsr);
+      ttsChainCtrl.setOrder(defTts);
       sfKey.value = g.sf_key || '';
-      if (g.asr_model) asrSel.value = g.asr_model;
+      asrModelIn.value = g.asr_model || 'FunAudioLLM/SenseVoiceSmall';
+      dbApp.value = g.doubao_app_id || '';
+      dbTok.value = g.doubao_token || '';
+      dbAsrRes.value = g.doubao_asr_resource || 'volc.seedasr.sauc.duration';
+      dbTtsRes.value = g.doubao_tts_resource || 'seed-tts-2.0';
+      var dbVoiceVal = g.doubao_voice || 'zh_female_vv_uranus_bigtts';
+      var dbTokens = splitVoiceTokens(dbVoiceVal);
+      var dbFirst = dbTokens.length ? dbTokens[0] : 'zh_female_vv_uranus_bigtts';
+      var isPresetDb = false;
+      for (var dbi = 0; dbi < DOUBAO_VOICES.length; dbi++) {
+        if (DOUBAO_VOICES[dbi].v === dbFirst) { isPresetDb = true; break; }
+      }
+      if (isPresetDb) {
+        dbVoiceCtrl.setValue(dbVoiceVal);
+        dbCustomVoice.value = '';
+      } else {
+        dbVoiceCtrl.setValue(dbVoiceVal);
+        dbCustomVoice.value = dbFirst;
+      }
       xfApp.value = g.app_id || '';
       xfKey.value = g.api_key || '';
       xfSec.value = g.api_secret || '';
       crIn.value = String(g.chat_rounds == null ? 5 : g.chat_rounds);
-      edgeSel.value = normEdgeVoice(g.edge_voice);
-      xfSel.value = g.xf_voice || '';
-      applyEngine(g.tts_engine || 'edge');
+      edgeVoiceCtrl.setValue(g.edge_voice || 'zh-CN-XiaoxiaoNeural');
+      xfVoiceCtrl.setValue(g.xf_voice || 'xiaoyan');
+      syncAllVoicePanels();
     });
+    syncAllVoicePanels();
 
-    /* 语速/音调：老汪默认 70 / 50，存在通用配置里 */
     if (CFG['voice.ttsSpeed'] != null && CFG['voice.ttsSpeed'] !== '1.0') {
       speedIn.value = String(CFG['voice.ttsSpeed']);
     } else {
@@ -4100,7 +5129,7 @@
     if (CFG['voice.ttsPitch'] != null) pitchIn.value = String(CFG['voice.ttsPitch']);
     if (wakeIn.value === '' && CFG['voice.wakeupWord']) wakeIn.value = CFG['voice.wakeupWord'];
 
-    /* ===================== 交互：原厂区 ===================== */
+    /* ===================== 交互：原厂硬件 & 音色 & 小爱 ===================== */
     function loadWake() {
       send('voice.wakeup.get', {}, function (ok, d) {
         if (!ok || !d) {
@@ -4111,8 +5140,6 @@
         var actual = d.actual || '';
         var saved = d.saved || '';
         if (!saved && wakeIn.value === '' && actual) wakeIn.value = actual;
-        /* 读不到就不再写"读取不到"——设备没改过唤醒词时用的就是原厂默认值，
-         * 后端已经回填 FACTORY_DEFAULT_WAKEUP 并标 isDefault，这里按来源给措辞。 */
         var mis = saved && saved !== actual;
         var srcTxt = d.source === 'bus' ? '原厂引擎上报'
                    : d.source === 'device' ? '原厂固件配置'
@@ -4131,8 +5158,7 @@
     loadWake();
 
     bSens.onclick = function () {
-      saveCfg({ 'voice.wakeupSens': sensSel.value },
-        '唤醒灵敏度已保存');
+      saveCfg({ 'voice.wakeupSens': sensSel.value }, '唤醒灵敏度已保存');
     };
 
     bChk.onclick = function () {
@@ -4152,13 +5178,24 @@
 
     bWakeSet.onclick = function () {
       var w = (wakeIn.value || '').replace(/\s/g, '');
-      /* 老汪的校验是 4-6 个字，原厂 isWakeupWordValid 更严；
-       * 先按老汪这条底线拦一次，给出和参考固件一致的提示。 */
       if (w.length < 4 || w.length > 6) { toast('唤醒词需 4-6 个字'); return; }
       send('voice.wakeup.set', { word: w }, function (ok, d, err) {
         if (!ok) { toast('修改失败：' + ((d && d.msg) || errText(err, 'voice.wakeup.set'))); return; }
         toast(d && d.applied ? '唤醒词已修改' : '已保存（引擎未接受，见提示）');
         loadWake();
+      });
+    };
+
+    bSpkApply.onclick = function () {
+      bSpkApply.disabled = true;
+      send('voice.speaker.set', { speaker: spkSel.value }, function (ok, d, err) {
+        syncAllVoicePanels();
+        if (!ok) {
+          toast('切换失败：' + ((d && d.note) || errText(err, 'voice.speaker.set')));
+          return;
+        }
+        toast((d && d.note) || '已切换');
+        loadSpeaker();
       });
     };
 
@@ -4255,79 +5292,176 @@
       });
     };
 
-    /* ===================== 交互：网关区 ===================== */
+    bXiaoaiWake.onclick = function () {
+      send('voice.xiaoai.wake', {}, function (ok, d, err) {
+        toast(ok ? '已发送小爱唤醒指令' : ('操作失败：' + ((d && d.msg) || errText(err, 'voice.xiaoai.wake'))));
+      });
+    };
+    bXiaoaiRestart.onclick = function () {
+      if (!confirm('确认重启小爱同学 Lite 服务？')) return;
+      send('voice.xiaoai.restart', {}, function (ok, d, err) {
+        toast(ok ? '已尝试重启小爱服务' : ('操作失败：' + ((d && d.msg) || errText(err, 'voice.xiaoai.restart'))));
+      });
+    };
+
+    /* ===================== 交互：ASR & TTS 自建管道 ===================== */
+    function effectiveDoubaoVoiceCsv() {
+      var custom = (dbCustomVoice.value || '').replace(/^\s+|\s+$/g, '');
+      var base = dbVoiceCtrl.getValue();
+      if (!custom) return base;
+      var arr = splitVoiceTokens(base);
+      var merged = [custom];
+      for (var j = 0; j < arr.length; j++) {
+        if (arr[j] && arr[j] !== custom) merged.push(arr[j]);
+      }
+      return merged.join(',');
+    }
+
+    function effectiveDoubaoPrimaryVoice() {
+      var custom = (dbCustomVoice.value || '').replace(/^\s+|\s+$/g, '');
+      return custom || dbVoiceCtrl.getPrimary();
+    }
+
+    function buildGatewayPayload() {
+      var asrArr = asrChainCtrl.getActive();
+      var ttsArr = ttsChainCtrl.getActive();
+      if (asrArr.length === 0) asrArr = ['unisound'];
+      if (ttsArr.length === 0) ttsArr = ['local'];
+      var onlineTts = 'edge';
+      for (var i = 0; i < ttsArr.length; i++) {
+        if (ttsArr[i] === 'doubao' || ttsArr[i] === 'edge' || ttsArr[i] === 'xf') {
+          onlineTts = ttsArr[i];
+          break;
+        }
+      }
+      return {
+        gw_mode: 'direct_ai',
+        asr_chain: asrArr.join(','),
+        tts_chain: ttsArr.join(','),
+        sf_key: sfKey.value,
+        asr_model: asrModelIn.value || 'FunAudioLLM/SenseVoiceSmall',
+        doubao_app_id: dbApp.value,
+        doubao_token: dbTok.value,
+        doubao_voice: effectiveDoubaoVoiceCsv(),
+        doubao_asr_resource: dbAsrRes.value || 'volc.seedasr.sauc.duration',
+        doubao_tts_resource: dbTtsRes.value || 'seed-tts-2.0',
+        app_id: xfApp.value,
+        api_key: xfKey.value,
+        api_secret: xfSec.value,
+        edge_voice: edgeVoiceCtrl.getValue(),
+        xf_voice: xfVoiceCtrl.getValue(),
+        tts_engine: onlineTts,
+        chat_rounds: parseInt(crIn.value, 10) || 5
+      };
+    }
+
     gwCb.onchange = function () {
       var want = this.checked;
       var self = this;
-      send('gateway.toggle', { on: want, gw_mode: gwModeSel.value || 'gateway' }, function (ok, d, err) {
-        if (!ok) {
-          self.checked = false;
-          gwBody.className = 'gwBody';
-          if (err === 'E_NO_URL' || (d && d.needUrl)) {
-            toast('请先填写网关地址再开启');
-            gwBody.className = 'gwBody show';
-          } else {
+      var payload = buildGatewayPayload();
+      send('gateway.set', payload, function () {
+        send('gateway.toggle', {
+          on: want,
+          gw_mode: payload.gw_mode,
+          asr_chain: payload.asr_chain,
+          tts_chain: payload.tts_chain
+        }, function (ok, d, err) {
+          if (!ok) {
+            self.checked = false;
+            syncAllVoicePanels();
             toast('切换失败：' + errText(err, 'gateway.toggle'));
+            return;
           }
-          return;
-        }
-        gwBody.className = 'gwBody' + (d.on ? ' show' : '');
-        self.checked = !!d.on;
-        toast(d.on ? '自建语音模式:已开启' : '自建语音模式:已关闭');
+          self.checked = !!d.on;
+          syncAllVoicePanels();
+          toast(d.on ? '自建语音模式：已开启' : '自建语音模式：已关闭');
+        });
       });
     };
 
     bSave.onclick = function () {
-      var body = {
-        gw_mode: gwModeSel.value || 'gateway',
-        gw_url: gwUrl.value,
-        sf_key: sfKey.value,
-        asr_model: asrSel.value,
-        app_id: xfApp.value,
-        api_key: xfKey.value,
-        api_secret: xfSec.value,
-        edge_voice: edgeSel.value || 'zh-CN-XiaoxiaoNeural',
-        xf_voice: xfSel.value,
-        tts_engine: engSel.value || STATE.engine,
-        chat_rounds: parseInt(crIn.value, 10) || 5
-      };
+      var body = buildGatewayPayload();
       send('gateway.set', body, function (ok, d, err) {
-        if (!ok) { toast('保存失败：' + errText(err, 'gateway.set')); return; }
+        if (!ok) { toast('保存失败：' + ((d && d.msg) || errText(err, 'gateway.set'))); return; }
         send('voice.tone.set', {
-          edgeVoice: edgeSel.value || 'zh-CN-XiaoxiaoNeural',
-          xfVoice: xfSel.value,
-          engine: STATE.engine
+          edgeVoice: body.edge_voice,
+          xfVoice: body.xf_voice,
+          doubaoVoice: body.doubao_voice,
+          engine: body.tts_engine
         }, function () { });
         loadConfig();
-        toast('配置已保存');
+        syncAllVoicePanels();
+        toast('ASR 与 TTS 配置已保存');
       });
     };
 
-    bPrevEdge.onclick = function () {
-      preview('edge', edgeSel.value || 'zh-CN-XiaoxiaoNeural', bPrevEdge);
+    bPrevDb.onclick = function () {
+      preview('doubao', effectiveDoubaoPrimaryVoice(), bPrevDb);
     };
-    bPrevXf.onclick = function () { preview('xf', xfSel.value, bPrevXf); };
+    bDbTest.onclick = function () {
+      runCredTest(bDbTest, dbTestOut, 'voice.doubao.test', function () {
+        return {
+          doubao_app_id: dbApp.value,
+          doubao_token: dbTok.value,
+          doubao_voice: effectiveDoubaoPrimaryVoice(),
+          doubao_asr_resource: dbAsrRes.value || 'volc.seedasr.sauc.duration',
+          doubao_tts_resource: dbTtsRes.value || 'seed-tts-2.0',
+          check_asr: asrChainCtrl.has('doubao'),
+          check_tts: ttsChainCtrl.has('doubao')
+        };
+      }, function (d) {
+        return '豆包验证可用：' + (d.note || '通过') + '（' + (d.latencyMs || 0) + 'ms）';
+      });
+    };
+    bPrevEdge.onclick = function () {
+      preview('edge', edgeVoiceCtrl.getPrimary(), bPrevEdge);
+    };
+    bPrevXf.onclick = function () {
+      preview('xf', xfVoiceCtrl.getPrimary(), bPrevXf);
+    };
+    bSfTest.onclick = function () {
+      runCredTest(bSfTest, sfTestOut, 'voice.sf.test', function () {
+        return { sf_key: sfKey.value, asr_model: asrModelIn.value || 'FunAudioLLM/SenseVoiceSmall' };
+      }, function (d) {
+        return (d.note || '硅基流动 Key 验证可用') + '（' + (d.latencyMs || 0) + 'ms）';
+      });
+    };
+    bXfTest.onclick = function () {
+      runCredTest(bXfTest, xfTestOut, 'voice.xf.test', function () {
+        return {
+          app_id: xfApp.value,
+          api_key: xfKey.value,
+          api_secret: xfSec.value,
+          xf_voice: xfVoiceCtrl.getPrimary(),
+          check_asr: asrChainCtrl.has('xf'),
+          check_tts: ttsChainCtrl.has('xf')
+        };
+      }, function (d) {
+        return '讯飞密钥验证可用：' + (d.note || '通过') + '（' + (d.latencyMs || 0) + 'ms）';
+      });
+    };
 
     function preview(engine, voice, btn) {
-      var u = (gwUrl.value || '').trim();
-      if (!u) { toast('请先填写「网关地址 URL」'); return; }
       var old = btn.textContent;
       btn.textContent = '合成中…';
       btn.disabled = true;
       send('voice.tts.preview', {
         engine: engine,
         voice: voice,
-        url: u,
         sf_key: sfKey.value,
+        doubao_app_id: dbApp.value,
+        doubao_token: dbTok.value,
+        doubao_voice: effectiveDoubaoVoiceCsv(),
+        doubao_tts_resource: dbTtsRes.value || 'seed-tts-2.0',
         app_id: xfApp.value,
         api_key: xfKey.value,
         api_secret: xfSec.value,
-        edge_voice: edgeSel.value || 'zh-CN-XiaoxiaoNeural',
-        xf_voice: xfSel.value
+        edge_voice: edgeVoiceCtrl.getValue(),
+        xf_voice: xfVoiceCtrl.getValue()
       }, function (ok, d, err) {
         btn.textContent = old;
         btn.disabled = false;
-        if (!ok) { toast('试听失败：' + errText(err, 'voice.tts.preview')); return; }
+        if (!ok) { toast('试听失败：' + ((d && d.msg) || errText(err, 'voice.tts.preview'))); return; }
         toast('试听播放完成');
       });
     }
@@ -4365,7 +5499,7 @@
     var c1 = el('div', 'card');
     c1.appendChild(el('div', 'hd', '基础'));
     var kv = el('div', 'kv');
-    kv.appendChild(el('span', null, '灯光开关'));
+    kv.appendChild(el('span', null, '音乐氛围灯开关'));
     var sw = el('label', 'sw');
     var cb = document.createElement('input');
     cb.type = 'checkbox';
@@ -4374,6 +5508,33 @@
     sw.appendChild(el('i'));
     kv.appendChild(sw);
     c1.appendChild(kv);
+
+    var moDefault = CFG['light.musicOnly'] !== false && CFG['light.musicOnly'] !== 'false' && CFG['light.musicOnly'] !== 0 && CFG['light.musicOnly'] !== '0';
+    var moSw = mkSwitch('lightMusicOnly', moDefault);
+    var moRow = el('div', 'kv');
+    moRow.appendChild(el('span', null, '仅播放音乐时亮起（原厂逻辑）'));
+    moRow.appendChild(moSw.wrap);
+    c1.appendChild(moRow);
+
+    var lightStatusHint = el('div', 'hint', '开启「仅播放音乐时亮起」后，仅在音箱播放音乐时点亮底部 15 颗氛围灯；暂停、停止、待机及唤醒拾音期间自动熄灭，不干扰顶部拾音/状态白灯。');
+    c1.appendChild(lightStatusHint);
+
+    function refreshLightHint(st) {
+      if (!st) return;
+      cb.checked = !!st.powered;
+      var only = !(st.musicOnly === false);
+      moSw.input.checked = only;
+      if (!st.powered) {
+        lightStatusHint.textContent = '当前氛围灯已关闭。开启「仅播放音乐时亮起」后，仅在播放音乐期间点亮底部 15 颗氛围灯，不影响顶部拾音灯。';
+      } else if (only) {
+        lightStatusHint.textContent = st.musicPlaying
+          ? '状态：已开启 · 原厂音乐联动模式（正在随音乐点亮底部氛围灯）'
+          : '状态：已开启 · 原厂音乐联动模式（等待播放音乐时自动亮起，当前暂停/待机保持熄灭）';
+      } else {
+        lightStatusHint.textContent = '状态：已开启 · 常亮模式（底部氛围灯持续点亮，不随播放状态熄灭）';
+      }
+    }
+
     cb.onchange = function () {
       var on = this.checked;
       var self = this;
@@ -4381,19 +5542,35 @@
       send('light.power', { on: on }, function (ok, d, err) {
         self.disabled = false;
         if (!ok) {
-          // 以设备真实状态回弹，不骗人
           send('light.state', {}, function (ok2, st) {
-            self.checked = !!(ok2 && st && st.powered);
+            if (ok2 && st) refreshLightHint(st);
             toast('灯光切换失败：' + errText(err, 'light.power'));
           });
           return;
         }
-        toast(on ? '灯光已开启' : '灯光已关闭');
+        refreshLightHint(d);
+        var only = d ? !(d.musicOnly === false) : moSw.isOn();
+        toast(on
+          ? (only && !(d && d.musicPlaying) ? '音乐氛围灯已启用（播放音乐时自动亮起）' : '灯光已开启')
+          : '灯光已关闭');
       });
     };
-    // 进页面时同步真实开关态
+
+    moSw.input.onchange = function () {
+      var val = !!this.checked;
+      send('light.musicOnly', { on: val }, function (ok, d, err) {
+        if (!ok) {
+          toast('联动模式切换失败：' + errText(err, 'light.musicOnly'));
+          return;
+        }
+        refreshLightHint(d);
+        saveCfg({ 'light.musicOnly': val }, val ? '已设为原厂音乐联动模式（仅播音乐时亮起）' : '已设为常亮模式');
+      });
+    };
+
+    // 进页面时同步真实开关态与联动模式
     send('light.state', {}, function (ok, st) {
-      if (ok && st) cb.checked = !!st.powered;
+      if (ok && st) refreshLightHint(st);
     });
     var scSw = mkSwitch('lightScale', CFG['light.scale'] === 1 || CFG['light.scale'] === '1' || CFG['light.scale'] === true);
     var scRow = el('div', 'kv');
@@ -4409,15 +5586,56 @@
     };
     box.appendChild(c1);
 
+    var cVol = el('div', 'card');
+    cVol.appendChild(el('div', 'hd', '独立闹钟音量'));
+    var avInit = Number(CFG['alarm.volume']);
+    if (isNaN(avInit)) avInit = 60;
+    var avRow = el('div', 'kv');
+    var avLbl = el('span', null, avInit <= 0 ? '跟随当前媒体音量 (0%)' : ('闹钟响铃独立音量：' + avInit + '%'));
+    avRow.appendChild(avLbl);
+    cVol.appendChild(avRow);
+    var avRange = document.createElement('input');
+    avRange.type = 'range';
+    avRange.min = '0';
+    avRange.max = '100';
+    avRange.step = '5';
+    avRange.value = String(avInit);
+    avRange.style.width = '100%';
+    avRange.style.margin = '8px 0';
+    avRange.oninput = function () {
+      var v = parseInt(avRange.value, 10) || 0;
+      avLbl.textContent = v <= 0 ? '跟随当前媒体音量 (0%)' : ('闹钟响铃独立音量：' + v + '%');
+    };
+    cVol.appendChild(avRange);
+    cVol.appendChild(mkChips([
+      { v: '0', t: '0% 跟随当前' },
+      { v: '35', t: '35% 轻柔' },
+      { v: '60', t: '60% 适中' },
+      { v: '85', t: '85% 响亮' }
+    ], function (v) {
+      avRange.value = v;
+      avRange.oninput();
+    }, String(avInit)));
+    cVol.appendChild(el('div', 'hint', '由于 R1 系统限制，闹钟响铃复用媒体通道。设大于 0 后，响铃瞬间自动切到此处独立音量，关闭或播完后自动恢复原先听歌音量。'));
+    var avSaveBtn = el('button', 'btn ghost', '保存独立闹钟音量');
+    avSaveBtn.onclick = function () {
+      var v = parseInt(avRange.value, 10) || 0;
+      send('alarm.vol', { volume: v }, function () {
+        saveCfg({ 'alarm.volume': v }, v <= 0 ? '闹钟音量已设为跟随当前音量' : ('独立闹钟音量已设为 ' + v + '%'));
+      });
+    };
+    cVol.appendChild(avSaveBtn);
+    box.appendChild(cVol);
+
     var c2 = el('div', 'card');
-    c2.appendChild(el('div', 'hd', '效果与颜色'));
+    c2.appendChild(el('div', 'hd', '音乐灯效与颜色'));
     cfgSelect(c2, '灯光效果', 'light.effect', [
       { v: 'mono', t: '单色常亮 (mono)' },
       { v: 'off', t: '关闭灯光 (off)' },
-      { v: 'rainbow', t: '七彩呼吸 (rainbow · 需扩展支持)' },
-      { v: 'rotate', t: '旋转流光 (rotate · 需扩展支持)' },
-      { v: 'pulse', t: '音乐律动 (pulse · 需扩展支持)' }
-    ], '注：R1 原厂底包仅实现了单色与开关；动态效果未支持时会提示不可用。');
+      { v: 'rainbow', t: '七彩流光 (rainbow)' },
+      { v: 'rotate', t: '旋转流光 (rotate)' },
+      { v: 'pulse', t: '音乐律动 (pulse)' }
+    ], '注：所有效果均作用于底部 15 颗 RGB 氛围灯；不干扰顶部 24 颗唤醒/拾音白灯。');
     var brIn = cfgField(c2, '亮度（0-100）', 'light.brightness', '0 为最暗，100 为最亮');
     c2.appendChild(mkChips([
       { v: '20', t: '20% 夜灯' },
@@ -4475,17 +5693,105 @@
         // 开关跟着效果走，避免"灯灭了但开关还显示开着"
         var sw = document.getElementById('lightOn');
         if (sw) sw.checked = !isOff;
+        refreshLightHint(d);
+        var only = d ? !(d.musicOnly === false) : moSw.isOn();
         // 存下参数，下次进来还是这套
         saveCfg({
+          'light.enabled': !isOff,
+          'light.musicOnly': only,
           'light.effect': effect,
           'light.color': color,
           'light.brightness': $('c_light_brightness').value,
           'light.speed': $('c_light_speed').value,
           'light.scale': scSw.isOn() ? 1 : 0
-        }, isOff ? '灯光已关闭' : '灯光已应用');
+        }, isOff ? '灯光已关闭' : (only && !(d && d.musicPlaying) ? '灯效已保存（播放音乐时自动亮起）' : '灯光已应用'));
       });
     };
     box.appendChild(b);
+
+    var cNight = el('div', 'card');
+    cNight.appendChild(el('div', 'hd', '纯夜灯模式'));
+    var nlDefault = CFG['light.night.enabled'] === true || CFG['light.night.enabled'] === 'true';
+    var nlSw = mkSwitch('lightNightOn', nlDefault);
+    var nlRow = el('div', 'kv');
+    nlRow.appendChild(el('span', null, '开启纯夜灯（柔和常亮 · 屏蔽唤醒刺眼白灯）'));
+    nlRow.appendChild(nlSw.wrap);
+    cNight.appendChild(nlRow);
+    cNight.appendChild(el('div', 'hint', '开启后将按下方区域与低亮度柔和常亮，同时抑制播放音乐联动灯效与语音唤醒/加载灯，也可语音说「开夜灯 / 关夜灯 / 夜灯调成暖橙」。'));
+
+    var nlPart = mkSelect('c_light_night_part', [
+      { v: 'both', t: '上下全部灯环' },
+      { v: 'bottom', t: '仅底部 15 颗氛围灯' },
+      { v: 'top', t: '仅顶部 24 颗白灯环' }
+    ]);
+    nlPart.value = String(CFG['light.night.part'] || 'both');
+    cNight.appendChild(labelWithInput('亮灯区域', nlPart));
+
+    var nlBri = mkInput('text', 'c_light_night_brightness', '0-100，默认 30');
+    nlBri.value = String(CFG['light.night.brightness'] != null ? CFG['light.night.brightness'] : '30');
+    cNight.appendChild(labelWithInput('夜灯亮度（0-100）', nlBri));
+    cNight.appendChild(mkChips([
+      { v: '10', t: '10% 微光' },
+      { v: '25', t: '25% 柔和' },
+      { v: '45', t: '45% 温和' },
+      { v: '70', t: '70% 较亮' }
+    ], function (v) { nlBri.value = v; }, String(nlBri.value)));
+
+    var nlCol = mkInput('text', 'c_light_night_color', '#FF8C1A');
+    nlCol.value = String(CFG['light.night.color'] || '#FF8C1A');
+    cNight.appendChild(labelWithInput('夜灯颜色（#RRGGBB）', nlCol));
+    cNight.appendChild(mkChips([
+      { v: '#FF8C1A', t: '暖橙' },
+      { v: '#FFB84D', t: '暖黄' },
+      { v: '#FFF0D4', t: '暖白' },
+      { v: '#4C8DFF', t: '柔蓝' }
+    ], function (v) { nlCol.value = v; }, String(nlCol.value).toUpperCase()));
+
+    function pushNightConfig(enOverride, toastMsg) {
+      var en = (enOverride !== undefined) ? !!enOverride : nlSw.isOn();
+      var partVal = nlPart.value || 'both';
+      var colVal = (nlCol.value || '#FF8C1A').trim();
+      var briVal = parseInt(nlBri.value, 10);
+      if (isNaN(briVal)) briVal = 30;
+      send('light.night.set', {
+        enabled: en,
+        part: partVal,
+        color: colVal,
+        brightness: briVal
+      }, function (ok, d, err) {
+        if (!ok) {
+          toast('夜灯设置失败：' + errText(err, 'light.night.set'));
+          return;
+        }
+        if (d && d.night) {
+          nlSw.input.checked = !!d.night.enabled;
+          if (d.night.part) nlPart.value = d.night.part;
+          if (d.night.color) nlCol.value = d.night.color;
+          if (d.night.brightness !== undefined) nlBri.value = String(d.night.brightness);
+        }
+        refreshLightHint(d);
+        toast(toastMsg || (en ? '纯夜灯模式已开启' : '纯夜灯模式已关闭'));
+      });
+    }
+
+    nlSw.input.onchange = function () {
+      pushNightConfig(!!this.checked, this.checked ? '纯夜灯模式已开启' : '已关闭纯夜灯，恢复普通灯效');
+    };
+    var nlApply = el('button', 'btn ghost', '保存并应用夜灯参数');
+    nlApply.onclick = function () {
+      pushNightConfig(nlSw.isOn(), '夜灯参数已应用');
+    };
+    cNight.appendChild(nlApply);
+    box.appendChild(cNight);
+
+    send('light.night.state', {}, function (ok, st) {
+      if (ok && st && st.night) {
+        nlSw.input.checked = !!st.night.enabled;
+        if (st.night.part) nlPart.value = st.night.part;
+        if (st.night.color) nlCol.value = st.night.color;
+        if (st.night.brightness !== undefined) nlBri.value = String(st.night.brightness);
+      }
+    });
   }
 
   function pageCast(box) {
@@ -4662,6 +5968,47 @@
     c1.appendChild(actRow);
     box.appendChild(c1);
 
+    var cVol = el('div', 'card');
+    cVol.appendChild(el('div', 'hd', '独立闹钟音量'));
+    var avInit = Number(CFG['alarm.volume']);
+    if (isNaN(avInit)) avInit = 60;
+    var avRow = el('div', 'kv');
+    var avLbl = el('span', null, avInit <= 0 ? '跟随当前媒体音量 (0%)' : ('闹钟响铃独立音量：' + avInit + '%'));
+    avRow.appendChild(avLbl);
+    cVol.appendChild(avRow);
+    var avRange = document.createElement('input');
+    avRange.type = 'range';
+    avRange.min = '0';
+    avRange.max = '100';
+    avRange.step = '5';
+    avRange.value = String(avInit);
+    avRange.style.width = '100%';
+    avRange.style.margin = '8px 0';
+    avRange.oninput = function () {
+      var v = parseInt(avRange.value, 10) || 0;
+      avLbl.textContent = v <= 0 ? '跟随当前媒体音量 (0%)' : ('闹钟响铃独立音量：' + v + '%');
+    };
+    cVol.appendChild(avRange);
+    cVol.appendChild(mkChips([
+      { v: '0', t: '0% 跟随当前' },
+      { v: '35', t: '35% 轻柔' },
+      { v: '60', t: '60% 适中' },
+      { v: '85', t: '85% 响亮' }
+    ], function (v) {
+      avRange.value = v;
+      avRange.oninput();
+    }, String(avInit)));
+    cVol.appendChild(el('div', 'hint', '由于 R1 系统限制，闹钟响铃复用媒体通道。设大于 0 后，响铃瞬间自动切到此处独立音量，关闭或播完后自动恢复原先听歌音量。'));
+    var avSaveBtn = el('button', 'btn ghost', '保存独立闹钟音量');
+    avSaveBtn.onclick = function () {
+      var v = parseInt(avRange.value, 10) || 0;
+      send('alarm.vol', { volume: v }, function () {
+        saveCfg({ 'alarm.volume': v }, v <= 0 ? '闹钟音量已设为跟随当前音量' : ('独立闹钟音量已设为 ' + v + '%'));
+      });
+    };
+    cVol.appendChild(avSaveBtn);
+    box.appendChild(cVol);
+
     var c2 = el('div', 'card');
     c2.appendChild(el('div', 'hd', '闹钟列表'));
     box.appendChild(c2);
@@ -4708,6 +6055,10 @@
 
     function loadAlarms() {
       send('alarm.list', {}, function (ok, d) {
+        if (ok && d && d.volume !== undefined) {
+          avRange.value = String(d.volume);
+          avRange.oninput();
+        }
         renderAlarms(ok && d ? d.alarms : []);
       });
     }

@@ -11,6 +11,7 @@ import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.util.Calendar;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 闹钟与定时（device 侧常驻守护实现，兼容 Janus 无静态 Receiver 约束）。
@@ -25,6 +26,10 @@ final class AlarmBridge {
     private static volatile Object appCtx;
     private static volatile boolean started = false;
     private static volatile boolean ringing = false;
+    private static volatile int alarmVolume = 60; // 0=跟随当前音乐音量, 1-100=响铃独立音量(%)
+    private static volatile int savedMusicVol = -1;
+    private static volatile boolean volGuarded = false;
+    private static final AtomicLong RING_SEQ = new AtomicLong(0L);
     private static final JSONArray list = new JSONArray();
     private static final Object LOCK = new Object();
 
@@ -52,10 +57,77 @@ final class AlarmBridge {
         t.start();
     }
 
+    static int getAlarmVolume() { return alarmVolume; }
+
+    static void setAlarmVolume(int pct) {
+        if (pct < 0) pct = 0;
+        if (pct > 100) pct = 100;
+        alarmVolume = pct;
+    }
+
+    private static Object getAudioManager() {
+        Object ctx = appCtx;
+        if (ctx == null) ctx = DevCfg.appContextRef();
+        if (ctx == null) return null;
+        try {
+            return ctx.getClass().getMethod("getSystemService", String.class).invoke(ctx, "audio");
+        } catch (Throwable ignore) {
+            return null;
+        }
+    }
+
+    static synchronized void guardVolume() {
+        int pct = alarmVolume;
+        if (pct <= 0) return;
+        Object am = getAudioManager();
+        if (am == null) return;
+        try {
+            final int streamMusic = 3; // AudioManager.STREAM_MUSIC
+            int max = ((Number) am.getClass().getMethod("getStreamMaxVolume", int.class)
+                    .invoke(am, Integer.valueOf(streamMusic))).intValue();
+            if (max <= 0) return;
+            if (!volGuarded) {
+                int cur = ((Number) am.getClass().getMethod("getStreamVolume", int.class)
+                        .invoke(am, Integer.valueOf(streamMusic))).intValue();
+                savedMusicVol = cur;
+                volGuarded = true;
+            }
+            int target = Math.max(1, Math.min(max, Math.round(pct * max / 100f)));
+            am.getClass().getMethod("setStreamVolume", int.class, int.class, int.class)
+                    .invoke(am, Integer.valueOf(streamMusic), Integer.valueOf(target), Integer.valueOf(0));
+            L.i("[alarm] 独立闹钟音量已守护: " + pct + "% -> " + target + "/" + max + " (原音量=" + savedMusicVol + ")");
+        } catch (Throwable t) {
+            L.w("[alarm] 守护闹钟音量失败: " + t.getMessage());
+        }
+    }
+
+    static synchronized void restoreVolume() {
+        if (!volGuarded) return;
+        int prev = savedMusicVol;
+        savedMusicVol = -1;
+        volGuarded = false;
+        if (prev < 0) return;
+        Object am = getAudioManager();
+        if (am == null) return;
+        try {
+            final int streamMusic = 3; // AudioManager.STREAM_MUSIC
+            int max = ((Number) am.getClass().getMethod("getStreamMaxVolume", int.class)
+                    .invoke(am, Integer.valueOf(streamMusic))).intValue();
+            int clamped = Math.max(0, Math.min(max, prev));
+            am.getClass().getMethod("setStreamVolume", int.class, int.class, int.class)
+                    .invoke(am, Integer.valueOf(streamMusic), Integer.valueOf(clamped), Integer.valueOf(0));
+            L.i("[alarm] 已恢复媒体音量: " + clamped + "/" + max);
+        } catch (Throwable t) {
+            L.w("[alarm] 恢复媒体音量失败: " + t.getMessage());
+        }
+    }
+
     static boolean isRinging() { return ringing; }
 
     static void dismiss() {
+        RING_SEQ.incrementAndGet();
         ringing = false;
+        restoreVolume();
         new Thread(new Runnable() {
             @Override
             public void run() {
@@ -70,6 +142,7 @@ final class AlarmBridge {
             JSONObject d = J.obj();
             J.put(d, "alarms", copyList());
             J.put(d, "ringing", Boolean.valueOf(ringing));
+            J.put(d, "volume", Integer.valueOf(alarmVolume));
             return J.ok("", d);
         }
         if ("add".equals(action)) {
@@ -152,6 +225,18 @@ final class AlarmBridge {
             fireRing(args.optString("label", "闹钟测试"), args.optString("query", ""));
             JSONObject d = J.obj();
             J.put(d, "ringing", Boolean.TRUE);
+            J.put(d, "volume", Integer.valueOf(alarmVolume));
+            return J.ok("", d);
+        }
+        if ("vol".equals(action) || "volume".equals(action)) {
+            if (args.has("volume") || args.has("value")) {
+                int v = args.has("volume") ? args.optInt("volume", alarmVolume) : args.optInt("value", alarmVolume);
+                setAlarmVolume(v);
+                Object c = appCtx != null ? appCtx : DevCfg.appContextRef();
+                if (c != null) VoiceGateway.persistAlarmVolumeOnly(c, alarmVolume);
+            }
+            JSONObject d = J.obj();
+            J.put(d, "volume", Integer.valueOf(alarmVolume));
             return J.ok("", d);
         }
         return J.err("", "E_BAD_ARG", "未知闹钟操作: " + action);
@@ -188,8 +273,10 @@ final class AlarmBridge {
     }
 
     private static void fireRing(String label, String query) {
+        final long seq = RING_SEQ.incrementAndGet();
         ringing = true;
-        L.i("[alarm] 触发闹钟: " + label + " query=" + query);
+        guardVolume();
+        L.i("[alarm] 触发闹钟: " + label + " query=" + query + " vol=" + alarmVolume);
         // 尝试播报提示或拉取歌曲
         if (appCtx instanceof android.content.Context) {
             VoiceGateway.speakAsync(appCtx,
@@ -211,12 +298,15 @@ final class AlarmBridge {
                 }
             } catch (Throwable ignore) { }
         } else {
-            // 纯 TTS 提醒播完即恢复常规唤醒，避免 ringing 残留劫持下一次唤醒
+            // 纯 TTS 提醒播完即恢复常规唤醒与原音量，避免 ringing/音量守护残留
             new Thread(new Runnable() {
                 @Override
                 public void run() {
                     try { Thread.sleep(10000L); } catch (InterruptedException ignore) { }
-                    ringing = false;
+                    if (RING_SEQ.get() == seq) {
+                        ringing = false;
+                        restoreVolume();
+                    }
                 }
             }, "alarm-ring-clear").start();
         }

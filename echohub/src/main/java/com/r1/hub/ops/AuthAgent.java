@@ -4,7 +4,9 @@ import com.r1.hub.J;
 import com.r1.hub.L;
 import com.r1.hub.auth.KuwoDirect;
 import com.r1.hub.auth.NetEaseDirect;
+import com.r1.hub.auth.QingtingDirect;
 import com.r1.hub.auth.QqDirect;
+import com.r1.hub.auth.XimalayaDirect;
 import org.json.JSONObject;
 
 /**
@@ -31,6 +33,7 @@ public final class AuthAgent {
         if ("soda".equals(a)) return "soda";
         if ("bilibili".equals(a)) return "bilibili";
         if ("ximalaya".equals(a) || "xmly".equals(a) || "book".equals(a)) return "ximalaya";
+        if ("qingting".equals(a) || "qtfm".equals(a) || "fm".equals(a)) return "qingting";
         return "netease";
     }
 
@@ -39,6 +42,7 @@ public final class AuthAgent {
         if ("qq".equals(s)) return "QQ 音乐";
         if ("kuwo".equals(s)) return "酷我音乐";
         if ("ximalaya".equals(s)) return "喜马拉雅";
+        if ("qingting".equals(s)) return "蜻蜓 FM";
         return "网易云音乐";
     }
 
@@ -59,6 +63,8 @@ public final class AuthAgent {
                 if ("qq".equals(src)) return QqDirect.qrGet("qqmusic", QqDirect.AID_QQ_MUSIC);
                 if ("kuwo".equals(src)) return KuwoDirect.qrGet();
                 if ("netease".equals(src)) return NetEaseDirect.qrGet();
+                if ("ximalaya".equals(src)) return XimalayaDirect.qrGet();
+                if ("qingting".equals(src)) return QingtingDirect.qrGet();
                 return J.err("", "E_UNSUPPORTED", "直连扫码暂不支持平台: " + rawApp);
             }
         });
@@ -82,6 +88,10 @@ public final class AuthAgent {
                     res = KuwoDirect.qrState(qrsig);
                 } else if ("netease".equals(src)) {
                     res = NetEaseDirect.qrState(qrsig);
+                } else if ("ximalaya".equals(src)) {
+                    res = XimalayaDirect.qrState(qrsig);
+                } else if ("qingting".equals(src)) {
+                    res = QingtingDirect.qrState(qrsig);
                 } else {
                     return J.err("", "E_UNSUPPORTED", "直连扫码暂不支持平台: " + rawApp);
                 }
@@ -123,14 +133,18 @@ public final class AuthAgent {
                 String aggApi = args.optString("aggUrl", "").trim();
                 if (aggApi.length() == 0) aggApi = ConfigAgent.getStr("music.agg.api");
                 aggApi = DockerAuthAgent.normBase(aggApi);
-                if (aggApi.length() > 0 && ("docker_agg".equals(ConfigAgent.str("music.online.mode", "device"))
+                boolean isLxAgg = "lxserver".equalsIgnoreCase(ConfigAgent.str("music.agg.provider", "gomusic"));
+                if (!isLxAgg && aggApi.length() > 0 && ("docker_agg".equals(ConfigAgent.str("music.online.mode", "device"))
                         || args.optBoolean("agg", false))) {
                     J.put(d, "agg", DockerAuthAgent.fetchAggCookieStatus(aggApi));
                 }
-                String bookUrl = DockerAuthAgent.normBase(args.optString("bookUrl", ConfigAgent.getStr("book.url")));
-                if (bookUrl.length() > 0 && (args.optBoolean("ximalaya", false) || ConfigAgent.getBool("book.enabled"))) {
+                String bookUrl = DockerAuthAgent.normBase(args.optString("bookUrl", ""));
+                if (bookUrl.length() > 0) {
                     J.put(d, "ximalaya", DockerAuthAgent.fetchXimalayaStatus(bookUrl));
+                } else {
+                    J.put(d, "ximalaya", platformStatus("ximalaya", verify));
                 }
+                J.put(d, "qingting", platformStatus("qingting", verify));
                 return J.ok("", d);
             }
         });
@@ -157,10 +171,14 @@ public final class AuthAgent {
                 } else {
                     String canon = canonicalSrc(app);
                     if ("ximalaya".equals(canon)) {
-                        String bookBase = DockerAuthAgent.normBase(args.optString("url", ConfigAgent.getStr("book.url")));
+                        clearKeys(vals, "ximalaya");
+                        XimalayaDirect.clearTrackCache();
+                        String bookBase = DockerAuthAgent.normBase(args.optString("url", ""));
                         if (bookBase.length() > 0) {
                             DockerAuthAgent.post(bookBase, "/api/ab/auth/logout", "");
                         }
+                    } else if ("qingting".equals(canon)) {
+                        clearKeys(vals, "qingting");
                     } else if ("netease".equals(canon) || "qq".equals(canon) || "kuwo".equals(canon)) {
                         clearKeys(vals, canon);
                         if ("kuwo".equals(canon)) {
@@ -203,6 +221,18 @@ public final class AuthAgent {
                         if (nick.length() == 0) nick = acct.optString("nick", "");
                         if (uid.length() == 0) uid = acct.optString("uid", "");
                     }
+                } else if ("ximalaya".equals(src) && (nick.length() == 0 || uid.length() == 0)) {
+                    JSONObject acct = XimalayaDirect.fetchAccount(cookie);
+                    if (acct != null && acct.optBoolean("valid", false)) {
+                        if (nick.length() == 0) nick = acct.optString("nick", "");
+                        if (uid.length() == 0) uid = acct.optString("uid", "");
+                    }
+                } else if ("qingting".equals(src) && (nick.length() == 0 || uid.length() == 0)) {
+                    JSONObject acct = QingtingDirect.fetchAccount(cookie);
+                    if (acct != null && acct.optBoolean("valid", false)) {
+                        if (nick.length() == 0) nick = acct.optString("nick", "");
+                        if (uid.length() == 0) uid = acct.optString("uid", "");
+                    }
                 }
                 persistLogin(src, cookie, nick, uid, null);
                 JSONObject d = platformStatus(src, false);
@@ -212,9 +242,17 @@ public final class AuthAgent {
         });
     }
 
+    private static String cookieKeyFor(String src) {
+        if ("ximalaya".equals(src)) return "book.cookie";
+        if ("qingting".equals(src)) return "fm.cookie";
+        return "music." + src + ".cookie";
+    }
+
     static void persistLogin(String src, String cookie, String nick, String uid, String forceMode) {
         JSONObject vals = J.obj();
-        if (cookie != null && cookie.length() > 0) J.put(vals, "music." + src + ".cookie", cookie);
+        if (cookie != null && cookie.length() > 0) {
+            J.put(vals, cookieKeyFor(src), cookie);
+        }
         if (nick != null) J.put(vals, "auth." + src + ".nick", nick);
         if (uid != null) J.put(vals, "auth." + src + ".uid", uid);
         if ("device".equals(forceMode) && ("netease".equals(src) || "qq".equals(src) || "kuwo".equals(src))) {
@@ -229,7 +267,7 @@ public final class AuthAgent {
     }
 
     private static void clearKeys(JSONObject vals, String src) {
-        J.put(vals, "music." + src + ".cookie", "");
+        J.put(vals, cookieKeyFor(src), "");
         J.put(vals, "auth." + src + ".nick", "");
         J.put(vals, "auth." + src + ".uid", "");
     }
@@ -243,18 +281,21 @@ public final class AuthAgent {
     }
 
     private static JSONObject platformStatus(String src, boolean verify) {
-        String cookie = ConfigAgent.str("music." + src + ".cookie", "");
+        String cookieKey = cookieKeyFor(src);
+        String cookie = ConfigAgent.str(cookieKey, "");
         String nick = ConfigAgent.str("auth." + src + ".nick", "");
         String uid = ConfigAgent.str("auth." + src + ".uid", "");
         boolean logged = cookie.length() > 0;
-        if (verify && logged && "netease".equals(src)) {
-            JSONObject acct = NetEaseDirect.fetchAccount(cookie);
+        if (verify && logged && ("netease".equals(src) || "ximalaya".equals(src) || "qingting".equals(src))) {
+            JSONObject acct = "ximalaya".equals(src)
+                    ? XimalayaDirect.fetchAccount(cookie)
+                    : ("qingting".equals(src) ? QingtingDirect.fetchAccount(cookie) : NetEaseDirect.fetchAccount(cookie));
             if (acct != null && acct.optBoolean("valid", false)) {
                 nick = acct.optString("nick", nick);
                 uid = acct.optString("uid", uid);
                 JSONObject upd = J.obj();
-                J.put(upd, "auth.netease.nick", nick);
-                J.put(upd, "auth.netease.uid", uid);
+                J.put(upd, "auth." + src + ".nick", nick);
+                J.put(upd, "auth." + src + ".uid", uid);
                 ConfigAgent.setAll(upd);
             } else if (acct != null && acct.has("valid")) {
                 logged = false;

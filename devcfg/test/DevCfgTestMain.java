@@ -292,6 +292,23 @@ public final class DevCfgTestMain {
         eq("wavBytes 长度=48", 48, wav.length);
         eq("wavBytes RIFF 头", "RIFF", new String(wav, 0, 4));
         eq("wavBytes WAVE 头", "WAVE", new String(wav, 8, 4));
+
+        // normalizeMonoPcm: 1ch 32KB/s 保持原样不 4 倍速抽稀; 4ch 128KB/s 自动选最高能量声道
+        byte[] mono1ch = new byte[32000];
+        mono1ch[0] = 0x21; mono1ch[1] = 0x43;
+        byte[] norm1ch = VoiceGateway.normalizeMonoPcm(mono1ch, 1000L);
+        eq("normalizeMonoPcm 1ch(32KB/s) 不抽稀", 32000, norm1ch.length);
+        eq("normalizeMonoPcm 1ch 首字节保留", 0x21, norm1ch[0] & 0xFF);
+
+        byte[] pcm4ch = new byte[128000];
+        // Ch0 保持静音，Ch2 注入正幅度波形
+        for (int f = 0; f < 16000; f++) {
+            pcm4ch[f * 8 + 4] = 0x00;
+            pcm4ch[f * 8 + 5] = 0x10;
+        }
+        byte[] norm4ch = VoiceGateway.normalizeMonoPcm(pcm4ch, 1000L);
+        eq("normalizeMonoPcm 4ch(128KB/s) 抽取单声道长度=32000", 32000, norm4ch.length);
+        eq("normalizeMonoPcm 4ch 自动选中 Ch2", 0x10, norm4ch[1] & 0xFF);
     }
 
     private static void checkIntentRouter() {
@@ -421,6 +438,22 @@ public final class DevCfgTestMain {
         eq("中国之声 → radio.play 中国之声", "radio.play:中国之声",
                 radioD.action + ":" + radioD.args.optString("q"));
 
+        IntentRouter.Decision fmCity = IntentRouter.decideAt("打开上海新闻广播", false, fixedNow);
+        eq("城市广播 → radio.play 上海新闻广播", "radio.play:上海新闻广播",
+                fmCity.action + ":" + fmCity.args.optString("q"));
+
+        IntentRouter.Decision fmTraffic = IntentRouter.decideAt("听北京交通广播", false, fixedNow);
+        eq("交通广播 → radio.play 北京交通广播", "radio.play:北京交通广播",
+                fmTraffic.action + ":" + fmTraffic.args.optString("q"));
+
+        IntentRouter.Decision fmGen = IntentRouter.decideAt("打开收音机", false, fixedNow);
+        eq("打开收音机 → radio.play", "radio.play:",
+                fmGen.action + ":" + fmGen.args.optString("q"));
+
+        IntentRouter.Decision fmFreq = IntentRouter.decideAt("听 FM91.8", false, fixedNow);
+        eq("调频频点 → radio.play FM918", "radio.play:FM918",
+                fmFreq.action + ":" + fmFreq.args.optString("q"));
+
         IntentRouter.Decision newsD = IntentRouter.decideAt("播放科技新闻", false, fixedNow);
         eq("播放科技新闻 → news.play 科技", "news.play:科技",
                 newsD.action + ":" + newsD.args.optString("topic"));
@@ -515,7 +548,8 @@ public final class DevCfgTestMain {
         eq("播放十年 -> 提取歌名 十年", "十年", tenYears.query);
         eq("播放十年 -> 无 TTS 回复", "", tenYears.reply);
         try {
-            final boolean[] flags = new boolean[3]; // [0]=start, [1]=interrupt, [2]=stop
+            final boolean[] flags = new boolean[5]; // [0]=start, [1]=interrupt, [2]=stop, [3]=wakeup, [4]=ttsEnd
+            final int[] gotAngle = new int[]{-1};
             Object dummyLight = new Object() {
                 @SuppressWarnings("unused")
                 public void onRecognizeStart() { flags[0] = true; }
@@ -523,12 +557,28 @@ public final class DevCfgTestMain {
                 public void onInterrupt() { flags[1] = true; }
                 @SuppressWarnings("unused")
                 public void onRecognizeStop() { flags[2] = true; }
+                @SuppressWarnings("unused")
+                public void onWakeupSuccess(int angle) { flags[3] = true; gotAngle[0] = angle; }
+                @SuppressWarnings("unused")
+                public void onTTSEnd() { flags[4] = true; }
             };
+            VoiceGateway.lightWakeupLamp(null, dummyLight);
+            eq("lightWakeupLamp -> 仅点亮唤醒定向灯(onWakeupSuccess)不亮加载灯",
+                    true, flags[3] && !flags[0] && flags[4] && gotAngle[0] >= 0);
             VoiceGateway.lightLamp(dummyLight, true);
             eq("lightLamp(true) -> 调用 onRecognizeStart", true, flags[0] && !flags[1]);
             VoiceGateway.lightLamp(dummyLight, false);
             eq("lightLamp(false) -> 调用 onInterrupt 关闭加载呼吸灯", true, flags[1] && flags[2]);
             eq("未初始化引擎时 HandlerRegistrar.lightOf 安全返回 null", null, HandlerRegistrar.lightOf(null));
+            eq("长文 TTS 超时按时长自适应 (>25s, 不再 12s 截断)", true,
+                    VoiceGateway.calcMp3PlaybackTimeoutMs(35000, 210000) >= 40000L);
+            eq("离线 TTS 等待按文本字数自适应 (>35s)", true,
+                    VoiceGateway.calcLocalTtsWaitMs("花儿为什么这样红主要是因为植物细胞中含有花青素和类胡萝卜素等色素物质它们在不同酸碱度和光照温度条件下会呈现出红色或紫红色并受基因调控与传粉需求影响") > 35000L);
+            eq("低能量单字幻觉过滤 rms=30 Yeah.", true,
+                    VoiceGateway.isLowEnergyNoiseHallucination("Yeah。", 30));
+            eq("正常音量正常对话不误过滤 rms=136", false,
+                    VoiceGateway.isLowEnergyNoiseHallucination("花儿为什么这样红？", 136));
+            eq("EdgeTtsClient 识别 429 限流状态码", true, EdgeTtsClient.isRateLimitStatus(429));
         } catch (Exception e) {
             eq("lightLamp 灭灯测试无异常", true, false);
         }
@@ -603,6 +653,216 @@ public final class DevCfgTestMain {
         } catch (Exception e) {
             eq("mute_boot_sound 同步校验无异常", true, false);
         }
+
+        // --- 原厂云端 FORECAST 天气解析 & mix 离线误吸防抖 ---
+        String forecastJson = "{\"net_nlu\":[{\"code\":\"FORECAST\",\"data\":{\"result\":{"
+                + "\"cityName\":\"徐州\",\"focusDateIndex\":0,\"weatherDays\":["
+                + "{\"weather\":\"雪\",\"currentTemperature\":0,\"highestTemperature\":1,\"lowestTemperature\":0,\"wind\":\"2级(东北风)\"},"
+                + "{\"weather\":\"大雪转小雨\",\"highestTemperature\":1,\"lowestTemperature\":-2,\"wind\":\"微风(东北风)\"}"
+                + "]}}}]}";
+        eq("formatUnisoundWeatherText 今天徐州",
+                "徐州今天天气雪，当前0度，最高1度，最低0度，2级(东北风)",
+                VoiceGateway.formatUnisoundWeatherText(forecastJson, 0, "徐州"));
+        eq("formatUnisoundWeatherText 明天徐州",
+                "徐州明天天气大雪转小雨，最高1度，最低-2度，微风(东北风)",
+                VoiceGateway.formatUnisoundWeatherText(forecastJson, 1, "徐州"));
+        eq("formatUnisoundWeatherText 城市不匹配返回空以改查目标城市",
+                "", VoiceGateway.formatUnisoundWeatherText(forecastJson, 0, "北京"));
+
+        String mixLocalCollect = "{\"local_asr\":[{\"engine_mode\":\"mix\",\"result_type\":\"full\",\"recognition_result\":\"{\\\"text\\\":\\\"收藏\\\"}\"}]}";
+        eq("isMixModeLocalResult 识别 mix 模式", true, VoiceGateway.isMixModeLocalResult(mixLocalCollect));
+        String offlineLocalOnly = "{\"local_asr\":[{\"engine_mode\":\"local\",\"result_type\":\"full\",\"recognition_result\":\"暂停\"}]}";
+        eq("isMixModeLocalResult 放行纯 local 模式", false, VoiceGateway.isMixModeLocalResult(offlineLocalOnly));
+        eq("isQWeatherErrorReply 拦截 404 错误提示以便降级", true,
+                VoiceGateway.isQWeatherErrorReply("获取徐州天气失败: Geo API failed: 404"));
+        eq("isQWeatherErrorReply 放行正常和风预报文本", false,
+                VoiceGateway.isQWeatherErrorReply("徐州今天雪，当前0度，最高1度，最低0度"));
+
+        // --- mix 离线误吸彻底屏蔽：不启动抢占定时器、低分不兜底、仅高分留作 onASRError 兜底 ---
+        VoiceGateway.onFactoryWakeup(null, null, null);
+        String mixFakePause = "{\"local_asr\":[{\"engine_mode\":\"mix\",\"result_type\":\"full\","
+                + "\"recognition_result\":\"{\\\"text\\\":\\\"暂停\\\"}\",\"score\":-44.87}]}";
+        eq("mix 低分误听暂停被消费且不触发执行", true,
+                VoiceGateway.onFactoryAsrResult(null, null, null, mixFakePause, false)
+                        && !VoiceGateway.isFactoryHandled() && !VoiceGateway.hasPendingLocalAsr());
+        String mixFakeVol = "{\"local_asr\":[{\"engine_mode\":\"mix\",\"result_type\":\"full\","
+                + "\"recognition_result\":\"{\\\"text\\\":\\\"增加声音\\\"}\",\"score\":-28.61}]}";
+        eq("mix 非指令 FALLBACK 同样被吞掉不漏给原厂", true,
+                VoiceGateway.onFactoryAsrResult(null, null, null, mixFakeVol, false)
+                        && !VoiceGateway.isFactoryHandled() && !VoiceGateway.hasPendingLocalAsr());
+        String mixHighBye = "{\"local_asr\":[{\"engine_mode\":\"mix\",\"result_type\":\"full\","
+                + "\"recognition_result\":\"{\\\"text\\\":\\\"再见\\\"}\",\"score\":-7.32}]}";
+        eq("mix 高置信命令仅暂存为断网兜底且不抢占云端", true,
+                VoiceGateway.onFactoryAsrResult(null, null, null, mixHighBye, false)
+                        && !VoiceGateway.isFactoryHandled() && VoiceGateway.hasPendingLocalAsr());
+        VoiceGateway.onFactoryAsrResult(null, null, null,
+                "{\"net_asr\":[{\"engine_mode\":\"mix\",\"result_type\":\"partial\",\"last_result\":true,\"recognition_result\":\"\"}]}", true);
+        eq("云端通道返回即使为空也清空待兜底离线候选", false, VoiceGateway.hasPendingLocalAsr());
+
+        // --- XunfeiClient 纯 Java 协议单测 + ASR/TTS 独立组合与多主备解析 ---
+        String xfB64 = XunfeiClient.base64Encode("R1-Xunfei".getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        eq("XunfeiClient Base64 往返编解码", "R1-Xunfei",
+                new String(XunfeiClient.base64Decode(xfB64), java.nio.charset.StandardCharsets.UTF_8));
+        try {
+            String authQ = XunfeiClient.buildAuthQuery("iat-api.xfyun.cn", "/v2/iat", "k1", "sec1", new java.util.Date(0L));
+            eq("XunfeiClient 鉴权串包含 host/date/authorization", true,
+                    authQ.contains("authorization=") && authQ.contains("date=") && authQ.contains("host=iat-api.xfyun.cn"));
+        } catch (Exception e) {
+            eq("XunfeiClient 鉴权无异常", true, false);
+        }
+        byte[] extWav = new byte[56];
+        System.arraycopy("RIFF".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, extWav, 0, 4);
+        System.arraycopy("WAVE".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, extWav, 8, 4);
+        System.arraycopy("fmt ".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, extWav, 12, 4);
+        extWav[16] = 18; // 非标准 18B fmt 块
+        System.arraycopy("data".getBytes(java.nio.charset.StandardCharsets.US_ASCII), 0, extWav, 38, 4);
+        extWav[42] = 10;
+        extWav[46] = 0x5A;
+        eq("XunfeiClient stripWavHeader 按 chunk 剥离扩展头", (byte) 0x5A, XunfeiClient.stripWavHeader(extWav)[0]);
+
+        eq("splitMulti 逗号/换行去重拆箱", "[http://a:8090, http://b:8090]",
+                VoiceGateway.splitMulti("http://a:8090,\nhttp://b:8090; http://a:8090").toString());
+        java.util.List<String[]> xfPairs = VoiceGateway.splitXunfeiCredentials(
+                "app1", "key1\nkey2", "sec1,sec2");
+        eq("splitXunfeiCredentials 单 AppID 配多 Key/Secret 生成 2 组主备", 2, xfPairs.size());
+        eq("splitXunfeiCredentials 第 2 组配对正确", "app1|key2|sec2",
+                xfPairs.get(1)[0] + "|" + xfPairs.get(1)[1] + "|" + xfPairs.get(1)[2]);
+
+        try {
+            org.json.JSONObject combo = new org.json.JSONObject();
+            combo.put("gw_enabled", true);
+            combo.put("gw_asr_chain", "unisound,gateway_sf,xf");
+            combo.put("gw_tts_chain", "edge,xf,local");
+            VoiceGateway.writeConfig(null, combo);
+            eq("ASR 首选 unisound 时不拦截离线麦克风接管(isActive=false)", false, VoiceGateway.isActive(null));
+            eq("ASR 含备选 sf_direct 时 hasNonUnisoundAsr=true", true, VoiceGateway.hasNonUnisoundAsr());
+            eq("gateway_sf 自动平滑迁为 sf_direct 并保留顺序", "[unisound, sf_direct, xf]", VoiceGateway.effectiveAsrChain().toString());
+            eq("effectiveTtsChain 保留顺序", "[edge, xf, local]", VoiceGateway.effectiveTtsChain().toString());
+
+            // EdgeTtsClient 纯 Java 协议单元测试
+            String gec1 = EdgeTtsClient.generateSecMsGec(1700000000000L);
+            eq("EdgeTtsClient Sec-MS-GEC 为 64 位大写十六进制", true, gec1.matches("^[0-9A-F]{64}$"));
+            eq("EdgeTtsClient formatVoiceName 标准中文音色",
+                    "Microsoft Server Speech Text to Speech Voice (zh-CN, XiaoxiaoNeural)",
+                    EdgeTtsClient.formatVoiceName("zh-CN-XiaoxiaoNeural"));
+            eq("EdgeTtsClient formatVoiceName 东北方言音色",
+                    "Microsoft Server Speech Text to Speech Voice (zh-CN-liaoning, XiaobeiNeural)",
+                    EdgeTtsClient.formatVoiceName("zh-CN-liaoning-XiaobeiNeural"));
+            eq("EdgeTtsClient escapeXml 转义特殊字符", "1 &lt; 2 &amp; &quot;ok&quot;",
+                    EdgeTtsClient.escapeXml("1 < 2 & \"ok\""));
+            byte[] binHdr = ("Path:audio\r\nContent-Type:audio/mpeg\r\n").getBytes(java.nio.charset.StandardCharsets.US_ASCII);
+            byte[] fakeFrame = new byte[2 + binHdr.length + 3];
+            fakeFrame[0] = (byte) ((binHdr.length >> 8) & 0xFF);
+            fakeFrame[1] = (byte) (binHdr.length & 0xFF);
+            System.arraycopy(binHdr, 0, fakeFrame, 2, binHdr.length);
+            fakeFrame[2 + binHdr.length] = 0x11;
+            fakeFrame[2 + binHdr.length + 1] = 0x22;
+            fakeFrame[2 + binHdr.length + 2] = 0x33;
+            byte[] mp3Out = EdgeTtsClient.extractAudioFromBinaryFrame(fakeFrame);
+            eq("EdgeTtsClient 提取二进制音频载荷长度=3", 3, mp3Out.length);
+            eq("EdgeTtsClient 识别 turn.end 文本帧", true, EdgeTtsClient.isTurnEndTextFrame("Path:turn.end\r\n\r\n{}"));
+            eq("EdgeTtsClient 403 Date 时钟偏移解析成功", true,
+                    EdgeTtsClient.adjustClockSkewFromDate("Sun, 13 Dec 2026 05:00:00 GMT"));
+
+            org.json.JSONObject sfEmpty = VoiceGateway.testSiliconFlow(null, new org.json.JSONObject());
+            eq("testSiliconFlow 缺 Key 返回 E_BAD_ARG", "E_BAD_ARG", sfEmpty.optString("err"));
+            org.json.JSONObject xfEmpty = VoiceGateway.testXunfei(null, new org.json.JSONObject());
+            eq("testXunfei 缺三件套返回 E_BAD_ARG", "E_BAD_ARG", xfEmpty.optString("err"));
+            org.json.JSONObject dbEmpty = VoiceGateway.testDoubao(null, new org.json.JSONObject());
+            eq("testDoubao 缺 Token 返回 E_BAD_ARG", "E_BAD_ARG", dbEmpty.optString("err"));
+
+            // --- DoubaoClient 二进制帧编解码 + V3 TTS NDJSON + 资源路由单测 ---
+            byte[] reqFrame = DoubaoClient.encodeClientFrame(
+                    DoubaoClient.MSG_FULL_CLIENT_REQ, DoubaoClient.FLAG_NONE,
+                    DoubaoClient.SER_JSON, DoubaoClient.COMP_GZIP,
+                    DoubaoClient.buildAsrFullRequestJson().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            eq("DoubaoClient 请求帧魔数 0x11 0x10 0x11", true,
+                    reqFrame.length > 8 && reqFrame[0] == 0x11 && reqFrame[1] == 0x10 && reqFrame[2] == 0x11);
+
+            byte[] saucJson = "{\"result\":{\"text\":\"花儿为什么这样红\"}}".getBytes(java.nio.charset.StandardCharsets.UTF_8);
+            java.io.ByteArrayOutputStream gzOut = new java.io.ByteArrayOutputStream();
+            java.util.zip.GZIPOutputStream gz = new java.util.zip.GZIPOutputStream(gzOut);
+            gz.write(saucJson);
+            gz.close();
+            byte[] gzBytes = gzOut.toByteArray();
+            java.io.ByteArrayOutputStream srvRaw = new java.io.ByteArrayOutputStream();
+            srvRaw.write(0x11);
+            srvRaw.write((DoubaoClient.MSG_FULL_SERVER_RESP << 4) | DoubaoClient.FLAG_LAST_WITH_SEQ);
+            srvRaw.write((DoubaoClient.SER_JSON << 4) | DoubaoClient.COMP_GZIP);
+            srvRaw.write(0x00);
+            srvRaw.write(0); srvRaw.write(0); srvRaw.write(0); srvRaw.write(7); // seq=7
+            srvRaw.write((gzBytes.length >>> 24) & 0xFF);
+            srvRaw.write((gzBytes.length >>> 16) & 0xFF);
+            srvRaw.write((gzBytes.length >>> 8) & 0xFF);
+            srvRaw.write(gzBytes.length & 0xFF);
+            srvRaw.write(gzBytes);
+            DoubaoClient.ServerFrame sfParsed = DoubaoClient.parseServerFrame(srvRaw.toByteArray());
+            eq("DoubaoClient parseServerFrame 解析末帧与文本", "true|花儿为什么这样红",
+                    sfParsed.isLast + "|" + DoubaoClient.extractSaucText(sfParsed.payload));
+
+            eq("DoubaoClient inferTtsResource uranus -> seed-tts-2.0",
+                    "seed-tts-2.0", DoubaoClient.inferTtsResource("zh_female_vv_uranus_bigtts", ""));
+            eq("DoubaoClient inferTtsResource mars/moon -> seed-tts-1.0",
+                    "seed-tts-1.0", DoubaoClient.inferTtsResource("zh_female_cancan_mars_bigtts", "seed-tts-2.0"));
+
+            String ndjson = "{\"code\":0,\"data\":\"" + WsClient.base64Encode("ABC".getBytes(java.nio.charset.StandardCharsets.US_ASCII)) + "\"}\n"
+                    + "{\"code\":0,\"data\":\"" + WsClient.base64Encode("DE".getBytes(java.nio.charset.StandardCharsets.US_ASCII)) + "\"}\n"
+                    + "{\"code\":20000000,\"message\":\"OK\",\"data\":null}\n";
+            byte[] mergedAudio = DoubaoClient.parseV3TtsNdjson(
+                    new java.io.ByteArrayInputStream(ndjson.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+            eq("DoubaoClient parseV3TtsNdjson 拼接流式音频与忽略 20000000 结束哨兵",
+                    "ABCDE", new String(mergedAudio, java.nio.charset.StandardCharsets.US_ASCII));
+
+            java.util.Map<String, String> dbHdr1 = DoubaoClient.buildAuthHeaders("aid1", "tok1", "res1", true);
+            eq("DoubaoClient AppID 模式使用 X-Api-App-Key", "aid1", dbHdr1.get("X-Api-App-Key"));
+            java.util.Map<String, String> dbHdr2 = DoubaoClient.buildAuthHeaders("", "apikey1", "res1", false);
+            eq("DoubaoClient 单 Key 模式使用 X-Api-Key", "apikey1", dbHdr2.get("X-Api-Key"));
+
+            // --- AI SSE 流式解析与句末断句 / [CMD:...] 标签屏蔽单测 ---
+            eq("extractSseDelta 提取 delta.content", "花青素",
+                    VoiceGateway.extractSseDelta("{\"choices\":[{\"delta\":{\"content\":\"花青素\"}}]}"));
+            eq("extractSseDelta [DONE] 返回空", "", VoiceGateway.extractSseDelta("[DONE]"));
+
+            VoiceGateway.SseSentenceSplitter sp = new VoiceGateway.SseSentenceSplitter();
+            java.util.List<String> chunks = new java.util.ArrayList<String>();
+            sp.appendDelta("花儿为什么这么红，主要是细胞里的", chunks);
+            eq("SseSentenceSplitter 首句超过阈值遇逗号极速切出", "花儿为什么这么红，",
+                    chunks.isEmpty() ? "" : chunks.get(0));
+            chunks.clear();
+            sp.appendDelta("**花青素**浓度约为3.14毫克。", chunks);
+            eq("SseSentenceSplitter 小数点不误切分且去除 markdown", "主要是细胞里的花青素浓度约为3.14毫克。",
+                    chunks.isEmpty() ? "" : chunks.get(0));
+            chunks.clear();
+            sp.flushRemaining(chunks);
+            eq("SseSentenceSplitter flush 无残留", 0, chunks.size());
+
+            VoiceGateway.SseSentenceSplitter cmdSp = new VoiceGateway.SseSentenceSplitter();
+            java.util.List<String> cmdChunks = new java.util.ArrayList<String>();
+            cmdSp.appendDelta("[CMD:vol", cmdChunks);
+            eq("SseSentenceSplitter 未闭合 [CMD: 不提前抢播", 0, cmdChunks.size());
+            cmdSp.appendDelta("ume|50]已为您把音量调至50%。", cmdChunks);
+            eq("SseSentenceSplitter 剥离 [CMD:...] 后仅播报正文", "已为您把音量调至50%。",
+                    cmdChunks.isEmpty() ? "" : cmdChunks.get(0));
+
+            org.json.JSONObject dbCombo = new org.json.JSONObject();
+            dbCombo.put("gw_enabled", true);
+            dbCombo.put("gw_asr_chain", "doubao,sf_direct");
+            dbCombo.put("gw_tts_chain", "doubao,edge,local");
+            dbCombo.put("ai_stream", false);
+            VoiceGateway.writeConfig(null, dbCombo);
+            eq("配置写入 doubao ASR/TTS 链顺序生效", "[doubao, sf_direct]|[doubao, edge, local]",
+                    VoiceGateway.effectiveAsrChain().toString() + "|" + VoiceGateway.effectiveTtsChain().toString());
+            eq("ai_stream 配置开关回显 false", false, VoiceGateway.readConfig(null).optBoolean("ai_stream", true));
+
+            org.json.JSONObject restoreOff = new org.json.JSONObject();
+            restoreOff.put("gw_enabled", false);
+            restoreOff.put("ai_stream", true);
+            restoreOff.put("gw_asr_chain", "");
+            restoreOff.put("gw_tts_chain", "");
+            VoiceGateway.writeConfig(null, restoreOff);
+        } catch (Exception e) {
+            eq("ASR/TTS 与 EdgeTtsClient 测试无异常", true, false);
+        }
     }
 
     private static void checkPlaybackWakeupSync() throws Exception {
@@ -624,7 +884,9 @@ public final class DevCfgTestMain {
         JSONObject playingSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":true,\"playState\":1}}");
         eq("playing=true 判定播放期", true, PlaybackWakeupSync.isPlaybackWakeupActive(playingSt, false));
         JSONObject pausedSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":false,\"playState\":2}}");
-        eq("playState=2(MEDIA_PAUSED) 保持播放期", true, PlaybackWakeupSync.isPlaybackWakeupActive(pausedSt, false));
+        eq("playState=2(MEDIA_PAUSED) 退出播放期免唤醒（防误起播）", false, PlaybackWakeupSync.isPlaybackWakeupActive(pausedSt, true));
+        JSONObject userPausedPlayingSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":true,\"playState\":1,\"userPaused\":true}}");
+        eq("userPaused=true 强制退出播放期免唤醒", false, PlaybackWakeupSync.isPlaybackWakeupActive(userPausedPlayingSt, true));
         JSONObject preparingSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":false,\"playState\":3}}");
         eq("playState=3(MEDIA_PREPARING) 保持播放期", true, PlaybackWakeupSync.isPlaybackWakeupActive(preparingSt, false));
         JSONObject bufStartSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playing\":false,\"playState\":6}}");
@@ -687,6 +949,52 @@ public final class DevCfgTestMain {
         xfCfg.put("gw_xf_voice", "xiaofeng");
         VoiceGateway.writeConfig(null, xfCfg);
         eq("gw_xf_voice 写入并可读回", "xiaofeng", VoiceGateway.readConfig(null).optString("xf_voice"));
+
+        // --- 小智 V2.0.8 复刻能力单测：我的节目与按书续播 / 按歌手连播与随机池 / 纯夜灯 / 独立闹钟音量 / 顶部按键 ---
+        IntentRouter.Decision progAdd = IntentRouter.decide("收藏这本书", false, false);
+        eq("收藏这本书 -> HUB_OP prog.add", "HUB_OP:prog.add", progAdd.route + ":" + progAdd.action);
+        IntentRouter.Decision progRm = IntentRouter.decide("取消收藏这本书", false, false);
+        eq("取消收藏这本书 -> HUB_OP prog.remove", "HUB_OP:prog.remove", progRm.route + ":" + progRm.action);
+        IntentRouter.Decision progPlay = IntentRouter.decide("播放我的节目", false, false);
+        eq("播放我的节目 -> HUB_OP prog.play", "HUB_OP:prog.play", progPlay.route + ":" + progPlay.action);
+        IntentRouter.Decision bkResLast = IntentRouter.decide("继续听上次那本", false, false);
+        eq("继续听上次那本 -> HUB_OP book.play(resume)", "HUB_OP:book.play:true:",
+                bkResLast.route + ":" + bkResLast.action + ":" + bkResLast.args.optBoolean("resume") + ":" + bkResLast.args.optString("q"));
+        IntentRouter.Decision bkResName = IntentRouter.decide("继续听三体", false, false);
+        eq("继续听三体 -> HUB_OP book.play(q=三体)", "HUB_OP:book.play:true:三体",
+                bkResName.route + ":" + bkResName.action + ":" + bkResName.args.optBoolean("resume") + ":" + bkResName.args.optString("q"));
+
+        IntentRouter.Decision art1 = IntentRouter.decide("放周杰伦的歌", false, false);
+        eq("放周杰伦的歌 -> music.play.artist 周杰伦", "HUB_OP:music.play.artist:周杰伦:12",
+                art1.route + ":" + art1.action + ":" + art1.args.optString("artist") + ":" + art1.args.optInt("count"));
+        IntentRouter.Decision art2 = IntentRouter.decide("来5首邓丽君", false, false);
+        eq("来5首邓丽君 -> music.play.artist 邓丽君 count=5", "HUB_OP:music.play.artist:邓丽君:5",
+                art2.route + ":" + art2.action + ":" + art2.args.optString("artist") + ":" + art2.args.optInt("count"));
+        IntentRouter.Decision randOnline = IntentRouter.decide("随机播放在线音乐", false, false);
+        eq("随机播放在线音乐 -> music.random", "HUB_OP:music.random", randOnline.route + ":" + randOnline.action);
+        IntentRouter.Decision randBatch = IntentRouter.decide("换一批", false, false);
+        eq("换一批 -> music.random", "HUB_OP:music.random", randBatch.route + ":" + randBatch.action);
+
+        IntentRouter.Decision nightOn = IntentRouter.decide("夜灯只开下面的灯调成暖橙亮度20", false, false);
+        eq("夜灯设置 -> LIGHT light.night.set", "LIGHT:light.night.set:true:bottom:#FF8C1A:20",
+                nightOn.route + ":" + nightOn.action + ":" + nightOn.args.optBoolean("enabled")
+                        + ":" + nightOn.args.optString("part") + ":" + nightOn.args.optString("color")
+                        + ":" + nightOn.args.optInt("brightness"));
+        IntentRouter.Decision nightOff = IntentRouter.decide("关夜灯", false, false);
+        eq("关夜灯 -> LIGHT light.night.set false", "LIGHT:light.night.set:false",
+                nightOff.route + ":" + nightOff.action + ":" + nightOff.args.optBoolean("enabled"));
+
+        IntentRouter.Decision alVol = IntentRouter.decide("闹钟音量调到75", false, false);
+        eq("闹钟音量调到75 -> cfg.set alarm.volume=75", "HUB_OP:cfg.set:alarm.volume:75",
+                alVol.route + ":" + alVol.action + ":" + alVol.args.optString("key") + ":" + alVol.args.optInt("value"));
+
+        AlarmBridge.handle("vol", new JSONObject("{\"volume\":72}"));
+        eq("AlarmBridge vol 设置并读回", 72, AlarmBridge.handle("list", new JSONObject()).optJSONObject("data").optInt("volume"));
+        VoiceGateway.writeConfig(null, new JSONObject("{\"night_light_enabled\":true,\"alarm_volume\":55}"));
+        eq("VoiceGateway night_light_enabled 同步", true, VoiceGateway.readConfig(null).optBoolean("night_light_enabled"));
+        eq("VoiceGateway alarm_volume 同步", 55, AlarmBridge.getAlarmVolume());
+        VoiceGateway.writeConfig(null, new JSONObject("{\"night_light_enabled\":false}"));
+        eq("TopKeyController 非响铃单击放行", false, TopKeyController.onClick());
     }
 
     private static boolean isLoopbackOnly() {

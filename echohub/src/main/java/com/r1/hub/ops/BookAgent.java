@@ -1,44 +1,35 @@
 package com.r1.hub.ops;
 
+import com.r1.hub.Hub;
 import com.r1.hub.J;
 import com.r1.hub.L;
+import com.r1.hub.auth.XimalayaDirect;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
-import java.io.InputStream;
-import java.io.OutputStream;
-import java.net.InetSocketAddress;
-import java.net.Socket;
-import java.net.URI;
+import java.util.Locale;
 
 /**
- * 有声书（喜马拉雅）。
+ * 有声书（喜马拉雅纯 Java 直连，对齐蜻蜓 FM，零外部 Docker 依赖）。
  *
- * ── 为什么是「转发」而不是「自己实现」──────────────────────────
- * 小智的做法就是纯转发：设备侧只把请求转给 NAS 上的有声书服务，
- * 真正的搜索 / 选集 / 续播 / 进度保存全在那边（WebSrv.java 里
- * /api/absearch、/api/abepisodes、/api/abl/books、/api/abl/pos
- * 全部都是 httpGet(nasBase() + "/api/ab/...")）。
- *
- * 这样做的原因很实际：喜马拉雅接口需要 cookie/签名，且一集音频是
- * 几十分钟的大文件，不适合由音箱端去协商。NAS 上跑一个服务最省事，
- * 也能给多台音箱共用。
- *
- * ── 对齐的接口（与小智 /api/ab/* 完全同构）────────────────────
- *   GET  /api/ab/search?q=<关键字>&n=20      搜索专辑
- *   GET  /api/ab/episodes?albumId=<id>&...   某专辑的集数列表
- *   GET  /api/abl/books?q=<关键字>           「我的书架」/已添加的书
- *   GET  /api/abl/eps?id=<id>&page=&size=    某本书的分集（分页）
- *   GET  /api/abl/pos?id=&ep=&pos=           保存播放进度
- *   GET  /api/ab/resume?...                  续播位置
- *
- * 配置项：book.enabled / book.url（用户在「音源」页填的服务地址）
+ * <p>直连喜马拉雅搜索、分页剧集、{@code /play?type=ximalaya} Range 流代理，
+ * 并内置「我的节目」收藏与按书分集进度持久化（{@code r1_prog.json} / {@code r1_book_pos.json}）。</p>
  */
 public final class BookAgent {
 
     private static final int TIMEOUT_MS = 15000;
+    private static final int MAX_PROGS = 500;
+    private static final int MAX_BOOK_POS = 200;
+    private static final String PROG_FILE = "r1_prog.json";
+    private static final String POS_FILE = "r1_book_pos.json";
+    private static final Object PROG_LOCK = new Object();
+    private static JSONArray progCache = null;
+    private static JSONObject posCache = null;
     private static volatile long lastTrackSaveMs = 0L;
 
     private BookAgent() { }
@@ -62,7 +53,7 @@ public final class BookAgent {
         return defVal;
     }
 
-    /** 播放状态轮询时节流记录当前有声书进度（供"记住上次播放位置"续播） */
+    /** 播放状态轮询时节流记录当前有声书进度（供"记住上次播放位置"及按书续播） */
     public static void trackProgress(String playingUrl, long posMs) {
         if (posMs <= 0 || playingUrl == null || playingUrl.length() == 0) return;
         if (!boolCfg("book.resume", true)) return;
@@ -74,20 +65,29 @@ public final class BookAgent {
         JSONObject vals = J.obj();
         J.put(vals, "book.lastPosMs", Long.valueOf(posMs));
         ConfigAgent.setAll(vals);
+        String aid = ConfigAgent.getStr("book.lastAlbumId");
+        String album = ConfigAgent.getStr("book.lastAlbum");
+        int epIdx = ConfigAgent.getInt("book.lastEpIndex", 0);
+        String epTitle = ConfigAgent.getStr("book.lastEpTitle");
+        if (aid.length() > 0 || album.length() > 0) {
+            savePerBookProgress(aid, album, epIdx, epTitle, playingUrl, posMs);
+        }
     }
 
     private static void saveLastBook(String albumId, String album, int epIdx,
                                      String epTitle, String url, long posMs) {
         if (!boolCfg("book.resume", true)) return;
+        long safePos = Math.max(0L, posMs);
         JSONObject vals = J.obj();
         if (albumId != null) J.put(vals, "book.lastAlbumId", albumId);
         if (album != null) J.put(vals, "book.lastAlbum", album);
         if (epIdx >= 0) J.put(vals, "book.lastEpIndex", Integer.valueOf(epIdx));
         if (epTitle != null) J.put(vals, "book.lastEpTitle", epTitle);
         if (url != null) J.put(vals, "book.lastUrl", url);
-        J.put(vals, "book.lastPosMs", Long.valueOf(Math.max(0L, posMs)));
+        J.put(vals, "book.lastPosMs", Long.valueOf(safePos));
         lastTrackSaveMs = System.currentTimeMillis();
         ConfigAgent.setAll(vals);
+        savePerBookProgress(albumId, album, epIdx, epTitle, url, safePos);
     }
 
     private static void scheduleSeekIfNeeded(final long seekMs) {
@@ -105,116 +105,113 @@ public final class BookAgent {
         t.start();
     }
 
-    private static String base() {
-        Object v = ConfigAgent.get("book.url");
-        String s = v == null ? "" : String.valueOf(v).trim();
-        while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
-        return s;
+    private static String cookie() {
+        return ConfigAgent.getStr("book.cookie").trim();
     }
 
     public static void install(final OpRouter r) {
 
-        /* ---------- 搜索专辑 ---------- */
+        /* ---------- 搜索专辑（纯 Java 直连） ---------- */
         r.register("book.search", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
-                String q = args.optString("q", "").trim();
-                int n = args.optInt("n", 20);
+                String q = args == null ? "" : args.optString("q", "").trim();
+                int n = args == null ? 20 : args.optInt("n", 20);
                 JSONObject d = J.obj();
                 J.put(d, "q", q);
                 if (q.length() == 0) {
                     return J.err("", "E_BAD_ARG", "请输入书名或作者", d);
                 }
-                String b = base();
-                if (b.length() == 0) {
-                    J.put(d, "needUrl", true);
-                    return J.err("", "E_NO_SERVICE",
-                            "还没填写有声书服务地址（音源页 → 有声书）", d);
+                if (!boolCfg("book.enabled", true)) {
+                    return J.err("", "E_DISABLED", "有声书已停用，请在「音源 → 有声书」开启", d);
                 }
-                String path = "/api/ab/search?q=" + enc(q) + "&n=" + n;
-                JSONObject resp = get(b, path);
-                if (resp == null) {
-                    return J.err("", "E_UPSTREAM", "有声书服务没应答：" + b, d);
+                JSONArray books = XimalayaDirect.search(q, n, cookie());
+                if (books == null) {
+                    return J.err("", "E_UPSTREAM", "喜马拉雅搜索接口暂不可达，请检查音箱外网连通性", d);
                 }
-                JSONArray books = resp.optJSONArray("books");
-                J.put(d, "books", books == null ? new JSONArray() : books);
-                J.put(d, "count", Integer.valueOf(books == null ? 0 : books.length()));
+                J.put(d, "books", books);
+                J.put(d, "count", Integer.valueOf(books.length()));
                 return J.ok("", d);
             }
         });
 
-        /* ---------- 专辑分集 ---------- */
+        /* ---------- 专辑分集（纯 Java 直连） ---------- */
         r.register("book.episodes", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
-                String albumId = args.optString("albumId", args.optString("id", "")).trim();
+                String albumId = args == null ? "" : args.optString("albumId", args.optString("id", "")).trim();
                 JSONObject d = J.obj();
                 J.put(d, "albumId", albumId);
                 if (albumId.length() == 0) return J.err("", "E_BAD_ARG", "缺少 albumId", d);
-                String b = base();
-                if (b.length() == 0) return J.err("", "E_NO_SERVICE", "未配置有声书服务地址", d);
                 int page = args == null ? 1 : Math.max(1, args.optInt("page", 1));
                 int size = args == null ? 30 : Math.max(1, Math.min(200, args.optInt("size", 30)));
                 int sort = args == null ? 0 : (args.optInt("sort", 0) == 1 ? 1 : 0);
-                JSONArray eps = fetchEpisodesWithFallback(b, albumId, page, size, sort);
-                if (eps == null) return J.err("", "E_UPSTREAM", "有声书服务没应答", d);
+                JSONArray eps = XimalayaDirect.episodes(albumId, page, size, sort, cookie());
+                if (eps == null) return J.err("", "E_UPSTREAM", "喜马拉雅分集接口暂不可达", d);
                 J.put(d, "episodes", eps);
                 J.put(d, "sort", Integer.valueOf(sort));
                 return J.ok("", d);
             }
         });
 
-        /* ---------- 我的书架 ---------- */
+        /* ---------- 我的书架（转接本地「我的节目」） ---------- */
         r.register("book.books", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
-                String q = args.optString("q", "").trim();
+                String q = args == null ? "" : args.optString("q", "").trim();
+                JSONArray all = loadProgs();
+                JSONArray filtered = new JSONArray();
+                String nk = normBookKey(q);
+                for (int i = 0; i < all.length(); i++) {
+                    JSONObject it = all.optJSONObject(i);
+                    if (it == null) continue;
+                    if (nk.length() == 0 || normBookKey(it.optString("album", "")).contains(nk)) {
+                        filtered.put(it);
+                    }
+                }
                 JSONObject d = J.obj();
-                String b = base();
-                if (b.length() == 0) return J.err("", "E_NO_SERVICE", "未配置有声书服务地址", d);
-                String path = "/api/abl/books" + (q.length() > 0 ? "?q=" + enc(q) : "");
-                JSONObject resp = get(b, path);
-                if (resp == null) return J.err("", "E_UPSTREAM", "有声书服务没应答", d);
-                J.put(d, "books", resp.optJSONArray("books"));
+                J.put(d, "books", filtered);
                 return J.ok("", d);
             }
         });
 
-        /* ---------- 保存进度 ---------- */
+        /* ---------- 保存进度（本地持久化） ---------- */
         r.register("book.pos.save", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
-                String id = args.optString("id", "").trim();
-                int ep = args.optInt("ep", 0);
-                int pos = args.optInt("pos", 0);
+                String id = args == null ? "" : args.optString("id", "").trim();
+                int ep = args == null ? 0 : args.optInt("ep", 0);
+                int posSec = args == null ? 0 : args.optInt("pos", 0);
                 JSONObject d = J.obj();
                 if (id.length() == 0) return J.err("", "E_BAD_ARG", "缺少 id", d);
-                String b = base();
-                if (b.length() == 0) return J.err("", "E_NO_SERVICE", "未配置有声书服务地址", d);
-                String path = "/api/abl/pos?id=" + enc(id) + "&ep=" + ep + "&pos=" + pos;
-                JSONObject resp = get(b, path);
-                J.put(d, "saved", Boolean.valueOf(resp != null));
-                if (resp == null) return J.err("", "E_UPSTREAM", "进度保存失败", d);
+                savePerBookProgress(id, args.optString("album", ""), ep,
+                        args.optString("title", ""), args.optString("url", ""), Math.max(0L, posSec * 1000L));
+                J.put(d, "saved", Boolean.TRUE);
                 return J.ok("", d);
             }
         });
 
-        /* ---------- 服务连通性 ---------- */
+        /* ---------- 喜马拉雅连通性检测（对齐 fm.ping） ---------- */
         r.register("book.ping", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
                 JSONObject d = J.obj();
-                String b = base();
-                J.put(d, "url", b);
-                if (b.length() == 0) {
-                    J.put(d, "ok", false);
-                    J.put(d, "needUrl", true);
-                    return J.err("", "E_NO_SERVICE", "未配置有声书服务地址", d);
+                long t0 = System.currentTimeMillis();
+                String ck = cookie();
+                JSONArray books = XimalayaDirect.search("三体", 2, ck);
+                long ms = System.currentTimeMillis() - t0;
+                J.put(d, "source", "ximalaya");
+                J.put(d, "ms", Long.valueOf(ms));
+                J.put(d, "logged", Boolean.valueOf(ck.length() > 0));
+                J.put(d, "nick", ConfigAgent.getStr("auth.ximalaya.nick"));
+                if (books == null) {
+                    J.put(d, "reachable", Boolean.FALSE);
+                    J.put(d, "ok", Boolean.FALSE);
+                    return J.err("", "E_UPSTREAM", "无法连接喜马拉雅接口，请检查音箱外网连通性", d);
                 }
-                JSONObject resp = get(b, "/api/ab/search?q=" + enc("测试") + "&n=1");
-                boolean ok = resp != null;
-                J.put(d, "ok", Boolean.valueOf(ok));
-                if (!ok) return J.err("", "E_UPSTREAM", "有声书服务没应答：" + b, d);
+                J.put(d, "reachable", Boolean.TRUE);
+                J.put(d, "ok", Boolean.TRUE);
+                J.put(d, "count", Integer.valueOf(books.length()));
                 return J.ok("", d);
             }
         });
@@ -247,29 +244,52 @@ public final class BookAgent {
                 boolean autoplay = boolCfg("book.autoplayNext", true);
                 boolean resumeCfg = boolCfg("book.resume", true);
                 boolean resumeReq = args != null && args.optBoolean("resume", false);
-                if (resumeReq) {
-                    String lastUrl = ConfigAgent.getStr("book.lastUrl");
-                    String lastTitle = ConfigAgent.getStr("book.lastEpTitle");
-                    String lastAlbum = ConfigAgent.getStr("book.lastAlbum");
-                    String lastAid = ConfigAgent.getStr("book.lastAlbumId");
-                    int lastIdx = ConfigAgent.getInt("book.lastEpIndex", 0);
-                    long lastPos = resumeCfg ? longCfg("book.lastPosMs", 0L) : 0L;
+                String qArg = args == null ? "" : args.optString("q", "").trim();
+                String url = args == null ? "" : args.optString("url", "").trim();
+                if (resumeReq && qArg.length() == 0 && url.length() == 0) {
+                    String reqAid = args == null ? "" : args.optString("albumId", "").trim();
+                    JSONObject bp = reqAid.length() > 0 ? getBookProgress(reqAid, "") : null;
+                    String lastAid = bp != null ? bp.optString("albumId", reqAid) : ConfigAgent.getStr("book.lastAlbumId");
+                    String lastAlbum = bp != null ? bp.optString("album", "") : ConfigAgent.getStr("book.lastAlbum");
+                    int lastIdx = bp != null ? bp.optInt("epIndex", 0) : ConfigAgent.getInt("book.lastEpIndex", 0);
+                    String lastTitle = bp != null ? bp.optString("epTitle", "") : ConfigAgent.getStr("book.lastEpTitle");
+                    String lastUrl = bp != null ? bp.optString("url", "") : ConfigAgent.getStr("book.lastUrl");
+                    long rawPos = resumeCfg ? (bp != null ? bp.optLong("posMs", 0L) : longCfg("book.lastPosMs", 0L)) : 0L;
+                    long lastPos = rawPos > 5000L ? rawPos - 5000L : rawPos;
                     if (lastUrl.length() == 0 && lastAid.length() == 0) {
                         return J.err("", "E_NOT_FOUND", "还没有有声书收听记录");
                     }
-                    String b = base();
-                    if (autoplay && lastAid.length() > 0 && b.length() > 0) {
-                        JSONArray eps = fetchEpisodesWithFallback(b, lastAid, 1, 50, 0);
+                    if (lastAid.length() > 0 && (lastPos <= 0L || lastUrl.length() == 0)) {
+                        JSONObject bp2 = getBookProgress(lastAid, lastAlbum);
+                        if (bp2 != null) {
+                            if (lastIdx <= 0) lastIdx = bp2.optInt("epIndex", lastIdx);
+                            if (lastPos <= 0L) {
+                                long p2 = bp2.optLong("posMs", 0L);
+                                lastPos = p2 > 5000L ? p2 - 5000L : p2;
+                            }
+                            if (lastUrl.length() == 0) lastUrl = bp2.optString("url", "");
+                            if (lastTitle.length() == 0) lastTitle = bp2.optString("epTitle", "");
+                        }
+                    }
+                    if (autoplay && lastAid.length() > 0) {
+                        JSONArray eps = XimalayaDirect.episodes(lastAid, 1, 50, 0, cookie());
                         JSONArray q = buildQueue(eps, lastAlbum);
                         if (q.length() > 0) {
                             int idx = Math.max(0, Math.min(lastIdx, q.length() - 1));
+                            JSONObject epObj = q.optJSONObject(idx);
+                            if (epObj != null && epObj.optString("url", "").length() > 0) {
+                                lastUrl = epObj.optString("url", lastUrl);
+                                lastTitle = epObj.optString("title", lastTitle);
+                            }
                             PCtl.playQueue(q, idx);
+                            saveLastBook(lastAid, lastAlbum, idx, lastTitle, lastUrl, lastPos);
                             scheduleSeekIfNeeded(lastPos);
                             JSONObject d = J.obj();
                             J.put(d, "playing", Boolean.TRUE);
                             J.put(d, "resumed", Boolean.TRUE);
                             J.put(d, "title", lastTitle);
                             J.put(d, "album", lastAlbum);
+                            J.put(d, "epIndex", Integer.valueOf(idx));
                             J.put(d, "posMs", Long.valueOf(lastPos));
                             return J.ok("", d);
                         }
@@ -285,7 +305,6 @@ public final class BookAgent {
                     return J.ok("", d);
                 }
 
-                String url = args == null ? "" : args.optString("url", "").trim();
                 String title = args == null ? "有声书" : args.optString("title", "有声书");
                 String author = args == null ? "喜马拉雅" : args.optString("author", "喜马拉雅");
                 String album = args == null ? author : args.optString("album", author);
@@ -294,8 +313,16 @@ public final class BookAgent {
                 JSONArray passedEps = args == null ? null : args.optJSONArray("episodes");
 
                 if (url.length() > 0) {
-                    long seekMs = (resumeCfg && url.equals(ConfigAgent.getStr("book.lastUrl")))
-                            ? longCfg("book.lastPosMs", 0L) : 0L;
+                    long seekMs = 0L;
+                    if (resumeCfg) {
+                        JSONObject bp = getBookProgress(albumId, album);
+                        if (bp != null && url.equals(bp.optString("url", ""))) {
+                            long p = bp.optLong("posMs", 0L);
+                            seekMs = p > 5000L ? p - 5000L : p;
+                        } else if (url.equals(ConfigAgent.getStr("book.lastUrl"))) {
+                            seekMs = longCfg("book.lastPosMs", 0L);
+                        }
+                    }
                     boolean queued = false;
                     if (autoplay && passedEps != null && passedEps.length() > 1) {
                         JSONArray q = buildQueue(passedEps, album);
@@ -319,12 +346,12 @@ public final class BookAgent {
                     return J.ok("", d);
                 }
 
-                String q = args == null ? "" : args.optString("q", "").trim();
-                String b = base();
+                String q = qArg;
                 if (q.length() == 0) return J.err("", "E_BAD_ARG", "缺少 url 或 q");
-                if (b.length() == 0) return J.err("", "E_NO_SERVICE", "未配置喜马拉雅有声书服务地址");
-                JSONObject sr = get(b, "/api/ab/search?q=" + enc(q) + "&n=5");
-                JSONArray books = sr == null ? null : sr.optJSONArray("books");
+                if (!boolCfg("book.enabled", true)) {
+                    return J.err("", "E_DISABLED", "有声书已停用，请在「音源 → 有声书」开启");
+                }
+                JSONArray books = XimalayaDirect.search(q, 5, cookie());
                 if (books == null || books.length() == 0) {
                     return J.err("", "E_NOT_FOUND", "没有搜到相关喜马拉雅专辑：" + q);
                 }
@@ -332,20 +359,28 @@ public final class BookAgent {
                 String aid = firstBook == null ? "" : firstBook.optString("id", firstBook.optString("albumId", ""));
                 String bookTitle = firstBook == null ? q : firstBook.optString("title", q);
                 if (aid.length() == 0) return J.err("", "E_NOT_FOUND", "专辑缺少 ID");
-                JSONArray eps = fetchEpisodesWithFallback(b, aid, 1, 50, 0);
+                JSONArray eps = XimalayaDirect.episodes(aid, 1, 50, 0, cookie());
                 if (eps == null || eps.length() == 0) {
                     return J.err("", "E_NOT_FOUND", "专辑暂无可播放分集：" + bookTitle);
                 }
                 JSONArray queue = buildQueue(eps, bookTitle);
                 if (queue.length() == 0) return J.err("", "E_NOT_FOUND", "分集缺少播放链接");
-                int startIdx = (resumeCfg && aid.equals(ConfigAgent.getStr("book.lastAlbumId")))
-                        ? Math.max(0, Math.min(ConfigAgent.getInt("book.lastEpIndex", 0), queue.length() - 1))
-                        : 0;
+                int startIdx = 0;
+                long savedRawPos = 0L;
+                if (resumeCfg) {
+                    JSONObject bp = getBookProgress(aid, bookTitle);
+                    if (bp != null) {
+                        startIdx = Math.max(0, Math.min(bp.optInt("epIndex", 0), queue.length() - 1));
+                        savedRawPos = bp.optLong("posMs", 0L);
+                    } else if (aid.equals(ConfigAgent.getStr("book.lastAlbumId"))) {
+                        startIdx = Math.max(0, Math.min(ConfigAgent.getInt("book.lastEpIndex", 0), queue.length() - 1));
+                        savedRawPos = longCfg("book.lastPosMs", 0L);
+                    }
+                }
                 JSONObject curEp = queue.optJSONObject(startIdx);
                 String curTitle = curEp == null ? bookTitle : curEp.optString("title", bookTitle);
                 String curUrl = curEp == null ? "" : curEp.optString("url", "");
-                long seekMs = (resumeCfg && curUrl.length() > 0 && curUrl.equals(ConfigAgent.getStr("book.lastUrl")))
-                        ? longCfg("book.lastPosMs", 0L) : 0L;
+                long seekMs = savedRawPos > 5000L ? savedRawPos - 5000L : savedRawPos;
                 if (autoplay && queue.length() > 1) {
                     PCtl.playQueue(queue, startIdx);
                 } else {
@@ -354,10 +389,58 @@ public final class BookAgent {
                 saveLastBook(aid, bookTitle, startIdx, curTitle, curUrl, seekMs);
                 scheduleSeekIfNeeded(seekMs);
                 JSONObject d = J.obj();
+                J.put(d, "albumId", aid);
                 J.put(d, "album", bookTitle);
+                J.put(d, "epIndex", Integer.valueOf(startIdx));
+                J.put(d, "resumedMs", Long.valueOf(seekMs));
                 J.put(d, "count", Integer.valueOf(queue.length()));
                 J.put(d, "autoplayNext", Boolean.valueOf(autoplay));
                 return J.ok("", d);
+            }
+        });
+
+        /* ---------- 我的节目（有声书收藏 & 按书续播） ---------- */
+        r.register("prog.list", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                JSONArray items = loadProgs();
+                JSONObject d = J.obj();
+                J.put(d, "items", items);
+                J.put(d, "count", Integer.valueOf(items.length()));
+                return J.ok("", d);
+            }
+        });
+
+        r.register("prog.has", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String aid = args == null ? "" : args.optString("albumId", "").trim();
+                String album = args == null ? "" : args.optString("album", args.optString("title", "")).trim();
+                boolean has = findProgIndex(loadProgs(), aid, album) >= 0;
+                JSONObject d = J.obj();
+                J.put(d, "has", Boolean.valueOf(has));
+                return J.ok("", d);
+            }
+        });
+
+        r.register("prog.add", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                return handleProgAdd(args);
+            }
+        });
+
+        r.register("prog.remove", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                return handleProgRemove(args);
+            }
+        });
+
+        r.register("prog.play", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                return handleProgPlay(r, args);
             }
         });
     }
@@ -379,124 +462,373 @@ public final class BookAgent {
         return queue;
     }
 
-    /** 优先调有声书容器 /api/ab/episodes；容器返回空列表时回退喜马拉雅 web revision/play/v1/show */
-    private static JSONArray fetchEpisodesWithFallback(
-            String baseUrl, String albumId, int page, int size, int sort) {
-        String path = "/api/ab/episodes?albumId=" + enc(albumId)
-                + "&page=" + page + "&size=" + size + "&sort=" + sort;
-        JSONObject resp = get(baseUrl, path);
-        JSONArray eps = resp == null ? null : resp.optJSONArray("episodes");
-        if (eps != null && eps.length() > 0) {
-            return eps;
+    /** 兼容保留：委托给 XimalayaDirect 解析 /revision/play/v1/show 响应 */
+    public static JSONArray parseRevisionShowEpisodes(String rawJson, String streamBaseUrl) {
+        return XimalayaDirect.parseRevisionShow(rawJson);
+    }
+
+    // ==================== 我的节目 & 按书续播持久化 ====================
+
+    private static File hubFile(String name) {
+        File dir = Hub.filesDir();
+        if (dir == null) dir = new File(System.getProperty("java.io.tmpdir", "/tmp"));
+        if (!dir.exists()) dir.mkdirs();
+        return new File(dir, name);
+    }
+
+    private static String normBookKey(String s) {
+        if (s == null) return "";
+        return s.trim().toLowerCase(Locale.ROOT).replaceAll("[\\s\\p{Punct}《》【】]+", "");
+    }
+
+    private static JSONObject loadPosMap() {
+        synchronized (PROG_LOCK) {
+            if (posCache != null) {
+                try { return new JSONObject(posCache.toString()); } catch (Throwable ignore) { }
+            }
+            File f = hubFile(POS_FILE);
+            if (!f.exists()) {
+                posCache = new JSONObject();
+                return new JSONObject();
+            }
+            try {
+                posCache = new JSONObject(readFileUtf8(f));
+            } catch (Throwable t) {
+                posCache = new JSONObject();
+            }
+            try { return new JSONObject(posCache.toString()); } catch (Throwable t) { return new JSONObject(); }
         }
-        if (page > 1) {
-            return resp != null ? (eps != null ? eps : new JSONArray()) : null;
+    }
+
+    private static void savePosMap(JSONObject map) {
+        synchronized (PROG_LOCK) {
+            posCache = map;
+            writeFileUtf8(hubFile(POS_FILE), map.toString());
         }
-        int showSize = Math.max(1, Math.min(size, 50));
-        String showUrl = "https://www.ximalaya.com/revision/play/v1/show?id="
-                + enc(albumId) + "&sort=" + sort + "&size=" + showSize + "&ptype=0";
-        try {
-            java.util.LinkedHashMap<String, String> hdr = new java.util.LinkedHashMap<String, String>();
-            hdr.put("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36");
-            hdr.put("Referer", "https://www.ximalaya.com/album/" + albumId);
-            com.r1.hub.net.TlsHttp.Resp r = com.r1.hub.net.TlsHttp.request(
-                    "GET", showUrl, null, null, hdr, "", true, TIMEOUT_MS);
-            if (r.code >= 200 && r.code < 400) {
-                JSONArray parsed = parseRevisionShowEpisodes(r.text(), baseUrl);
-                if (parsed.length() > 0 || resp != null) {
-                    return parsed;
+    }
+
+    private static void savePerBookProgress(String albumId, String album, int epIdx,
+                                            String epTitle, String url, long posMs) {
+        String key = (albumId != null && albumId.trim().length() > 0)
+                ? ("id:" + albumId.trim())
+                : ("name:" + normBookKey(album));
+        if ("id:".equals(key) || "name:".equals(key)) return;
+        JSONObject map = loadPosMap();
+        JSONObject row = J.obj();
+        J.put(row, "albumId", albumId == null ? "" : albumId.trim());
+        J.put(row, "album", album == null ? "" : album.trim());
+        J.put(row, "epIndex", Integer.valueOf(Math.max(0, epIdx)));
+        J.put(row, "epTitle", epTitle == null ? "" : epTitle.trim());
+        J.put(row, "url", url == null ? "" : url.trim());
+        J.put(row, "posMs", Long.valueOf(Math.max(0L, posMs)));
+        J.put(row, "updatedAt", Long.valueOf(System.currentTimeMillis()));
+        J.put(map, key, row);
+        if (map.length() > MAX_BOOK_POS) {
+            String oldestKey = null;
+            long oldestTs = Long.MAX_VALUE;
+            java.util.Iterator<String> it = map.keys();
+            while (it.hasNext()) {
+                String k = it.next();
+                JSONObject o = map.optJSONObject(k);
+                long ts = o == null ? 0L : o.optLong("updatedAt", 0L);
+                if (ts < oldestTs) { oldestTs = ts; oldestKey = k; }
+            }
+            if (oldestKey != null) map.remove(oldestKey);
+        }
+        savePosMap(map);
+
+        // 同步更新「我的节目」中对应书籍的播放进度
+        synchronized (PROG_LOCK) {
+            JSONArray progs = loadProgs();
+            int idx = findProgIndex(progs, albumId, album);
+            if (idx >= 0) {
+                JSONObject p = progs.optJSONObject(idx);
+                if (p != null) {
+                    J.put(p, "epIndex", Integer.valueOf(Math.max(0, epIdx)));
+                    J.put(p, "epTitle", epTitle == null ? "" : epTitle.trim());
+                    J.put(p, "url", url == null ? "" : url.trim());
+                    J.put(p, "posMs", Long.valueOf(Math.max(0L, posMs)));
+                    J.put(p, "updatedAt", Long.valueOf(System.currentTimeMillis()));
+                    saveProgs(progs);
                 }
             }
-        } catch (Throwable t) {
-            L.w("BookAgent 直连兜底拉取分集失败 albumId=" + albumId + " " + t);
         }
-        return resp != null ? new JSONArray() : null;
     }
 
-    /** 解析喜马拉雅 /revision/play/v1/show 响应为标准分集数组 */
-    public static JSONArray parseRevisionShowEpisodes(String rawJson, String streamBaseUrl) {
-        JSONArray out = new JSONArray();
-        if (rawJson == null || rawJson.trim().length() == 0) return out;
+    private static JSONObject getBookProgress(String albumId, String album) {
+        JSONObject map = loadPosMap();
+        if (albumId != null && albumId.trim().length() > 0) {
+            JSONObject hit = map.optJSONObject("id:" + albumId.trim());
+            if (hit != null) return hit;
+        }
+        String nk = normBookKey(album);
+        if (nk.length() > 0) {
+            JSONObject hit = map.optJSONObject("name:" + nk);
+            if (hit != null) return hit;
+            java.util.Iterator<String> it = map.keys();
+            while (it.hasNext()) {
+                JSONObject o = map.optJSONObject(it.next());
+                if (o != null && nk.equals(normBookKey(o.optString("album", "")))) return o;
+            }
+        }
+        JSONArray progs = loadProgs();
+        int pIdx = findProgIndex(progs, albumId, album);
+        return pIdx >= 0 ? progs.optJSONObject(pIdx) : null;
+    }
+
+    private static JSONArray loadProgs() {
+        synchronized (PROG_LOCK) {
+            if (progCache != null) return cloneJsonArr(progCache);
+            File f = hubFile(PROG_FILE);
+            if (!f.exists()) {
+                progCache = new JSONArray();
+                return new JSONArray();
+            }
+            try {
+                progCache = new JSONArray(readFileUtf8(f));
+            } catch (Throwable t) {
+                progCache = new JSONArray();
+            }
+            return cloneJsonArr(progCache);
+        }
+    }
+
+    private static void saveProgs(JSONArray arr) {
+        synchronized (PROG_LOCK) {
+            progCache = cloneJsonArr(arr);
+            writeFileUtf8(hubFile(PROG_FILE), progCache.toString());
+        }
+    }
+
+    private static int findProgIndex(JSONArray arr, String albumId, String album) {
+        String aid = albumId == null ? "" : albumId.trim();
+        String nk = normBookKey(album);
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject it = arr.optJSONObject(i);
+            if (it == null) continue;
+            String ia = it.optString("albumId", "").trim();
+            if (aid.length() > 0 && ia.length() > 0 && aid.equals(ia)) return i;
+            if (nk.length() > 0 && nk.equals(normBookKey(it.optString("album", "")))) return i;
+        }
+        return -1;
+    }
+
+    private static JSONObject handleProgAdd(JSONObject args) {
+        boolean cur = args == null || args.optBoolean("current", true);
+        String aid = args == null ? "" : args.optString("albumId", args.optString("id", "")).trim();
+        String album = args == null ? "" : args.optString("album", args.optString("title", "")).trim();
+        String anchor = args == null ? "" : args.optString("anchor", "").trim();
+        String cover = args == null ? "" : args.optString("cover", "").trim();
+        int epIdx = args == null ? -1 : args.optInt("epIndex", -1);
+        String epTitle = args == null ? "" : args.optString("epTitle", "").trim();
+        String url = args == null ? "" : args.optString("url", "").trim();
+        long posMs = args == null ? -1L : args.optLong("posMs", -1L);
+
+        if (cur && aid.length() == 0 && album.length() == 0) {
+            aid = ConfigAgent.getStr("book.lastAlbumId").trim();
+            album = ConfigAgent.getStr("book.lastAlbum").trim();
+            epIdx = ConfigAgent.getInt("book.lastEpIndex", 0);
+            epTitle = ConfigAgent.getStr("book.lastEpTitle").trim();
+            url = ConfigAgent.getStr("book.lastUrl").trim();
+            posMs = longCfg("book.lastPosMs", 0L);
+        }
+        if (aid.length() == 0 && album.length() == 0) {
+            return J.err("", "E_NOT_FOUND", "当前没有正在播放或最近播放的有声书可收藏");
+        }
+        if (album.length() == 0) album = "未知有声书 " + aid;
+        if (epIdx < 0) epIdx = 0;
+        if (posMs < 0L) {
+            JSONObject bp = getBookProgress(aid, album);
+            posMs = bp == null ? 0L : bp.optLong("posMs", 0L);
+        }
+
+        synchronized (PROG_LOCK) {
+            JSONArray arr = loadProgs();
+            int idx = findProgIndex(arr, aid, album);
+            if (idx >= 0) {
+                JSONObject ex = arr.optJSONObject(idx);
+                if (ex != null) {
+                    if (epTitle.length() > 0) J.put(ex, "epTitle", epTitle);
+                    if (url.length() > 0) J.put(ex, "url", url);
+                    if (cover.length() > 0) J.put(ex, "cover", cover);
+                    if (anchor.length() > 0) J.put(ex, "anchor", anchor);
+                    J.put(ex, "epIndex", Integer.valueOf(epIdx));
+                    J.put(ex, "posMs", Long.valueOf(posMs));
+                    J.put(ex, "updatedAt", Long.valueOf(System.currentTimeMillis()));
+                    saveProgs(arr);
+                }
+                JSONObject d = J.obj();
+                J.put(d, "added", Boolean.FALSE);
+                J.put(d, "album", album);
+                J.put(d, "count", Integer.valueOf(arr.length()));
+                J.put(d, "items", arr);
+                return J.ok("", d);
+            }
+            if (arr.length() >= MAX_PROGS) {
+                return J.err("", "E_LIMIT", "我的节目收藏数量已达上限");
+            }
+            JSONObject entry = J.obj();
+            J.put(entry, "albumId", aid);
+            J.put(entry, "album", album);
+            J.put(entry, "anchor", anchor);
+            J.put(entry, "cover", cover);
+            J.put(entry, "epIndex", Integer.valueOf(epIdx));
+            J.put(entry, "epTitle", epTitle);
+            J.put(entry, "url", url);
+            J.put(entry, "posMs", Long.valueOf(Math.max(0L, posMs)));
+            J.put(entry, "updatedAt", Long.valueOf(System.currentTimeMillis()));
+            JSONArray next = new JSONArray();
+            next.put(entry);
+            for (int i = 0; i < arr.length(); i++) next.put(arr.opt(i));
+            saveProgs(next);
+            JSONObject d = J.obj();
+            J.put(d, "added", Boolean.TRUE);
+            J.put(d, "album", album);
+            J.put(d, "count", Integer.valueOf(next.length()));
+            J.put(d, "items", next);
+            return J.ok("", d);
+        }
+    }
+
+    private static JSONObject handleProgRemove(JSONObject args) {
+        String aid = args == null ? "" : args.optString("albumId", args.optString("id", "")).trim();
+        String album = args == null ? "" : args.optString("album", args.optString("title", "")).trim();
+        if ((args == null || args.optBoolean("current", false)) && aid.length() == 0 && album.length() == 0) {
+            aid = ConfigAgent.getStr("book.lastAlbumId").trim();
+            album = ConfigAgent.getStr("book.lastAlbum").trim();
+        }
+        synchronized (PROG_LOCK) {
+            JSONArray arr = loadProgs();
+            int idx = findProgIndex(arr, aid, album);
+            JSONArray next = new JSONArray();
+            for (int i = 0; i < arr.length(); i++) {
+                if (i != idx) next.put(arr.opt(i));
+            }
+            if (idx >= 0) saveProgs(next);
+            JSONObject d = J.obj();
+            J.put(d, "removed", Boolean.valueOf(idx >= 0));
+            J.put(d, "count", Integer.valueOf(next.length()));
+            J.put(d, "items", next);
+            return J.ok("", d);
+        }
+    }
+
+    private static JSONObject handleProgPlay(OpRouter r, JSONObject args) {
+        String aid = args == null ? "" : args.optString("albumId", args.optString("id", "")).trim();
+        String q = args == null ? "" : args.optString("q", args.optString("album", "")).trim();
+        JSONArray arr = loadProgs();
+        if (arr.length() == 0) {
+            return J.err("", "E_NOT_FOUND", "「我的节目」还是空的，播书时说「收藏这本书」即可加入");
+        }
+        JSONObject target = null;
+        int idx = findProgIndex(arr, aid, q);
+        if (idx >= 0) {
+            target = arr.optJSONObject(idx);
+        } else if (q.length() > 0) {
+            String nk = normBookKey(q);
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it != null && normBookKey(it.optString("album", "")).contains(nk)) {
+                    target = it;
+                    break;
+                }
+            }
+        } else {
+            target = arr.optJSONObject(0);
+        }
+        if (target == null) {
+            return J.err("", "E_NOT_FOUND", "在「我的节目」里没有找到：" + q);
+        }
+        String tAid = target.optString("albumId", "").trim();
+        String tAlbum = target.optString("album", "").trim();
+        int tEp = Math.max(0, target.optInt("epIndex", 0));
+        long rawPos = Math.max(0L, target.optLong("posMs", 0L));
+        long seekMs = rawPos > 5000L ? rawPos - 5000L : rawPos;
+        String tUrl = target.optString("url", "").trim();
+        String tEpTitle = target.optString("epTitle", tAlbum).trim();
+        boolean autoplay = boolCfg("book.autoplayNext", true);
+        if (autoplay && tAid.length() > 0) {
+            JSONArray eps = XimalayaDirect.episodes(tAid, 1, 50, 0, cookie());
+            JSONArray queue = buildQueue(eps, tAlbum);
+            if (queue.length() > 0) {
+                int playIdx = Math.max(0, Math.min(tEp, queue.length() - 1));
+                JSONObject ep = queue.optJSONObject(playIdx);
+                if (ep != null && ep.optString("url", "").length() > 0) {
+                    tUrl = ep.optString("url", tUrl);
+                    tEpTitle = ep.optString("title", tEpTitle);
+                }
+                PCtl.playQueue(queue, playIdx);
+                saveLastBook(tAid, tAlbum, playIdx, tEpTitle, tUrl, seekMs);
+                scheduleSeekIfNeeded(seekMs);
+                JSONObject d = J.obj();
+                J.put(d, "playing", Boolean.TRUE);
+                J.put(d, "album", tAlbum);
+                J.put(d, "title", tEpTitle);
+                J.put(d, "epIndex", Integer.valueOf(playIdx));
+                J.put(d, "resumedMs", Long.valueOf(seekMs));
+                J.put(d, "spoken", "正在继续播放收藏有声书 " + tAlbum);
+                return J.ok("", d);
+            }
+        }
+        if (tUrl.length() > 0) {
+            PCtl.playUrl(tEpTitle, tUrl, tAlbum, "喜马拉雅有声书");
+            saveLastBook(tAid, tAlbum, tEp, tEpTitle, tUrl, seekMs);
+            scheduleSeekIfNeeded(seekMs);
+            JSONObject d = J.obj();
+            J.put(d, "playing", Boolean.TRUE);
+            J.put(d, "album", tAlbum);
+            J.put(d, "title", tEpTitle);
+            J.put(d, "spoken", "正在继续播放 " + tAlbum);
+            return J.ok("", d);
+        }
+        if (tAlbum.length() > 0) {
+            JSONObject fwd = J.obj();
+            J.put(fwd, "q", tAlbum);
+            J.put(fwd, "resume", Boolean.TRUE);
+            JSONObject req = J.obj();
+            J.put(req, "op", "book.play");
+            J.put(req, "args", fwd);
+            return r.dispatch(req.toString());
+        }
+        return J.err("", "E_NOT_FOUND", "节目缺少可播放链接");
+    }
+
+    private static String readFileUtf8(File f) throws IOException {
+        FileInputStream in = new FileInputStream(f);
         try {
-            JSONObject root = new JSONObject(rawJson.trim());
-            if (root.optInt("ret", -1) != 200) return out;
-            JSONObject data = root.optJSONObject("data");
-            JSONArray list = data == null ? null : data.optJSONArray("tracksAudioPlay");
-            if (list == null) return out;
-            String base = streamBaseUrl == null ? "" : streamBaseUrl.trim();
-            while (base.endsWith("/")) base = base.substring(0, base.length() - 1);
-            for (int i = 0; i < list.length(); i++) {
-                JSONObject it = list.optJSONObject(i);
-                if (it == null) continue;
-                String tid = String.valueOf(it.opt("trackId")).trim();
-                if (tid.length() == 0 || "null".equals(tid)) continue;
-                String url = base.length() > 0
-                        ? (base + "/api/ab/stream?trackId=" + enc(tid))
-                        : resolveDirectTrackUrl(tid);
-                if (url.length() == 0) continue;
-                JSONObject ep = new JSONObject();
-                J.put(ep, "id", tid);
-                J.put(ep, "trackId", tid);
-                J.put(ep, "title", it.optString("trackName", "第 " + (i + 1) + " 集"));
-                J.put(ep, "url", url);
-                J.put(ep, "playUrl", url);
-                int dur = it.optInt("duration", 0);
-                J.put(ep, "duration", Integer.valueOf(dur));
-                J.put(ep, "dur", Integer.valueOf(dur));
-                int idx = it.optInt("index", i + 1) - 1;
-                J.put(ep, "index", Integer.valueOf(Math.max(0, idx)));
-                J.put(ep, "isPaid", Boolean.valueOf(it.optBoolean("isPaid", false)));
-                out.put(ep);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream();
+            byte[] buf = new byte[4096];
+            int n;
+            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            return new String(bos.toByteArray(), "UTF-8");
+        } finally {
+            in.close();
+        }
+    }
+
+    private static void writeFileUtf8(File f, String content) {
+        try {
+            FileOutputStream fos = new FileOutputStream(f);
+            try {
+                fos.write(content.getBytes("UTF-8"));
+            } finally {
+                fos.close();
             }
         } catch (Throwable t) {
-            L.w("BookAgent 解析 revision/show 失败: " + t);
+            L.w("BookAgent 写入文件失败 " + f.getName() + ": " + t.getMessage());
+        }
+    }
+
+    private static JSONArray cloneJsonArr(JSONArray src) {
+        JSONArray out = new JSONArray();
+        if (src == null) return out;
+        for (int i = 0; i < src.length(); i++) {
+            JSONObject it = src.optJSONObject(i);
+            if (it != null) {
+                try { out.put(new JSONObject(it.toString())); }
+                catch (Throwable t) { out.put(it); }
+            }
         }
         return out;
-    }
-
-    private static String resolveDirectTrackUrl(String trackId) {
-        try {
-            java.util.LinkedHashMap<String, String> hdr = new java.util.LinkedHashMap<String, String>();
-            hdr.put("User-Agent", "Mozilla/5.0 (Linux; Android 10) AppleWebKit/537.36 Chrome/120.0.0.0 Mobile Safari/537.36");
-            hdr.put("Referer", "https://m.ximalaya.com/");
-            com.r1.hub.net.TlsHttp.Resp r = com.r1.hub.net.TlsHttp.request(
-                    "GET", "https://m.ximalaya.com/tracks/" + enc(trackId) + ".json",
-                    null, null, hdr, "", true, TIMEOUT_MS);
-            if (r.code >= 200 && r.code < 400) {
-                JSONObject jo = new JSONObject(r.text().trim());
-                String u = jo.optString("play_path_64", "");
-                if (u.length() == 0) u = jo.optString("play_path", "");
-                return u.trim();
-            }
-        } catch (Throwable ignore) { }
-        return "";
-    }
-
-    // ==================== 极简 HTTP（只用 GET + JSON） ====================
-
-    private static String enc(String s) {
-        try {
-            return java.net.URLEncoder.encode(s, "UTF-8");
-        } catch (Throwable t) {
-            return s;
-        }
-    }
-
-    /** GET 并解析为 JSONObject；支持 HTTP/HTTPS 与 chunked 响应 */
-    private static JSONObject get(String baseUrl, String path) {
-        try {
-            com.r1.hub.net.TlsHttp.Resp r = com.r1.hub.net.TlsHttp.request(
-                    "GET", baseUrl + path, null, null, null, "", true, TIMEOUT_MS);
-            if (r.code < 200 || r.code >= 400) {
-                L.w("BookAgent GET HTTP " + r.code + " " + baseUrl + path);
-                return null;
-            }
-            String body = r.text().trim();
-            if (body.length() == 0) return null;
-            return new JSONObject(body);
-        } catch (Throwable t) {
-            L.w("BookAgent GET 失败 " + baseUrl + path + " " + t);
-            return null;
-        }
     }
 }

@@ -56,12 +56,19 @@ public final class ConfigAgent {
         //   xf_voice / tts_engine / chat_rounds），这样"复刻"是逐字段对齐的，
         //   以后要接老汪那套后端也不用改前端。
         DEFAULTS.put("gw.enabled", Boolean.FALSE);
-        DEFAULTS.put("gw.mode", "gateway");                      // gateway | direct_ai | xiaoai
+        DEFAULTS.put("gw.mode", "direct_ai");                    // direct_ai | xiaoai（已免容器直连）
+        DEFAULTS.put("gw.asrChain", "");                         // 逗号分隔: unisound,doubao,sf_direct,xf
+        DEFAULTS.put("gw.ttsChain", "");                         // 逗号分隔: local,doubao,edge,xf
         DEFAULTS.put("gw.url", "");
         DEFAULTS.put("gw.asrModel", "FunAudioLLM/SenseVoiceSmall");
+        DEFAULTS.put("gw.doubaoAppId", "");
+        DEFAULTS.put("gw.doubaoToken", "");
+        DEFAULTS.put("gw.doubaoVoice", "zh_female_vv_uranus_bigtts");
+        DEFAULTS.put("gw.doubaoAsrResource", "volc.seedasr.sauc.duration");
+        DEFAULTS.put("gw.doubaoTtsResource", "seed-tts-2.0");
         DEFAULTS.put("gw.edgeVoice", "zh-CN-XiaoxiaoNeural");   // = edge_voice
         DEFAULTS.put("gw.xfVoice", "");                          // = xf_voice（空=小燕）
-        DEFAULTS.put("gw.ttsEngine", "edge");                    // = tts_engine：edge|xf
+        DEFAULTS.put("gw.ttsEngine", "edge");                    // = tts_engine：doubao|edge|xf
         DEFAULTS.put("gw.chatRounds", Integer.valueOf(5));       // = chat_rounds
         DEFAULTS.put("gw.sfKey", "");                            // = sf_key（硅基流动）
         DEFAULTS.put("gw.xfAppId", "");                          // = app_id
@@ -70,6 +77,7 @@ public final class ConfigAgent {
 
         // ---- AI 大模型 ----
         DEFAULTS.put("ai.enabled", Boolean.FALSE);
+        DEFAULTS.put("ai.stream", Boolean.TRUE);                 // 流式思考 + 分句并发 TTS
         DEFAULTS.put("ai.engineMode", "api");        // api | xiaoai（小爱集成）
         DEFAULTS.put("ai.provider", "");             // 老汪 ai_provider（openai/ollama/…）
         DEFAULTS.put("ai.baseUrl", "");
@@ -104,9 +112,12 @@ public final class ConfigAgent {
         DEFAULTS.put("voice.chatRounds", Integer.valueOf(5));
 
         // ---- 音源 ----
-        /* 在线音乐总模式：device（扫码直登）| docker_split（分平台多容器）| docker_agg（go-music-api 聚合） */
+        /* 在线音乐总模式：device（扫码直登）| docker_split（分平台多容器）| docker_agg（聚合音乐 API：go-music-api 或落雪 lxserver） */
         DEFAULTS.put("music.online.mode", "device");
+        DEFAULTS.put("music.agg.provider", "gomusic"); // gomusic | lxserver
         DEFAULTS.put("music.agg.api", "");
+        DEFAULTS.put("music.agg.user", "");
+        DEFAULTS.put("music.agg.token", "");
         DEFAULTS.put("music.agg.sources", "");
         DEFAULTS.put("music.agg.quality", "auto");
         DEFAULTS.put("music.local.enabled", Boolean.FALSE);
@@ -145,10 +156,12 @@ public final class ConfigAgent {
          * UI 上是「音乐源配置（拖动排序）」那张卡，拖动改的就是它。 */
         DEFAULTS.put("music.order", "netease,qq,kuwo,navidrome");
 
-        // ---- 有声书 ----
-        /* 有声书：只保留喜马拉雅（已去掉早期本地目录挂载选项与 xmlyProxy）。
-         * url 指向 NAS 侧的有声书服务，接口与小智 /api/ab/* 同款。 */
-        DEFAULTS.put("book.enabled", Boolean.FALSE);
+        // ---- 有声书（喜马拉雅内置直连，零 Docker 依赖，对齐蜻蜓 FM） ----
+        DEFAULTS.put("book.enabled", Boolean.TRUE);
+        DEFAULTS.put("book.source", "ximalaya");
+        DEFAULTS.put("book.cookie", "");
+        DEFAULTS.put("auth.ximalaya.nick", "");
+        DEFAULTS.put("auth.ximalaya.uid", "");
         DEFAULTS.put("book.url", "");
         DEFAULTS.put("book.autoplayNext", Boolean.TRUE);
         DEFAULTS.put("book.resume", Boolean.TRUE);
@@ -159,6 +172,14 @@ public final class ConfigAgent {
         DEFAULTS.put("book.lastUrl", "");
         DEFAULTS.put("book.lastPosMs", Long.valueOf(0L));
 
+        // ---- 在线电台 FM（蜻蜓 FM + 自定义电台清单） ----
+        DEFAULTS.put("fm.enabled", Boolean.TRUE);
+        DEFAULTS.put("fm.source", "qingting");
+        DEFAULTS.put("fm.cookie", "");
+        DEFAULTS.put("auth.qingting.nick", "");
+        DEFAULTS.put("auth.qingting.uid", "");
+        DEFAULTS.put("fm.stations", "");
+
         // ---- 智能家居 ----
         DEFAULTS.put("ha.enabled", Boolean.FALSE);
         DEFAULTS.put("ha.url", "");
@@ -168,6 +189,7 @@ public final class ConfigAgent {
 
         // ---- 天气 ----
         DEFAULTS.put("weather.enabled", Boolean.FALSE);
+        DEFAULTS.put("weather.url", "https://devapi.qweather.com");
         DEFAULTS.put("weather.key", "");
         DEFAULTS.put("weather.kid", "");
         DEFAULTS.put("weather.projectId", "");
@@ -175,12 +197,21 @@ public final class ConfigAgent {
         /* 默认地点：语音问「明天天气」且没带城市名时用（老汪 qw_city） */
         DEFAULTS.put("weather.city", "");
 
-        // ---- 灯光默认参数（开关走 light.power op，这里存的是"上次用过的参数"）----
+        // ---- 灯光默认参数（原厂逻辑：默认仅在播放音乐时点亮底部 15 颗氛围灯）----
+        DEFAULTS.put("light.enabled", Boolean.FALSE);
+        DEFAULTS.put("light.musicOnly", Boolean.TRUE);
         DEFAULTS.put("light.effect", "mono");
         DEFAULTS.put("light.color", "#4C8DFF");
         DEFAULTS.put("light.brightness", Integer.valueOf(80));
         DEFAULTS.put("light.speed", Integer.valueOf(50));
         DEFAULTS.put("light.scale", Integer.valueOf(0));
+        // ---- 纯夜灯模式 ----
+        DEFAULTS.put("light.night.enabled", Boolean.FALSE);
+        DEFAULTS.put("light.night.part", "both"); // both | top | bottom
+        DEFAULTS.put("light.night.color", "#FF8C1A");
+        DEFAULTS.put("light.night.brightness", Integer.valueOf(30));
+        // ---- 独立闹钟音量（0=沿用当前媒体音量；1..100=响铃时临时调整并在结束时还原） ----
+        DEFAULTS.put("alarm.volume", Integer.valueOf(60));
 
         // ---- 投放服务（开关位，实际切换由 cast.* op 执行）----
         DEFAULTS.put("cast.dlna", Boolean.FALSE);
@@ -681,6 +712,7 @@ public final class ConfigAgent {
 
         // AI 主备与引擎模式（api | xiaoai）
         J.put(w, "ai_enabled", Boolean.valueOf(s.optBoolean("ai.enabled", false)));
+        J.put(w, "ai_stream", Boolean.valueOf(s.optBoolean("ai.stream", true)));
         J.put(w, "ai_engine_mode", s.optString("ai.engineMode", "api"));
         J.put(w, "ai_provider", s.optString("ai.provider", ""));
         J.put(w, "ai_base_url", s.optString("ai.baseUrl", ""));
@@ -702,6 +734,9 @@ public final class ConfigAgent {
 
         // 天气（和风）
         boolean wOn = s.optBoolean("weather.enabled", false);
+        String wUrl = normBaseUrl(s.optString("weather.url", "https://devapi.qweather.com"));
+        if (wUrl.length() == 0) wUrl = "https://devapi.qweather.com";
+        J.put(w, "qweather_url", wUrl);
         J.put(w, "qweather_token", wOn ? s.optString("weather.key", "") : "");
         J.put(w, "qw_city", s.optString("weather.city", ""));
         J.put(w, "qw_kid", wOn ? s.optString("weather.kid", "") : "");
@@ -738,11 +773,18 @@ public final class ConfigAgent {
         J.put(w, "music_order", s.optString("music.order", "netease,qq,kuwo,navidrome"));
         J.put(w, "wakeup_sens_offset", s.optString("voice.wakeupSens", "0"));
 
-        // 自建语音网关（同步写入 device gateway_prefs，无激活码校验）
+        // 自建语音引擎配置（全部由 R1 端侧原生直连，无需自建容器）
         J.put(w, "gw_enabled", Boolean.valueOf(s.optBoolean("gw.enabled", false)));
-        J.put(w, "gw_mode", s.optString("gw.mode", "gateway"));
-        J.put(w, "gw_url", normBaseUrl(s.optString("gw.url", "")));
+        J.put(w, "gw_mode", s.optString("gw.mode", "direct_ai"));
+        J.put(w, "gw_asr_chain", s.optString("gw.asrChain", ""));
+        J.put(w, "gw_tts_chain", s.optString("gw.ttsChain", ""));
+        J.put(w, "gw_url", "");
         J.put(w, "gw_asr_model", s.optString("gw.asrModel", "FunAudioLLM/SenseVoiceSmall"));
+        J.put(w, "gw_doubao_app_id", s.optString("gw.doubaoAppId", ""));
+        J.put(w, "gw_doubao_token", s.optString("gw.doubaoToken", ""));
+        J.put(w, "gw_doubao_voice", s.optString("gw.doubaoVoice", "zh_female_vv_uranus_bigtts"));
+        J.put(w, "gw_doubao_asr_resource", s.optString("gw.doubaoAsrResource", "volc.seedasr.sauc.duration"));
+        J.put(w, "gw_doubao_tts_resource", s.optString("gw.doubaoTtsResource", "seed-tts-2.0"));
         J.put(w, "gw_tts_engine", s.optString("gw.ttsEngine", "edge"));
         J.put(w, "gw_edge_voice", s.optString("gw.edgeVoice", "zh-CN-XiaoxiaoNeural"));
         J.put(w, "gw_chat_rounds", Integer.valueOf(s.optInt("gw.chatRounds", 5)));
@@ -754,17 +796,32 @@ public final class ConfigAgent {
         J.put(w, "asr_max_duration", Integer.valueOf(s.optInt("voice.asrMaxDuration", 25)));
         J.put(w, "xiaoai_enabled", Boolean.valueOf(s.optBoolean("voice.xiaoaiEnabled", false)));
         J.put(w, "mute_boot_sound", Boolean.valueOf(s.optBoolean("device.muteBootSound", false)));
+        J.put(w, "night_light_enabled", Boolean.valueOf(s.optBoolean("light.night.enabled", false)));
+        J.put(w, "alarm_volume", Integer.valueOf(s.optInt("alarm.volume", 60)));
 
         return w;
     }
 
-    private static String normBaseUrl(String u) {
+    static String normBaseUrl(String u) {
         if (u == null) return "";
         String s = u.trim();
         if (s.length() == 0) return "";
         if (!s.startsWith("http://") && !s.startsWith("https://")) s = "http://" + s;
         while (s.endsWith("/")) s = s.substring(0, s.length() - 1);
         return s;
+    }
+
+    private static String normBaseUrlList(String raw) {
+        if (raw == null || raw.trim().length() == 0) return "";
+        String[] parts = raw.split("[,;，；\\r\\n]+");
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.length; i++) {
+            String n = normBaseUrl(parts[i]);
+            if (n.length() == 0) continue;
+            if (sb.length() > 0) sb.append(',');
+            sb.append(n);
+        }
+        return sb.toString();
     }
 
     public static JSONObject syncToDeviceNow() {

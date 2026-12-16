@@ -170,8 +170,8 @@ public final class HubServer implements WsSession.OpDispatcher {
                 return;
             }
 
-            // --- 普通 HTTP（只支持 GET）---
-            if (!"GET".equals(req.method)) {
+            // --- 普通 HTTP（只支持 GET，/play 兼容 HEAD）---
+            if (!"GET".equals(req.method) && !("HEAD".equals(req.method) && "/play".equals(req.path))) {
                 HttpResp.error(out, 405, "只支持 GET", false);
                 sock.close();
                 return;

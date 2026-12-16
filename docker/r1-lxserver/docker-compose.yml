@@ -1,0 +1,16 @@
+services:
+  lxserver:
+    image: xcq0607/lxserver:latest
+    container_name: r1-lxserver
+    restart: unless-stopped
+    ports:
+      - "9527:9527"
+    volumes:
+      - ./data:/server/data
+      - ./music:/server/music
+      - ./logs:/server/logs
+      - ./cache:/server/cache
+    environment:
+      - TZ=Asia/Shanghai
+    labels:
+      - "com.centurylinklabs.watchtower.enable=false"

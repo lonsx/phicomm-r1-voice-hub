@@ -81,6 +81,12 @@ public final class GatewayGuard extends ANTDuplexHandler {
             VoiceGateway.onAsrSessionEnd(ctx, light, ctx.androidContext(), "asr_error");
             return true;
         }
+        if (VoiceGateway.flushPendingLocalAsr()) {
+            return true;
+        }
+        if (VoiceGateway.onFactoryAsrErrorFallback(ctx, light, ctx != null ? ctx.androidContext() : null)) {
+            return true;
+        }
         if (VoiceGateway.isFactoryHandled()) {
             return true;
         }
@@ -130,6 +136,7 @@ public final class GatewayGuard extends ANTDuplexHandler {
 
     @Override
     public void onNLUResult(int type, String result, ANTHandlerContext ctx) throws Exception {
+        VoiceGateway.captureFactoryWeatherNlu(result);
         if (ctx != null) {
             if (VoiceGateway.isActive(ctx.androidContext())) {
                 return;

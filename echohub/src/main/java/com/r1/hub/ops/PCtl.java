@@ -1,11 +1,17 @@
 package com.r1.hub.ops;
 
+import android.net.LocalServerSocket;
+import android.net.LocalSocket;
+import android.net.LocalSocketAddress;
 import com.r1.hub.J;
 import com.r1.hub.L;
 import com.r1.hub.ref.Ref;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.BufferedReader;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
 import java.util.List;
 
 /**
@@ -55,6 +61,13 @@ public final class PCtl {
     private static boolean lastPlaying = false;
     private static volatile boolean userPaused = false;
     private static volatile long pauseEpoch = 0L;
+
+    private static final String NETPLAYER_CTL_SOCKET = "r1_netplayer_ctl";
+    private static final Object NETPLAYER_LOCK = new Object();
+    private static volatile Object netPlayerRef = null;
+    private static volatile LocalServerSocket netPlayerServer = null;
+    private static boolean netPlayerThreadStarted = false;
+    private static volatile String lastSeekError = "";
 
     private PCtl() { }
 
@@ -210,6 +223,27 @@ public final class PCtl {
         return reportedPlaying || playState == 1 || playState == 6 || playState == 7;
     }
 
+    /** 轻量判断当前是否有音乐/投屏正在播放（供底部氛围灯联动使用，不扫描整张播放队列） */
+    public static boolean isPlaybackActiveNow() {
+        if (MiPlay.isCastActive()) return true;
+        if (userPaused) return false;
+        Object easy = easyPlayer();
+        if (easy != null && Boolean.TRUE.equals(Ref.call(easy, "isPlaying"))) {
+            return true;
+        }
+        Object p = player();
+        if (p == null) return false;
+        if (Boolean.TRUE.equals(Ref.call(p, "isPlaying"))) {
+            return true;
+        }
+        Object all = Ref.call(p, "getPlayAllStates");
+        if (all != null) {
+            int st = Ref.callInt(all, "getPlayState", -1);
+            return st == 1 || st == 6 || st == 7;
+        }
+        return false;
+    }
+
     // ---------------- 控制 ----------------
 
     public static boolean pause() {
@@ -217,23 +251,40 @@ public final class PCtl {
         if (p == null) return false;
         userPaused = true;
         pauseEpoch++;
-        return Ref.callBool(p, "pause");
+        boolean ok = Ref.callBool(p, "pause");
+        if (ok) LightAgent.onPlaybackStateHint(false);
+        return ok;
     }
 
-    /** 继续播放：原厂没有 resume，用 play(当前请求) 或 playIndex(当前索引) 实现 */
+    /** 继续播放：优先原位 start() 恢复暂停进度；仅当已停止/未准备无法直接 start() 时才回退 playIndex */
     public static boolean resume() {
         Object p = player();
         if (p == null) return false;
         userPaused = false;
         MiPlay.disconnectActiveCast();
-        // 先试 playIndex(当前索引, true)，startSelf=true 才能在 MEDIA_PREPARING 后立即 start
+        boolean ok = resumePlayer(p, easyPlayer());
+        if (ok) LightAgent.syncPlaybackAsync();
+        return ok;
+    }
+
+    public static boolean resumePlayer(Object p, Object easy) {
+        if (p == null) return false;
+        if (tryStartInPlace(easy) || (p != easy && tryStartInPlace(p))) {
+            return true;
+        }
         int idx = currentIndex(p);
         if (idx >= 0) {
             Boolean r = (Boolean) Ref.call(p, "playIndex", Integer.valueOf(idx), Boolean.TRUE);
             if (r != null && r.booleanValue()) return true;
         }
-        // 退回 start()
-        return Ref.callBool(p, "start");
+        return false;
+    }
+
+    private static boolean tryStartInPlace(Object target) {
+        if (target == null) return false;
+        Ref.clearError();
+        Boolean r = (Boolean) Ref.call(target, "start");
+        return r != null && r.booleanValue();
     }
 
     public static boolean stop() {
@@ -241,7 +292,9 @@ public final class PCtl {
         if (p == null) return false;
         userPaused = false;
         pauseEpoch++;
-        return Ref.callBool(p, "stop");
+        boolean ok = Ref.callBool(p, "stop");
+        if (ok) LightAgent.onPlaybackStateHint(false);
+        return ok;
     }
 
     public static boolean next() {
@@ -249,7 +302,9 @@ public final class PCtl {
         if (p == null) return false;
         userPaused = false;
         MiPlay.disconnectActiveCast();
-        return Ref.callBool(p, "playNext", Boolean.TRUE);
+        boolean ok = Ref.callBool(p, "playNext", Boolean.TRUE);
+        if (ok) LightAgent.syncPlaybackAsync();
+        return ok;
     }
 
     public static boolean prev() {
@@ -257,7 +312,9 @@ public final class PCtl {
         if (p == null) return false;
         userPaused = false;
         MiPlay.disconnectActiveCast();
-        return Ref.callBool(p, "playPre", Boolean.TRUE);
+        boolean ok = Ref.callBool(p, "playPre", Boolean.TRUE);
+        if (ok) LightAgent.syncPlaybackAsync();
+        return ok;
     }
 
     /** 按索引切歌并立即起播（NetPlayer4.playIndex 第二个参数为 startSelf） */
@@ -267,7 +324,9 @@ public final class PCtl {
         if (index < 0) return false;
         userPaused = false;
         MiPlay.disconnectActiveCast();
-        return Ref.callBool(p, "playIndex", Integer.valueOf(index), Boolean.TRUE);
+        boolean ok = Ref.callBool(p, "playIndex", Integer.valueOf(index), Boolean.TRUE);
+        if (ok) LightAgent.syncPlaybackAsync();
+        return ok;
     }
 
     /** 模式 1=随机 2=顺序 3=单曲；其他值原厂会拒绝 */
@@ -277,22 +336,202 @@ public final class PCtl {
         return p != null && Ref.callBool(p, "setPlayMode", Integer.valueOf(mode));
     }
 
-    /** seek 单位毫秒；原厂 seekInternal 收 int（毫秒） */
+    /** 由 :NetPlayer 进程 NetPlayerService.onCreate 注入本地 NetPlayer4，供跨进程 seek 使用 */
+    public static void attachNetPlayer(Object netPlayer) {
+        if (netPlayer == null) return;
+        netPlayerRef = netPlayer;
+        synchronized (NETPLAYER_LOCK) {
+            if (netPlayerThreadStarted) return;
+            netPlayerThreadStarted = true;
+        }
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                LocalServerSocket srv = null;
+                try {
+                    srv = new LocalServerSocket(NETPLAYER_CTL_SOCKET);
+                    netPlayerServer = srv;
+                    L.i("NetPlayer seek IPC 已启动: " + NETPLAYER_CTL_SOCKET);
+                    while (netPlayerRef != null && netPlayerServer == srv) {
+                        LocalSocket client = null;
+                        try {
+                            client = srv.accept();
+                            Object target = netPlayerRef;
+                            handleNetPlayerClient(target, client);
+                        } catch (Throwable acceptErr) {
+                            if (netPlayerServer != srv || netPlayerRef == null) break;
+                            L.w("NetPlayer IPC accept 异常: " + acceptErr.getMessage());
+                        } finally {
+                            if (client != null) {
+                                try { client.close(); } catch (Throwable ignore) { }
+                            }
+                        }
+                    }
+                } catch (Throwable bindErr) {
+                    L.e("NetPlayer seek IPC 启动失败", bindErr);
+                } finally {
+                    synchronized (NETPLAYER_LOCK) {
+                        netPlayerThreadStarted = false;
+                        if (netPlayerServer == srv) {
+                            netPlayerServer = null;
+                        }
+                    }
+                    if (srv != null) {
+                        try { srv.close(); } catch (Throwable ignore) { }
+                    }
+                }
+            }
+        }, "r1-np-seek-ipc");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    /** 由 :NetPlayer 进程 NetPlayerService.onDestroy 调用，释放本地控制 socket */
+    public static void detachNetPlayer() {
+        netPlayerRef = null;
+        LocalServerSocket srv;
+        synchronized (NETPLAYER_LOCK) {
+            srv = netPlayerServer;
+            netPlayerServer = null;
+            netPlayerThreadStarted = false;
+        }
+        if (srv != null) {
+            try { srv.close(); } catch (Throwable ignore) { }
+        }
+    }
+
+    private static void handleNetPlayerClient(Object netPlayer, LocalSocket client) {
+        try {
+            client.setSoTimeout(3000);
+            BufferedReader br = new BufferedReader(
+                    new InputStreamReader(client.getInputStream(), "UTF-8"));
+            String line = br.readLine();
+            String resp = processNetPlayerCommand(netPlayer, line);
+            OutputStream os = client.getOutputStream();
+            os.write((resp + "\n").getBytes("UTF-8"));
+            os.flush();
+        } catch (Throwable t) {
+            L.w("NetPlayer IPC 处理异常: " + t.getMessage());
+        }
+    }
+
+    public static String processNetPlayerCommand(Object netPlayer, String line) {
+        if (netPlayer == null || line == null) return "ERR:bad_req";
+        String cmd = line.trim();
+        if (!cmd.startsWith("SEEK:")) return "ERR:unknown_cmd";
+        int targetMs;
+        try {
+            targetMs = Integer.parseInt(cmd.substring(5).trim());
+        } catch (Throwable e) {
+            return "ERR:bad_pos";
+        }
+        if (targetMs < 0) targetMs = 0;
+        Ref.clearError();
+        Object r = Ref.call(netPlayer, "seekInternal", Integer.valueOf(targetMs));
+        if (r instanceof Number) {
+            int res = ((Number) r).intValue();
+            return res >= 0 ? ("OK:" + res) : "ERR:seek_not_ready";
+        }
+        String err = Ref.lastError();
+        return "ERR:" + (err == null || err.isEmpty() ? "seek_failed" : err);
+    }
+
+    private static int parseSeekResult(String resp, int fallbackMs) {
+        if (resp == null || !resp.startsWith("OK:")) return -1;
+        try {
+            int v = Integer.parseInt(resp.substring(3).trim());
+            return v >= 0 ? v : fallbackMs;
+        } catch (Throwable ignore) {
+            return fallbackMs;
+        }
+    }
+
+    private static int seekViaNetPlayerIpc(int targetMs) {
+        LocalSocket sock = null;
+        try {
+            sock = new LocalSocket();
+            sock.connect(new LocalSocketAddress(NETPLAYER_CTL_SOCKET));
+            sock.setSoTimeout(3000);
+            OutputStream os = sock.getOutputStream();
+            os.write(("SEEK:" + targetMs + "\n").getBytes("UTF-8"));
+            os.flush();
+            BufferedReader br = new BufferedReader(
+                    new InputStreamReader(sock.getInputStream(), "UTF-8"));
+            String resp = br.readLine();
+            if (resp != null && resp.startsWith("OK:")) {
+                lastSeekError = "";
+                return parseSeekResult(resp, targetMs);
+            }
+            lastSeekError = (resp != null && resp.startsWith("ERR:"))
+                    ? resp.substring(4) : "seek IPC 无响应";
+            return -1;
+        } catch (Throwable t) {
+            lastSeekError = "seek IPC 连接失败: " + t.getMessage();
+            L.w(lastSeekError);
+            return -1;
+        } finally {
+            if (sock != null) {
+                try { sock.close(); } catch (Throwable ignore) { }
+            }
+        }
+    }
+
+    /** seek 单位毫秒；优先直调 seekInternal，RemotePlayer 无此 Binder 方法时经 IPC 调 :NetPlayer */
     public static boolean seek(long ms) {
-        if (ms < 0) return false;
+        lastSeekError = "";
+        if (ms < 0) {
+            lastSeekError = "seek 位置不能为负";
+            return false;
+        }
         Object p = player();
-        if (p == null) return false;
+        if (p == null) {
+            lastSeekError = unavailableReason;
+            return false;
+        }
         // 越界保护：不超过已知总时长
         Object pos = Ref.call(p, "getPlayPosition");
         if (pos != null) {
             int total = Ref.callInt(pos, "getTotal_time", -1);
             if (total > 0 && ms > total) ms = total;
         }
-        Object r = Ref.call(p, "seekInternal", Integer.valueOf((int) ms));
+        int targetMs = (int) Math.min(ms, (long) Integer.MAX_VALUE);
+        Ref.clearError();
+        Object r = Ref.call(p, "seekInternal", Integer.valueOf(targetMs));
         if (r instanceof Number) {
-            return ((Number) r).intValue() >= 0;
+            int res = ((Number) r).intValue();
+            if (res >= 0) {
+                lastPosMs = res;
+                lastPosTs = System.currentTimeMillis();
+                return true;
+            }
+            lastSeekError = "seekInternal 返回 " + res;
+            return false;
         }
-        return r != null;
+        // 若同进程（或单测）已注入 netPlayerRef，直接调用
+        Object np = netPlayerRef;
+        if (np != null) {
+            String resp = processNetPlayerCommand(np, "SEEK:" + targetMs);
+            int res = parseSeekResult(resp, targetMs);
+            if (res >= 0) {
+                Ref.clearError();
+                lastSeekError = "";
+                lastPosMs = res;
+                lastPosTs = System.currentTimeMillis();
+                return true;
+            }
+            lastSeekError = resp.startsWith("ERR:") ? resp.substring(4) : resp;
+            return false;
+        }
+        // RemotePlayer 走跨进程本地 socket 调 :NetPlayer 进程 NetPlayer4.seekInternal(ms)
+        int ipcRes = seekViaNetPlayerIpc(targetMs);
+        if (ipcRes >= 0) {
+            Ref.clearError();
+            lastSeekError = "";
+            lastPosMs = ipcRes;
+            lastPosTs = System.currentTimeMillis();
+            return true;
+        }
+        return false;
     }
 
     /**
@@ -511,11 +750,18 @@ public final class PCtl {
         }
         Boolean start = Boolean.valueOf(startSelf);
         Object easy = easyPlayer();
+        boolean ok = false;
         if (easy != null && easy != netPlayer) {
             Boolean r = (Boolean) Ref.call(easy, "play", req, start);
-            if (r != null && r.booleanValue()) return true;
+            if (r != null && r.booleanValue()) ok = true;
         }
-        return netPlayer != null && Ref.callBool(netPlayer, "play", req, start);
+        if (!ok && netPlayer != null) {
+            ok = Ref.callBool(netPlayer, "play", req, start);
+        }
+        if (ok && startSelf) {
+            LightAgent.syncPlaybackAsync();
+        }
+        return ok;
     }
 
     // ---------------- 内部 ----------------
@@ -656,20 +902,30 @@ public final class PCtl {
         r.register("player.mode.set", h(new Cmd() {
             public boolean run(JSONObject a) { return setMode(a.optInt("mode", 0)); }
         }));
-        r.register("player.seek", h(new Cmd() {
-            public boolean run(JSONObject a) {
-                if (a.has("delta_ms")) {
+        r.register("player.seek", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                if (!available()) return J.err("", E_NO_PLAYER, unavailableReason());
+                long target;
+                if (args.has("delta_ms")) {
                     JSONObject st = state(true);
                     long cur = Math.max(0L, st.optLong("position", st.optLong("posMs", 0L)));
-                    long target = Math.max(0L, cur + a.optLong("delta_ms", 0L));
-                    return seek(target);
+                    target = Math.max(0L, cur + args.optLong("delta_ms", 0L));
+                } else {
+                    // 兼容两种入参：position_ms 与 pos
+                    target = args.has("position_ms") ? args.optLong("position_ms", -1)
+                            : args.optLong("pos", -1);
                 }
-                // 兼容两种入参：position_ms 与 pos
-                long ms = a.has("position_ms") ? a.optLong("position_ms", -1)
-                        : a.optLong("pos", -1);
-                return seek(ms);
+                if (seek(target)) {
+                    JSONObject d = J.obj();
+                    J.put(d, "position", Long.valueOf(lastPosMs >= 0 ? lastPosMs : target));
+                    return J.ok("", d);
+                }
+                String err = lastSeekError;
+                if (err == null || err.isEmpty()) err = Ref.lastError();
+                return J.err("", err == null || err.isEmpty() ? E_NO_API : err);
             }
-        }));
+        });
         r.register("player.info", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {

@@ -11,59 +11,58 @@ import java.util.TimerTask;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
- * 灯光：原厂 64~67 + 自研 68/70 效果。
+ * 灯光：原厂逻辑联动（仅播放音乐时点亮底部 15 颗氛围灯） + 自研动画效果。
  *
- * ── 原厂部分（总线 arg1 = 64~67） ───────────────────────────────
- *   64 开关 / 65 亮度 0-100 / 66 渐变速度 1-100 / 67 缩放 0|1
- *   走 MessageDispatchManager，player 侧的 PlayerVisualizerHelper
- *   switch 里有对应分支，发下去就生效。
+ * ── 硬件灯环分工 ────────────────────────────────────────────────
+ *   LedLight.setColor(long mask, int color)：
+ *     - bit0..bit14  (MASK_ALL = 0x7FFF)      ：底部 15 颗 RGB 氛围灯
+ *     - bit15..bit38 (0x7FFFFF8000)           ：顶部 24 颗白灯（唤醒方向 / 加载呼吸，由 device 侧控制）
+ *   ★ 重要约束：LightAgent 只操作底部 0x7FFF，绝不写入顶部 0x7FFFFF8000 掩码，
+ *     避免关闭氛围灯或暂停音乐时误灭顶部唤醒/拾音指示灯。
  *
- * ── 自研部分（arg1 = 68 / 70）─────────────────────────────────
- *   **重要事实**：arg1=68/70 在原厂 player 里**没有接收者**
- *   （PlayerVisualizerHelper 的 switch 只有 64-67），
- *   小飞只是把这两个值发下去，logcat 里没有任何反应。
- *
- *   所以要真正实现"七彩/旋转/单色/律动"，必须在**我们自己的进程里**
- *   直接驱动 LED。可用入口（实测存在）：
- *     com.phicomm.speaker.player.light.LedLight.setColor(long, int)
- *
- *   ★★★ 签名语义（2026-11-23 实测更正，之前注释写错了）：
- *     setColor(long mask, int color)  —— 第 1 个是**灯珠掩码**，不是颜色！
- *       掩码 bit0..bit14 = 底部 15 颗氛围灯（ALL = 0x7FFF）
- *       掩码 bit15..bit38 = 顶部 24 颗拾音灯（0x7FFFFF8000）
- *       第 2 个参数 color 是 0xRRGGBB，**传 0 就是熄灭**。
- *     依据：原厂 xiaozhi 源码 Amb.java
- *       `LedLight.setColor(ALL, 0)`  ← 关闭氛围灯就是写掩码 + 颜色 0
- *   旧实现把第 1 个参数当颜色传、第 2 个当亮度，等于「把所有灯设成某个颜色」，
- *   所以**灯永远关不掉**（用户反馈"灯光常亮"就是它）。
- *
- *   另注：关灯**不能**只发总线 arg1=64 的 0，也不该只调亮度 0 ——
- *   `set luma gain:0` 只是调光到最暗，LED 电源没断，眼睛看还是亮的。
- *   必须走 setColor(ALL, 0) 写黑。
- *
- *   我们的做法：用 Timer 按固定帧率改颜色，形成动画：
- *     rainbow → 色相 0→360 循环
- *     rotate  → 三个灯位依次点亮（不同色相偏移）
- *     mono    → 固定色
- *     pulse   → 与音量/节拍联动（简化为按音量映射亮度）
- *
- *   若 LedLight 不存在（不同底包），降级为发总线 arg1=68 并返回
- *   E_NO_VISUALIZER，**不静默成功** —— 免得界面显示"已应用"其实没效果。
+ * ── 原厂逻辑对齐 ────────────────────────────────────────────────
+ *   - 默认 musicOnly = true：灯光开关与效果设置仅作用于「音乐/媒体播放期间」。
+ *   - 暂停、停止、待机或语音唤醒暂停音乐期间，自动熄灭底部氛围灯（LedLight 写 0）；
+ *     恢复播放或切歌起播时自动恢复当前配置的灯效；若 LedLight 可用，同时通过总线
+ *     LIGHT_POWER=0 关闭原厂 PlayerVisualizer，避免两套动画互相覆盖闪烁。
  */
 public final class LightAgent {
+
+    public interface PlaybackProbe {
+        boolean isPlaying();
+    }
+
+    private static final PlaybackProbe DEFAULT_PROBE = new PlaybackProbe() {
+        @Override
+        public boolean isPlaying() {
+            return PCtl.isPlaybackActiveNow();
+        }
+    };
 
     private static final String CLS_LED = "com.phicomm.speaker.player.light.LedLight";
 
     /** 当前效果 */
     private static volatile String effect = "off";
-    /** 灯光开关态（由 light.power 维护，供 light.state 如实上报） */
+    /** 灯光功能总开关（开启后在 musicOnly 模式下会在播放音乐时自动亮起） */
     private static volatile boolean powered = false;
+    /** 原厂逻辑开关：true = 仅播放音乐时亮起；false = 常亮 */
+    private static volatile boolean musicOnly = true;
+    /** 最近观测到的音乐播放态 */
+    private static volatile boolean playbackActive = false;
     private static volatile int color = 0x4C8DFF;
     private static volatile int brightness = 80;
     private static volatile int speed = 50;
+    private static volatile int scaleMode = 0;
+    private static volatile boolean nightEnabled = false;
+    private static volatile String nightPart = "both"; // both | top | bottom
+    private static volatile int nightColor = 0xFF8C1A;
+    private static volatile int nightBrightness = 30;
+    private static volatile PlaybackProbe playbackProbe = DEFAULT_PROBE;
 
     private static Timer timer;
     private static final AtomicBoolean running = new AtomicBoolean(false);
+    private static final Object WATCH_LOCK = new Object();
+    private static Thread watchThread = null;
     private static int frame = 0;
     /**
      * 动画代数：每次 stopAnimation 自增。
@@ -76,39 +75,211 @@ public final class LightAgent {
 
     private LightAgent() { }
 
-    // ---------------- 原厂 64~67 ----------------
+    // ---------------- 原厂 64~67 + 播放联动 ----------------
 
     /** 上次的非 off 效果，开灯时用来恢复（避免"开了但没效果"） */
     private static volatile String lastEffect = "mono";
     /** 关灯前的亮度，开灯时恢复（关灯会把 brightness 置 0） */
     private static volatile int lastBrightness = 80;
 
+    public static synchronized void setPlaybackProbeForTest(PlaybackProbe probe) {
+        playbackProbe = probe != null ? probe : DEFAULT_PROBE;
+        playbackActive = probePlayback();
+        syncHardwareState();
+    }
+
+    private static boolean probePlayback() {
+        try {
+            return playbackProbe.isPlaying();
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    /** 启动时从持久化配置恢复灯光设置 */
+    public static void initFromConfig() {
+        try {
+            musicOnly = ConfigAgent.getBool("light.musicOnly");
+            String cfgEff = ConfigAgent.str("light.effect", "mono");
+            int c = parseColor(ConfigAgent.str("light.color", "#4C8DFF"));
+            if (c >= 0) color = c;
+            int bri = ConfigAgent.getInt("light.brightness", 80);
+            if (bri > 0) lastBrightness = Math.min(100, bri);
+            speed = Math.max(1, Math.min(100, ConfigAgent.getInt("light.speed", 50)));
+            scaleMode = ConfigAgent.getInt("light.scale", 0) > 0 ? 1 : 0;
+
+            boolean enabled = ConfigAgent.getBool("light.enabled");
+            if (!"off".equalsIgnoreCase(cfgEff)) {
+                lastEffect = cfgEff.toLowerCase();
+            }
+            if (enabled) {
+                powered = true;
+                effect = "off".equalsIgnoreCase(cfgEff) ? lastEffect : cfgEff.toLowerCase();
+                brightness = lastBrightness > 0 ? lastBrightness : 80;
+            } else {
+                powered = false;
+                effect = "off";
+                brightness = 0;
+            }
+            nightEnabled = ConfigAgent.getBool("light.night.enabled");
+            String np = ConfigAgent.str("light.night.part", "both").trim().toLowerCase();
+            if ("top".equals(np) || "bottom".equals(np) || "amb".equals(np)) {
+                nightPart = "amb".equals(np) ? "bottom" : np;
+            } else {
+                nightPart = "both";
+            }
+            int nc = parseColor(ConfigAgent.str("light.night.color", "#FF8C1A"));
+            if (nc >= 0) nightColor = nc;
+            int nb = ConfigAgent.getInt("light.night.brightness", 30);
+            nightBrightness = Math.max(0, Math.min(100, nb));
+            if (hasLed()) {
+                BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
+            }
+            playbackActive = probePlayback();
+            syncHardwareState();
+            ensureWatcherIfNeeded();
+        } catch (Throwable t) {
+            L.w("恢复灯光配置失败: " + t.getMessage());
+        }
+    }
+
+    /** 当前硬件底部 15 颗灯是否应该由音乐氛围灯驱动（开启纯夜灯时让位给夜灯） */
+    public static boolean shouldEmitHardwareLight() {
+        return !nightEnabled && powered && !"off".equals(effect) && brightness > 0 && (!musicOnly || playbackActive);
+    }
+
+    /** 由 PCtl 播放控制操作主动推送状态提示，零延迟同步灯效 */
+    public static void onPlaybackStateHint(boolean playing) {
+        playbackActive = playing;
+        if (powered && musicOnly) {
+            syncHardwareState();
+        }
+    }
+
+    /** 切歌/起播/断开投屏后异步多点复核一次真实播放状态 */
+    public static void syncPlaybackAsync() {
+        if (!powered || !musicOnly) return;
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                int[] waits = {0, 200, 600};
+                for (int i = 0; i < waits.length; i++) {
+                    try {
+                        if (waits[i] > 0) Thread.sleep(waits[i]);
+                        boolean cur = probePlayback();
+                        if (cur != playbackActive) {
+                            playbackActive = cur;
+                            syncHardwareState();
+                        }
+                    } catch (InterruptedException ie) {
+                        return;
+                    } catch (Throwable ignore) { }
+                }
+            }
+        }, "hub-light-sync");
+        t.setDaemon(true);
+        t.start();
+    }
+
+    private static void ensureWatcherIfNeeded() {
+        if (!powered || !musicOnly || !hasLed()) return;
+        synchronized (WATCH_LOCK) {
+            if (watchThread != null && watchThread.isAlive()) return;
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    while (powered && musicOnly) {
+                        try {
+                            Thread.sleep(400L);
+                            boolean cur = probePlayback();
+                            if (cur != playbackActive) {
+                                playbackActive = cur;
+                                syncHardwareState();
+                            }
+                        } catch (InterruptedException ie) {
+                            return;
+                        } catch (Throwable ignore) { }
+                    }
+                }
+            }, "hub-light-watch");
+            t.setDaemon(true);
+            watchThread = t;
+            t.start();
+        }
+    }
+
+    private static synchronized void syncHardwareState() {
+        stopAnimation();
+        if (nightEnabled) {
+            if (hasLed()) {
+                BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
+                applyNightHardware();
+            }
+            return;
+        }
+        if (!shouldEmitHardwareLight()) {
+            if (hasLed()) {
+                setLedMaskColor(MASK_TOP, 0);
+                ledOff();
+            }
+            return;
+        }
+        if (!hasLed()) return;
+        BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
+        if ("mono".equals(effect) || "solid".equals(effect)) {
+            setLedColor(scaledColor(color, brightness));
+        } else {
+            startAnimation(effect);
+        }
+    }
+
+    private static void persistKey(String key, Object val) {
+        try {
+            ConfigAgent.set(key, val);
+        } catch (Throwable ignore) { }
+    }
+
     public static boolean power(boolean on) {
         if (!on) {
-            // ★ 关灯：先停动画，再**真的写黑**，最后才发总线 64=0
-            //   顺序很重要 —— 先后写的会盖掉先写的，写黑必须最后落到灯上。
             stopAnimation();
             boolean led = ledOff();
             BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
             effect = "off";
             powered = false;
-            lastBrightness = brightness;
+            if (brightness > 0) lastBrightness = brightness;
             brightness = 0;
-            // ledOff 失败（没有 LedLight）时，靠总线兜底，但不能假装成功
+            persistKey("light.enabled", Boolean.FALSE);
             if (!led) {
                 L.w("关灯：LedLight 不可用，仅发总线 LIGHT_POWER=0");
             }
             return true;
         }
 
-        // 开灯：恢复上次效果与亮度，否则会停在 off 看着像没开
-        boolean ok = BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 1, null);
         if (lastBrightness <= 0) lastBrightness = 80;
         brightness = lastBrightness;
         powered = true;
+        if (lastEffect == null || lastEffect.isEmpty() || "off".equals(lastEffect)) {
+            lastEffect = "mono";
+        }
         effect = lastEffect;
-        applyEffect(lastEffect, null);
-        return ok;
+        persistKey("light.enabled", Boolean.TRUE);
+        if (hasLed()) {
+            BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
+            playbackActive = probePlayback();
+            syncHardwareState();
+            ensureWatcherIfNeeded();
+            return true;
+        }
+        return BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 1, null);
+    }
+
+    public static boolean setMusicOnly(boolean only) {
+        musicOnly = only;
+        persistKey("light.musicOnly", Boolean.valueOf(only));
+        playbackActive = probePlayback();
+        syncHardwareState();
+        ensureWatcherIfNeeded();
+        return true;
     }
 
     public static boolean brightness(int v) {
@@ -116,19 +287,16 @@ public final class LightAgent {
         if (v > 100) v = 100;
         brightness = v;
         if (v > 0) lastBrightness = v;
+        persistKey("light.brightness", Integer.valueOf(v));
         boolean bus = BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_BRIGHTNESS, v, null);
-        // ★ 仅在开灯且为单色模式时直接写 LedLight；
-        //   动态效果（rainbow/rotate/pulse）由动画帧自己按 brightness 缩放，不能直接写死 color，
-        //   否则改亮度会瞬间把当前动态灯效覆盖回单色；关灯状态改亮度也只存值不点亮。
         if (!powered || "off".equals(effect)) {
             return true;
         }
-        if (v == 0) {
-            ledOff();
-        } else if ("mono".equals(effect)) {
-            setLedColor(scaledColor(color, v));
+        if (hasLed()) {
+            syncHardwareState();
+            return true;
         }
-        return bus || hasLed();
+        return bus;
     }
 
     /** 按亮度百分比压暗一个颜色（0% → 全黑） */
@@ -145,18 +313,19 @@ public final class LightAgent {
         if (v < 1) v = 1;
         if (v > 100) v = 100;
         speed = v;
+        persistKey("light.speed", Integer.valueOf(v));
         boolean bus = BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_SPEED, v, null);
-        // 若动态效果正在运行，按新速度重建定时器周期，避免用户改速度后毫无变化
-        if (powered && hasLed() && !"off".equals(effect) && !"mono".equals(effect)) {
-            stopAnimation();
-            startAnimation(effect);
+        if (hasLed() && shouldEmitHardwareLight() && !"mono".equals(effect) && !"solid".equals(effect)) {
+            syncHardwareState();
             return true;
         }
         return bus;
     }
 
     public static boolean scale(int v) {
-        return BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_SCALE, v > 0 ? 1 : 0, null);
+        scaleMode = v > 0 ? 1 : 0;
+        persistKey("light.scale", Integer.valueOf(scaleMode));
+        return BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_SCALE, scaleMode, null);
     }
 
     // ---------------- 自研 68/70 ----------------
@@ -168,6 +337,8 @@ public final class LightAgent {
 
     /** 底部 15 颗氛围灯的掩码（bit0..bit14） */
     private static final long MASK_ALL = 0x7FFFL;
+    /** 顶部 24 颗拾音灯的掩码（bit15..bit38，与小智 Amb.TOP 一致） */
+    private static final long MASK_TOP = 0x7FFFFF8000L;
 
     /**
      * 写某一组灯珠的颜色。
@@ -221,10 +392,7 @@ public final class LightAgent {
      * 调到 0（最暗），灯珠其实还在通电 —— 用户看到的就是"关了还亮着"。</p>
      */
     private static boolean ledOff() {
-        boolean ok = setLedMaskColor(MASK_ALL, 0);
-        // 顶部 24 颗拾音灯一起关（小飞版就是直接写 0x7FFFFF8000 掩码）
-        setLedMaskColor(0x7FFFFF8000L, 0);
-        return ok;
+        return setLedMaskColor(MASK_ALL, 0);
     }
 
     /**
@@ -242,47 +410,49 @@ public final class LightAgent {
         stopAnimation();
 
         if ("off".equals(name)) {
-            effect = "off";
-            powered = false;
-            // ★ 真正熄灭：写黑（掩码 + 颜色 0）。只调亮度到 0 是不够的 ——
-            //   luma gain 0 只是最暗，灯珠仍在通电，用户看到"关了还亮"。
-            ledOff();
-            BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
-            if (brightness > 0) {
-                lastBrightness = brightness;
-                brightness = 0;
-            }
-            return true;
+            return power(false);
         }
 
         // 记录"最后一次非 off 效果"，供 light.power(true) 恢复
-        lastEffect = name;
+        String normEff = "solid".equals(name) ? "solid" : name;
+        lastEffect = normEff;
         if (brightness <= 0) {
             brightness = lastBrightness > 0 ? lastBrightness : 80;
         }
 
-        if ("mono".equals(name) || "solid".equals(name)) {
-            effect = "solid".equals(name) ? "solid" : "mono";
+        if ("mono".equals(normEff) || "solid".equals(normEff)) {
+            effect = normEff;
             powered = true;
-            if (setLedColor(scaledColor(color, brightness))) {
-                BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_BRIGHTNESS, brightness, null);
-                return true;
+            if (!hasLed()) {
+                BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_EFFECT, 3, null);
+                return false;
             }
-            // 降级：发总线 68，明确告知调用方效果有限
-            BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_EFFECT, 3, null);
-            return false;
+            BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
+            persistKey("light.enabled", Boolean.TRUE);
+            persistKey("light.effect", effect);
+            persistKey("light.color", String.format("#%06X", color & 0xFFFFFF));
+            playbackActive = probePlayback();
+            syncHardwareState();
+            ensureWatcherIfNeeded();
+            return true;
         }
 
         if (!hasLed()) {
             // 没有 LED 入口：发总线试试，但如实返回 false
-            BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_EFFECT, effectCode(name), null);
-            L.w("LedLight 不存在，效果 " + name + " 只能发总线（原厂可能无接收者）");
+            BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_EFFECT, effectCode(normEff), null);
+            L.w("LedLight 不存在，效果 " + normEff + " 只能发总线（原厂可能无接收者）");
             return false;
         }
 
-        effect = name;
+        effect = normEff;
         powered = true;
-        startAnimation(name);
+        BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
+        persistKey("light.enabled", Boolean.TRUE);
+        persistKey("light.effect", effect);
+        persistKey("light.color", String.format("#%06X", color & 0xFFFFFF));
+        playbackActive = probePlayback();
+        syncHardwareState();
+        ensureWatcherIfNeeded();
         return true;
     }
 
@@ -403,15 +573,100 @@ public final class LightAgent {
         }
     }
 
-    // ---------------- op 注册 ----------------
+    // ---------------- 状态快照 & op 注册 ----------------
+
+    public static JSONObject stateSnapshot() {
+        boolean playing = probePlayback();
+        playbackActive = playing;
+        JSONObject d = J.obj();
+        J.put(d, "effect", effect);
+        J.put(d, "powered", powered);
+        J.put(d, "musicOnly", musicOnly);
+        J.put(d, "musicPlaying", playing);
+        J.put(d, "lit", shouldEmitHardwareLight());
+        J.put(d, "color", String.format("#%06X", color & 0xFFFFFF));
+        J.put(d, "brightness", brightness);
+        J.put(d, "speed", speed);
+        J.put(d, "scale", scaleMode);
+        J.put(d, "night", nightStateJson());
+        J.put(d, "ledDirect", hasLed());
+        J.put(d, "bus", BusAgent.available());
+        return d;
+    }
+
+    public static JSONObject nightStateJson() {
+        JSONObject n = J.obj();
+        J.put(n, "enabled", Boolean.valueOf(nightEnabled));
+        J.put(n, "part", nightPart);
+        J.put(n, "color", String.format("#%06X", nightColor & 0xFFFFFF));
+        J.put(n, "brightness", Integer.valueOf(nightBrightness));
+        return n;
+    }
+
+    private static void applyNightHardware() {
+        if (!hasLed()) return;
+        int scaled = scaledColor(nightColor, nightBrightness);
+        boolean wantTop = "both".equals(nightPart) || "top".equals(nightPart);
+        boolean wantBot = "both".equals(nightPart) || "bottom".equals(nightPart);
+        setLedMaskColor(MASK_TOP, wantTop ? scaled : 0);
+        setLedMaskColor(MASK_ALL, wantBot ? scaled : 0);
+    }
+
+    public static synchronized JSONObject applyNightConfig(Boolean on, String part, String colorHex, Integer bri) {
+        if (part != null && part.trim().length() > 0) {
+            String np = part.trim().toLowerCase();
+            if ("top".equals(np)) nightPart = "top";
+            else if ("bottom".equals(np) || "amb".equals(np)) nightPart = "bottom";
+            else nightPart = "both";
+            persistKey("light.night.part", nightPart);
+        }
+        if (colorHex != null && colorHex.trim().length() > 0) {
+            int nc = parseColor(colorHex);
+            if (nc >= 0) {
+                nightColor = nc;
+                persistKey("light.night.color", String.format("#%06X", nightColor & 0xFFFFFF));
+            }
+        }
+        if (bri != null) {
+            nightBrightness = Math.max(0, Math.min(100, bri.intValue()));
+            persistKey("light.night.brightness", Integer.valueOf(nightBrightness));
+        }
+        if (on != null) {
+            nightEnabled = on.booleanValue();
+            persistKey("light.night.enabled", Boolean.valueOf(nightEnabled));
+        }
+        if (nightEnabled) {
+            stopAnimation();
+            BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
+            applyNightHardware();
+        } else {
+            if (hasLed()) setLedMaskColor(MASK_TOP, 0);
+            syncHardwareState();
+        }
+        try {
+            ConfigAgent.syncToDeviceNow();
+        } catch (Throwable ignore) { }
+        return stateSnapshot();
+    }
 
     public static void install(OpRouter r) {
         r.register("light.power", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
                 boolean on = args.optBoolean("on", true);
-                if (power(on)) return J.ok("");
+                if (power(on)) return J.ok("", stateSnapshot());
                 return J.err("", "E_BUS_UNAVAILABLE", "总线不可用");
+            }
+        });
+
+        r.register("light.musicOnly", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                boolean only = args.has("on")
+                        ? args.optBoolean("on", true)
+                        : args.optBoolean("value", true);
+                setMusicOnly(only);
+                return J.ok("", stateSnapshot());
             }
         });
 
@@ -420,7 +675,7 @@ public final class LightAgent {
             public JSONObject handle(String op, JSONObject args) {
                 int v = args.optInt("value", args.optInt("brightness", -1));
                 if (v < 0) return J.err("", "E_BAD_ARG", "缺少 value");
-                return brightness(v) ? J.ok("") : J.err("", "E_BUS_UNAVAILABLE");
+                return brightness(v) ? J.ok("", stateSnapshot()) : J.err("", "E_BUS_UNAVAILABLE");
             }
         });
 
@@ -429,7 +684,7 @@ public final class LightAgent {
             public JSONObject handle(String op, JSONObject args) {
                 int v = args.optInt("value", args.optInt("speed", -1));
                 if (v < 0) return J.err("", "E_BAD_ARG", "缺少 value");
-                return speed(v) ? J.ok("") : J.err("", "E_BUS_UNAVAILABLE");
+                return speed(v) ? J.ok("", stateSnapshot()) : J.err("", "E_BUS_UNAVAILABLE");
             }
         });
 
@@ -446,10 +701,9 @@ public final class LightAgent {
                 String e = args.optString("effect", "off");
                 String c = args.optString("color", null);
                 boolean ok = applyEffect(e, c);
-                JSONObject d = J.obj();
+                JSONObject d = stateSnapshot();
                 J.put(d, "effect", e);
-                J.put(d, "color", color);
-                J.put(d, "ledDirect", hasLed());
+                J.put(d, "colorInt", color);
                 if (ok) return J.ok("", d);
                 // 关键：不静默成功
                 return J.err("", "E_NO_VISUALIZER",
@@ -460,15 +714,30 @@ public final class LightAgent {
         r.register("light.state", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
-                JSONObject d = J.obj();
-                J.put(d, "effect", effect);
-                J.put(d, "powered", powered);
-                J.put(d, "color", String.format("#%06X", color & 0xFFFFFF));
-                J.put(d, "brightness", brightness);
-                J.put(d, "speed", speed);
-                J.put(d, "ledDirect", hasLed());
-                J.put(d, "bus", BusAgent.available());
-                return J.ok("", d);
+                return J.ok("", stateSnapshot());
+            }
+        });
+
+        r.register("light.night.state", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                return J.ok("", nightStateJson());
+            }
+        });
+
+        r.register("light.night.set", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                Boolean on = args.has("on") ? Boolean.valueOf(args.optBoolean("on", false))
+                        : (args.has("enabled") ? Boolean.valueOf(args.optBoolean("enabled", false)) : null);
+                String part = args.has("part") ? args.optString("part", "both") : null;
+                String col = args.has("color") ? args.optString("color", "") : null;
+                Integer bri = args.has("brightness") ? Integer.valueOf(args.optInt("brightness", 30)) : null;
+                if (on == null && part == null && col == null && bri == null) {
+                    on = Boolean.valueOf(!nightEnabled);
+                }
+                JSONObject st = applyNightConfig(on, part, col, bri);
+                return J.ok("", st);
             }
         });
 

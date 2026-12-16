@@ -52,6 +52,14 @@ public final class MusicAgent {
     private static final Pattern P_ASR_CN_NUM = Pattern.compile("(?<!\\d)(\\d{1,2})(?=[年月天号岁次里步层首只双倍个])");
 
     private static final Map<String, CacheEntry> HOT_CACHE = new ConcurrentHashMap<String, CacheEntry>();
+    private static final Map<String, JSONObject> LX_SONG_INFO_CACHE = Collections.synchronizedMap(
+            new LinkedHashMap<String, JSONObject>(128, 0.75f, true) {
+                @Override
+                protected boolean removeEldestEntry(Map.Entry<String, JSONObject> eldest) {
+                    return size() > 400;
+                }
+            });
+    private static final List<String> RECENT_RANDOM_KEYS = Collections.synchronizedList(new ArrayList<String>());
 
     private static final Object SLEEP_LOCK = new Object();
     private static Timer sleepTimer;
@@ -271,7 +279,7 @@ public final class MusicAgent {
             public JSONObject handle(String op, JSONObject args) {
                 String src = args.optString("source", "netease").trim().toLowerCase();
                 if (src.length() == 0) src = "netease";
-                if (!isAggMode() && !"qq".equals(src)) src = "netease";
+                if (!isGoMusicAggMode() && !"qq".equals(src)) src = "netease";
                 String board = args.optString("board", "hot").trim().toLowerCase();
                 if (!"new".equals(board) && !"soar".equals(board)) board = "hot";
                 int limit = clamp(args.optInt("limit", 30), 1, 60);
@@ -426,6 +434,25 @@ public final class MusicAgent {
                 return J.ok("", d);
             }
         });
+
+        r.register("music.play.artist", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String artist = args.optString("artist", args.optString("q", "")).trim();
+                if (artist.isEmpty()) return J.err("", "E_BAD_ARG", "请说明要听哪位歌手");
+                int count = clamp(args.optInt("count", 12), 1, QUEUE_RESOLVE_LIMIT);
+                return playArtist(artist, count);
+            }
+        });
+
+        r.register("music.random", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                int count = clamp(args.optInt("count", 12), 1, QUEUE_RESOLVE_LIMIT);
+                boolean onlineOnly = args.optBoolean("onlineOnly", true);
+                return playOnlineRandom(count, onlineOnly);
+            }
+        });
     }
 
     // ==================== 音源配置与快照 ====================
@@ -440,6 +467,7 @@ public final class MusicAgent {
         JSONObject d = J.obj();
         J.put(d, "order", order);
         J.put(d, "onlineMode", onlineMode);
+        J.put(d, "aggProvider", ConfigAgent.str("music.agg.provider", "gomusic"));
         J.put(d, "aggHasApi", Boolean.valueOf(aggApi.length() > 0));
         J.put(d, "applicable", Boolean.valueOf(applicable));
         if (!applicable) {
@@ -497,6 +525,15 @@ public final class MusicAgent {
                 && aggApiBase().length() > 0;
     }
 
+    private static boolean isLxAggMode() {
+        return isAggMode()
+                && "lxserver".equalsIgnoreCase(ConfigAgent.str("music.agg.provider", "gomusic"));
+    }
+
+    private static boolean isGoMusicAggMode() {
+        return isAggMode() && !isLxAggMode();
+    }
+
     private static String normOrder(String raw) {
         String[] allowed = {"netease", "qq", "kuwo", "navidrome"};
         List<String> out = new ArrayList<String>();
@@ -545,7 +582,9 @@ public final class MusicAgent {
             }
             JSONArray out = new JSONArray();
             try {
-                JSONArray aggHits = searchGoMusic(query, src, perSrc * 3);
+                JSONArray aggHits = isLxAggMode()
+                        ? searchLxMusic(query, src, perSrc * 3)
+                        : searchGoMusic(query, src, perSrc * 3);
                 Map<String, Integer> perAggIdx = new HashMap<String, Integer>();
                 for (int i = 0; i < aggHits.length(); i++) {
                     JSONObject o = aggHits.optJSONObject(i);
@@ -638,7 +677,9 @@ public final class MusicAgent {
             }
             JSONArray out = new JSONArray();
             try {
-                JSONArray aggHits = searchGoMusic(query, src, limit);
+                JSONArray aggHits = isLxAggMode()
+                        ? searchLxMusic(query, src, limit)
+                        : searchGoMusic(query, src, limit);
                 for (int i = 0; i < aggHits.length() && out.length() < limit; i++) {
                     out.put(aggHits.opt(i));
                 }
@@ -906,6 +947,261 @@ public final class MusicAgent {
             J.put(o, "extra", extra.toString());
         }
         return o;
+    }
+
+    // ==================== 落雪 Docker (lxserver) 聚合兼容 ====================
+
+    private static String toLxSource(String src) {
+        String s = src == null ? "" : src.trim().toLowerCase(Locale.ROOT);
+        if ("netease".equals(s) || "wy".equals(s)) return "wy";
+        if ("qq".equals(s) || "tx".equals(s)) return "tx";
+        if ("kuwo".equals(s) || "kw".equals(s)) return "kw";
+        if ("kugou".equals(s) || "kg".equals(s)) return "kg";
+        if ("migu".equals(s) || "mg".equals(s)) return "mg";
+        return s;
+    }
+
+    private static String fromLxSource(String lxSrc) {
+        String s = lxSrc == null ? "" : lxSrc.trim().toLowerCase(Locale.ROOT);
+        if ("wy".equals(s)) return "netease";
+        if ("tx".equals(s)) return "qq";
+        if ("kw".equals(s)) return "kuwo";
+        if ("kg".equals(s)) return "kugou";
+        if ("mg".equals(s)) return "migu";
+        return s;
+    }
+
+    private static Map<String, String> lxHeaders() {
+        Map<String, String> hdrs = new LinkedHashMap<String, String>();
+        hdrs.put("User-Agent", "Mozilla/5.0");
+        hdrs.put("Accept", "application/json");
+        String user = ConfigAgent.getStr("music.agg.user").trim();
+        String token = ConfigAgent.getStr("music.agg.token").trim();
+        if (user.length() > 0 && token.length() > 0) {
+            hdrs.put("x-user-name", user);
+            hdrs.put("x-user-token", token);
+        }
+        return hdrs;
+    }
+
+    private static JSONObject lxGet(String fullUrl, int timeoutMs) {
+        try {
+            TlsHttp.Resp r = TlsHttp.request("GET", fullUrl, null, null, lxHeaders(), "", true, timeoutMs);
+            if (r.code < 200 || r.code >= 300) {
+                L.w("lxserver GET HTTP " + r.code + " url=" + fullUrl);
+                return null;
+            }
+            String txt = r.text().trim();
+            return txt.length() == 0 ? null : new JSONObject(txt);
+        } catch (Throwable t) {
+            L.w("lxserver GET 失败 url=" + fullUrl + ": " + t.getMessage());
+            return null;
+        }
+    }
+
+    private static JSONObject lxPost(String fullUrl, JSONObject body, int timeoutMs) {
+        try {
+            byte[] payload = (body == null ? "{}" : body.toString()).getBytes("UTF-8");
+            TlsHttp.Resp r = TlsHttp.request("POST", fullUrl, payload,
+                    "application/json; charset=UTF-8", lxHeaders(), "", true, timeoutMs);
+            String txt = r.text().trim();
+            if (r.code < 200 || r.code >= 300) {
+                L.w("lxserver POST HTTP " + r.code + " url=" + fullUrl + " body=" + txt);
+                return null;
+            }
+            return txt.length() == 0 ? null : new JSONObject(txt);
+        } catch (Throwable t) {
+            L.w("lxserver POST 失败 url=" + fullUrl + ": " + t.getMessage());
+            return null;
+        }
+    }
+
+    private static List<String> resolveLxTargetSources(String src) {
+        List<String> out = new ArrayList<String>();
+        if (src != null && src.length() > 0 && !"all".equals(src) && !"agg".equals(src)) {
+            String lx = toLxSource(src);
+            if ("kw".equals(lx) || "wy".equals(lx) || "tx".equals(lx) || "kg".equals(lx) || "mg".equals(lx)) {
+                out.add(lx);
+            }
+            return out;
+        }
+        String cfgSrcs = ConfigAgent.getStr("music.agg.sources").trim();
+        if (cfgSrcs.length() > 0) {
+            String[] sp = cfgSrcs.split(",");
+            for (int i = 0; i < sp.length; i++) {
+                String lx = toLxSource(sp[i]);
+                if (lx.length() > 0 && !out.contains(lx)) out.add(lx);
+            }
+        }
+        if (out.isEmpty()) {
+            Collections.addAll(out, "kw", "wy", "tx", "kg", "mg");
+        }
+        return out;
+    }
+
+    private static JSONArray searchLxMusic(final String q, String src, final int limit) {
+        final String api = aggApiBase();
+        if (api.length() == 0) return new JSONArray();
+        List<String> targets = resolveLxTargetSources(src);
+        if (targets.isEmpty()) return new JSONArray();
+
+        final int perSrc = targets.size() == 1
+                ? clamp(limit, 1, 50)
+                : clamp((limit + targets.size() - 1) / targets.size() + 4, 5, 15);
+        ExecutorService pool = Executors.newFixedThreadPool(Math.min(targets.size(), 5));
+        Map<String, List<JSONObject>> buckets = new LinkedHashMap<String, List<JSONObject>>();
+        try {
+            List<String> order = new ArrayList<String>();
+            List<Future<JSONArray>> futs = new ArrayList<Future<JSONArray>>();
+            for (int i = 0; i < targets.size(); i++) {
+                final String lxSrc = targets.get(i);
+                order.add(lxSrc);
+                futs.add(pool.submit(new Callable<JSONArray>() {
+                    @Override
+                    public JSONArray call() {
+                        String u = api + "/api/music/search?source=" + TlsHttp.urlEnc(lxSrc)
+                                + "&name=" + TlsHttp.urlEnc(q)
+                                + "&limit=" + perSrc;
+                        JSONObject res = lxGet(u, 5500);
+                        return res == null ? null : res.optJSONArray("list");
+                    }
+                }));
+            }
+            for (int i = 0; i < futs.size(); i++) {
+                String lxSrc = order.get(i);
+                JSONArray rawList = null;
+                try {
+                    rawList = futs.get(i).get(6000, TimeUnit.MILLISECONDS);
+                } catch (Throwable t) {
+                    L.w("lxserver 搜歌超时/失败 src=" + lxSrc + ": " + t.getMessage());
+                }
+                if (rawList == null || rawList.length() == 0) continue;
+                List<JSONObject> grp = new ArrayList<JSONObject>();
+                for (int j = 0; j < rawList.length() && grp.size() < perSrc; j++) {
+                    JSONObject item = rawList.optJSONObject(j);
+                    if (item != null) grp.add(normalizeLxTrack(item, lxSrc));
+                }
+                if (!grp.isEmpty()) buckets.put(lxSrc, grp);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+
+        JSONArray out = new JSONArray();
+        int idx = 0;
+        boolean added = true;
+        while (added && out.length() < limit) {
+            added = false;
+            for (List<JSONObject> grp : buckets.values()) {
+                if (idx < grp.size() && out.length() < limit) {
+                    out.put(grp.get(idx));
+                    added = true;
+                }
+            }
+            idx++;
+        }
+        return out;
+    }
+
+    private static JSONObject normalizeLxTrack(JSONObject s, String fallbackLxSrc) {
+        String lxSrc = toLxSource(s.optString("source", fallbackLxSrc));
+        if (lxSrc.length() == 0) lxSrc = fallbackLxSrc;
+        String stdSrc = fromLxSource(lxSrc);
+        String rid = s.optString("songmid", "").trim();
+        if (rid.length() == 0) rid = s.optString("id", "").trim();
+        if (rid.length() == 0) rid = s.optString("hash", "").trim();
+
+        JSONObject rawCopy = cloneObj(s);
+        if (rid.length() > 0) {
+            J.put(rawCopy, "source", lxSrc);
+            J.put(rawCopy, "songmid", rid);
+            J.put(rawCopy, "id", rid);
+            if (!rawCopy.has("hash") || rawCopy.optString("hash", "").length() == 0) {
+                J.put(rawCopy, "hash", rid);
+            }
+            LX_SONG_INFO_CACHE.put(lxSrc + ":" + rid, rawCopy);
+        }
+
+        JSONObject o = J.obj();
+        J.put(o, "id", rid);
+        J.put(o, "title", s.optString("name", s.optString("title", "")));
+        J.put(o, "artist", s.optString("singer", s.optString("artist", "")));
+        J.put(o, "album", s.optString("albumName", s.optString("album", "")));
+        J.put(o, "pic", s.optString("img", s.optString("pic", "")));
+        int dur = s.optInt("interval", 0);
+        if (dur > 0) J.put(o, "duration", Integer.valueOf(dur));
+        J.put(o, "source", stdSrc);
+        J.put(o, "sourceName", sourceLabel(stdSrc));
+        J.put(o, "_agg", Boolean.TRUE);
+        J.put(o, "_lx", Boolean.TRUE);
+        J.put(o, "extra", rawCopy.toString());
+        return o;
+    }
+
+    private static String[] lxQualityChain(String cfgQuality) {
+        String q = cfgQuality == null ? "" : cfgQuality.trim().toLowerCase(Locale.ROOT);
+        if ("128k".equals(q) || "low".equals(q)) return new String[]{"128k"};
+        if ("192k".equals(q)) return new String[]{"192k", "128k"};
+        if ("lossless".equals(q) || "flac".equals(q) || "hires".equals(q)) {
+            return new String[]{"flac", "320k", "192k", "128k"};
+        }
+        if ("high".equals(q) || "320k".equals(q)) return new String[]{"320k", "192k", "128k"};
+        // auto：优先 320k/192k，失败自动降级到最稳的 128k
+        return new String[]{"320k", "192k", "128k"};
+    }
+
+    private static String resolveLxMusicUrl(JSONObject item) {
+        String api = aggApiBase();
+        if (api.length() == 0) return "";
+        String id = item.optString("id", "").trim();
+        String src = item.optString("source", "").trim().toLowerCase(Locale.ROOT);
+        String lxSrc = toLxSource(src);
+        if (id.length() == 0 || lxSrc.length() == 0) return "";
+
+        JSONObject songInfo = null;
+        String extra = item.optString("extra", "").trim();
+        if (extra.startsWith("{")) {
+            try { songInfo = new JSONObject(extra); } catch (Throwable ignore) { }
+        }
+        if (songInfo == null) {
+            JSONObject cached = LX_SONG_INFO_CACHE.get(lxSrc + ":" + id);
+            songInfo = cached != null ? cloneObj(cached) : new JSONObject();
+        }
+        J.put(songInfo, "source", lxSrc);
+        J.put(songInfo, "songmid", id);
+        J.put(songInfo, "id", id);
+        if (!songInfo.has("hash") || songInfo.optString("hash", "").length() == 0) {
+            J.put(songInfo, "hash", id);
+        }
+        if (!songInfo.has("name") || songInfo.optString("name", "").length() == 0) {
+            J.put(songInfo, "name", item.optString("title", ""));
+        }
+        if (!songInfo.has("singer") || songInfo.optString("singer", "").length() == 0) {
+            J.put(songInfo, "singer", item.optString("artist", ""));
+        }
+
+        String[] chain = lxQualityChain(ConfigAgent.str("music.agg.quality", "auto"));
+        for (int i = 0; i < chain.length; i++) {
+            JSONObject payload = new JSONObject();
+            J.put(payload, "songInfo", songInfo);
+            J.put(payload, "quality", chain[i]);
+            J.put(payload, "enableAutoSwitchApiSource", Boolean.TRUE);
+            JSONObject r = lxPost(api + "/api/music/url", payload, 12000);
+            String url = r == null ? "" : r.optString("url", "").trim();
+            if (url.startsWith("http://") || url.startsWith("https://")) {
+                return url;
+            }
+        }
+        return "";
+    }
+
+    private static String fetchLxLyric(String src, String id) {
+        String api = aggApiBase();
+        String lxSrc = toLxSource(src);
+        if (api.length() == 0 || lxSrc.length() == 0 || id.length() == 0) return "";
+        JSONObject r = lxGet(api + "/api/music/lyric?source=" + TlsHttp.urlEnc(lxSrc)
+                + "&songmid=" + TlsHttp.urlEnc(id), 8000);
+        return r == null ? "" : r.optString("lyric", "");
     }
 
     private static JSONArray searchKuwo(String q, int limit) throws Exception {
@@ -1308,7 +1604,11 @@ public final class MusicAgent {
             if ("navidrome".equals(src) && id.length() > 0) {
                 return subsonicStreamUrl(id);
             }
-            if ((item.optBoolean("_agg", false) || isAggMode()) && src.length() > 0 && id.length() > 0) {
+            if ((item.optBoolean("_lx", false) || isLxAggMode()) && src.length() > 0 && id.length() > 0) {
+                String u = resolveLxMusicUrl(item);
+                if (u.length() > 0) return u;
+            }
+            if ((item.optBoolean("_agg", false) || isGoMusicAggMode()) && src.length() > 0 && id.length() > 0) {
                 String u = resolveGoMusicUrl(item);
                 if (u.length() > 0) return u;
             }
@@ -1459,7 +1759,7 @@ public final class MusicAgent {
     private static JSONArray fetchHot(String src, String board, int limit) {
         JSONArray out = new JSONArray();
         try {
-            if (isAggMode()) {
+            if (isGoMusicAggMode()) {
                 String api = aggApiBase();
                 JSONObject r = dockerGet(api + "/api/v1/ranking/hot?source=" + TlsHttp.urlEnc(src) + "&limit=" + limit, "");
                 JSONObject data = r == null ? null : r.optJSONObject("data");
@@ -1549,7 +1849,7 @@ public final class MusicAgent {
                         }
                     }
                 }
-            } else if (isAggMode()) {
+            } else if (isGoMusicAggMode()) {
                 String api = aggApiBase();
                 JSONObject ur = dockerGet(api + "/api/v1/playlist/user?source=" + TlsHttp.urlEnc(src) + "&limit=30", "");
                 JSONObject ud = ur == null ? null : ur.optJSONObject("data");
@@ -1701,7 +2001,7 @@ public final class MusicAgent {
                 }
                 return out;
             }
-            if (isAggMode()) {
+            if (isGoMusicAggMode()) {
                 String api = aggApiBase();
                 JSONObject r = dockerGet(api + "/api/v1/playlist/detail?id=" + TlsHttp.urlEnc(id) + "&source=" + TlsHttp.urlEnc(src), "");
                 JSONArray songs = r == null ? null : r.optJSONArray("data");
@@ -1797,7 +2097,16 @@ public final class MusicAgent {
         String matchedId = id;
         String cover = "";
         try {
-            if (isAggMode() && src.length() > 0 && id.length() > 0 && !"navidrome".equals(src)) {
+            if (isLxAggMode() && src.length() > 0 && id.length() > 0 && !"navidrome".equals(src)) {
+                String lrcTxt = fetchLxLyric(src, id);
+                if (lrcTxt.length() > 0) {
+                    parseLrcLines(lrcTxt, lines);
+                    J.put(d, "lines", lines);
+                    J.put(d, "cover", cover);
+                    J.put(d, "count", Integer.valueOf(lines.length()));
+                    return d;
+                }
+            } else if (isGoMusicAggMode() && src.length() > 0 && id.length() > 0 && !"navidrome".equals(src)) {
                 JSONObject r = dockerGet(aggApiBase() + "/api/v1/music/lyric?id="
                         + TlsHttp.urlEnc(id) + "&source=" + TlsHttp.urlEnc(src), "");
                 JSONObject data = r == null ? null : r.optJSONObject("data");
@@ -2298,5 +2607,191 @@ public final class MusicAgent {
             L.w("fetchNeteasePodcastTracks 失败: " + t.getMessage());
         }
         return out;
+    }
+
+    // ==================== 按歌手连播 & 在线随机池 ====================
+
+    private static JSONObject playArtist(String artist, int count) {
+        if (!PCtl.available()) {
+            return J.err("", PCtl.E_NO_PLAYER, PCtl.unavailableReason());
+        }
+        String normArt = artist.trim().toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
+        JSONArray raw = searchDemandPool(artist, "all", 15, null);
+        if (raw.length() == 0) {
+            return J.err("", "E_NOT_FOUND", "没有找到歌手「" + artist + "」的歌曲");
+        }
+
+        List<JSONObject> exactArtist = new ArrayList<JSONObject>();
+        List<JSONObject> others = new ArrayList<JSONObject>();
+        Set<String> seen = new HashSet<String>();
+        for (int i = 0; i < raw.length(); i++) {
+            JSONObject it = raw.optJSONObject(i);
+            if (it == null) continue;
+            String title = it.optString("title", "").trim();
+            String art = it.optString("artist", "").trim();
+            String dedupKey = title.toLowerCase(Locale.ROOT) + "|" + art.toLowerCase(Locale.ROOT);
+            if (title.isEmpty() || !seen.add(dedupKey)) continue;
+            String artNorm = art.toLowerCase(Locale.ROOT).replaceAll("\\s+", "");
+            if (artNorm.contains(normArt) || normArt.contains(artNorm) && artNorm.length() > 0) {
+                exactArtist.add(it);
+            } else {
+                others.add(it);
+            }
+        }
+        // 只保留足够数量，优先匹配真正歌手名
+        List<JSONObject> ordered = new ArrayList<JSONObject>(exactArtist);
+        if (ordered.size() < count) ordered.addAll(others);
+        if (ordered.isEmpty()) {
+            return J.err("", "E_NOT_FOUND", "没有找到「" + artist + "」的可播歌曲");
+        }
+        Collections.shuffle(ordered.subList(0, Math.min(ordered.size(), count * 2)));
+
+        JSONArray candidates = new JSONArray();
+        for (int i = 0; i < ordered.size(); i++) candidates.put(ordered.get(i));
+        JSONArray resolved = resolvePlayableSubset(candidates, count);
+        if (resolved.length() == 0) {
+            return J.err("", "E_NO_URL", "「" + artist + "」的搜索结果均暂无可用音频链接");
+        }
+        if (!PCtl.playQueue(resolved, 0)) {
+            return J.err("", PCtl.E_NO_API, "推流播放歌手歌单失败");
+        }
+        JSONObject d = J.obj();
+        J.put(d, "artist", artist);
+        J.put(d, "count", Integer.valueOf(resolved.length()));
+        J.put(d, "track", resolved.optJSONObject(0));
+        J.put(d, "spoken", "正在为你连播" + artist + "的歌");
+        return J.ok("", d);
+    }
+
+    private static JSONObject playOnlineRandom(int count, boolean onlineOnly) {
+        if (!PCtl.available()) {
+            return J.err("", PCtl.E_NO_PLAYER, PCtl.unavailableReason());
+        }
+        String[] boards = {"hot", "new", "soar"};
+        int bIdx = (int) (Math.abs(System.nanoTime()) % boards.length);
+        String board = boards[bIdx];
+
+        List<JSONObject> pool = new ArrayList<JSONObject>();
+        if (isLxAggMode()) {
+            String[] seeds = {"热歌", "流行", "经典", "华语", "民谣", "粤语", "治愈", "摇滚"};
+            int s1 = (int) (Math.abs(System.nanoTime()) % seeds.length);
+            int s2 = (s1 + 3) % seeds.length;
+            appendJsonArr(pool, searchLxMusic(seeds[s1], "all", 20));
+            appendJsonArr(pool, searchLxMusic(seeds[s2], "all", 20));
+        } else {
+            appendJsonArr(pool, fetchHot("netease", board, 30));
+            appendJsonArr(pool, fetchHot("qq", boards[(bIdx + 1) % boards.length], 30));
+            if (isGoMusicAggMode()) {
+                appendJsonArr(pool, fetchHot("kuwo", board, 25));
+            }
+        }
+        if (!onlineOnly && ConfigAgent.getBool("music.local.enabled")
+                && ConfigAgent.getStr("music.local.url").length() > 0) {
+            appendJsonArr(pool, fetchNavidromeRandom(Math.min(15, count)));
+        }
+        if (pool.isEmpty()) {
+            appendJsonArr(pool, searchDemandPool("流行热歌", "all", 15, null));
+        }
+        if (pool.isEmpty()) {
+            return J.err("", "E_NOT_FOUND", "当前没有拉取到在线随机曲目");
+        }
+
+        Collections.shuffle(pool);
+        List<JSONObject> fresh = new ArrayList<JSONObject>();
+        List<JSONObject> fallbackOld = new ArrayList<JSONObject>();
+        Set<String> seen = new HashSet<String>();
+        for (int i = 0; i < pool.size(); i++) {
+            JSONObject it = pool.get(i);
+            String k = trackRandomKey(it);
+            if (!seen.add(k)) continue;
+            if (RECENT_RANDOM_KEYS.contains(k)) {
+                fallbackOld.add(it);
+            } else {
+                fresh.add(it);
+            }
+        }
+        fresh.addAll(fallbackOld);
+
+        JSONArray candidates = new JSONArray();
+        for (int i = 0; i < fresh.size(); i++) candidates.put(fresh.get(i));
+        JSONArray resolved = resolvePlayableSubset(candidates, count);
+        if (resolved.length() == 0) {
+            return J.err("", "E_NO_URL", "随机曲池暂未解析到可播音频链接");
+        }
+        for (int i = 0; i < resolved.length(); i++) {
+            rememberRandomKey(trackRandomKey(resolved.optJSONObject(i)));
+        }
+        if (!PCtl.playQueue(resolved, 0)) {
+            return J.err("", PCtl.E_NO_API, "推流在线随机歌单失败");
+        }
+        JSONObject d = J.obj();
+        J.put(d, "count", Integer.valueOf(resolved.length()));
+        J.put(d, "board", board);
+        J.put(d, "track", resolved.optJSONObject(0));
+        J.put(d, "spoken", "好的，随机为你播放" + resolved.length() + "首在线音乐");
+        return J.ok("", d);
+    }
+
+    private static JSONArray resolvePlayableSubset(JSONArray candidates, int targetCount) {
+        JSONArray out = new JSONArray();
+        if (candidates == null) return out;
+        int maxTry = Math.min(candidates.length(), Math.max(targetCount * 2, 16));
+        for (int i = 0; i < maxTry && out.length() < targetCount; i++) {
+            JSONObject it = candidates.optJSONObject(i);
+            if (it == null) continue;
+            String u = resolveTrackUrl(it);
+            if (u.length() > 0) {
+                JSONObject copy = cloneObj(it);
+                J.put(copy, "url", u);
+                out.put(copy);
+            }
+        }
+        return out;
+    }
+
+    private static JSONArray fetchNavidromeRandom(int size) {
+        JSONArray out = new JSONArray();
+        try {
+            String u = subsonicUrl("getRandomSongs.view", "&size=" + Math.max(1, size));
+            if (u.length() == 0) return out;
+            TlsHttp.Resp r = TlsHttp.get(u, null, "", true);
+            JSONObject root = new JSONObject(r.text());
+            JSONObject sub = root.optJSONObject("subsonic-response");
+            JSONObject rs = sub == null ? null : sub.optJSONObject("randomSongs");
+            JSONArray songs = rs == null ? null : rs.optJSONArray("song");
+            if (songs != null) {
+                for (int i = 0; i < songs.length(); i++) {
+                    JSONObject s = songs.optJSONObject(i);
+                    if (s != null) out.put(normalizeSubsonicTrack(s));
+                }
+            }
+        } catch (Throwable ignore) { }
+        return out;
+    }
+
+    private static void appendJsonArr(List<JSONObject> dst, JSONArray arr) {
+        if (arr == null) return;
+        for (int i = 0; i < arr.length(); i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o != null) dst.add(o);
+        }
+    }
+
+    private static String trackRandomKey(JSONObject it) {
+        if (it == null) return "";
+        String t = it.optString("title", "").trim().toLowerCase(Locale.ROOT);
+        String a = it.optString("artist", "").trim().toLowerCase(Locale.ROOT);
+        return t + "|" + a;
+    }
+
+    private static void rememberRandomKey(String key) {
+        if (key == null || key.length() == 0) return;
+        synchronized (RECENT_RANDOM_KEYS) {
+            RECENT_RANDOM_KEYS.remove(key);
+            RECENT_RANDOM_KEYS.add(key);
+            while (RECENT_RANDOM_KEYS.size() > 80) {
+                RECENT_RANDOM_KEYS.remove(0);
+            }
+        }
     }
 }

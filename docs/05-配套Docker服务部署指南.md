@@ -5,13 +5,14 @@
 | 目录 | 容器名称 | 默认端口 | 作用 | 是否必选 |
 | :--- | :--- | :--- | :--- | :--- |
 | [docker/r1-gateway](../docker/r1-gateway/) | `r1-gateway` | `8090` | 自建语音网关（`/asr`、`/nlu`、`/tts`、`/tts_stream`、`/ack`） | **可选**（仅选「自建语音网关容器」时需要） |
-| [docker/r1-ximalaya](../docker/r1-ximalaya/) | `r1-ximalaya` | `8091` | 喜马拉雅在线（含扫码登录）+ NAS 本地有声书服务（兼容小智 `/api/ab/*` & `/api/abl/*`） | **使用有声书时推荐** |
+| [docker/r1-ximalaya](../docker/r1-ximalaya/) | `r1-ximalaya` | `8091` | **已归档**（`v1.3.64+` 起在线喜马拉雅搜索/选集/流代理/扫码均已改为纯 Java 内置直连；本目录仅作本地有声书或历史参考，NAS 栈已移除） | **无需部署** |
 | [docker/r1-navidrome](../docker/r1-navidrome/) | `r1-navidrome` | `4533` | Navidrome 私有本地无损曲库独立编排（自动转 MP3） | **按需单启**（使用 NAS 本地音乐库时） |
 | [docker/r1-netease-api](../docker/r1-netease-api/) | `r1-netease-api` | `3000` | 网易云音乐独立容器 API 编排 | **可选**（多容器模式按需单启，也可留空直登） |
 | [docker/r1-qq-api](../docker/r1-qq-api/) | `r1-qq-api` | `3300` | 基于 `L-1124/QQMusicApi` 官方内核的 QQ 音乐服务 + R1 兼容适配层（支持 `zzc` 签名、QIMEI 指纹、QQ/微信/App 扫码及凭证刷新） | **可选**（多容器模式按需单启，也可留空直登） |
 | [docker/r1-kuwo-api](../docker/r1-kuwo-api/) | `r1-kuwo-api` | `3301` | 酷我音乐增强代理（QQ/微信双通道扫码、`/data/cookie.json` 持久化、`mobi.s` 携权高音质解析、榜单/逐字歌词、Range 流） | **可选**（留空直连 / 填地址支持扫码与统一代理） |
-| [docker/r1-go-music-api](../docker/r1-go-music-api/) | `r1-go-music-api` | `3302` | 多平台聚合音乐 API（基于 `guohuiyuan/go-music-api`，支持统一搜索/转流/多平台扫码） | **可选**（选「聚合音乐 API」模式时需要） |
-| [docker/r1-music-stack](../docker/r1-music-stack/) | `r1-navidrome` / `r1-netease-api` / `r1-qq-api` / `r1-kuwo-api` / `r1-ximalaya` | `4533` / `3000` / `3300` / `3301` / `8091` | 一站式音乐与有声书容器编排栈（统一 `r1-` 容器前缀；以上各单容器目录亦均可独立启停） | **整栈或单容器按需选用** |
+| [docker/r1-go-music-api](../docker/r1-go-music-api/) | `r1-go-music-api` | `3302` | 多平台聚合音乐 API（基于 `guohuiyuan/go-music-api`，支持统一搜索/转流/多平台扫码） | **可选**（选「聚合音乐 API - go-music-api」模式时需要） |
+| [docker/r1-lxserver](../docker/r1-lxserver/) | `r1-lxserver` | `9527` | 落雪音乐 Docker 服务（基于 `xcq0607/lxserver:latest`，支持自定义订阅源脚本与 API Token） | **可选**（选「聚合音乐 API - 落雪 Docker」模式时需要） |
+| [docker/r1-music-stack](../docker/r1-music-stack/) | `r1-navidrome` / `r1-netease-api` / `r1-qq-api` / `r1-kuwo-api` | `4533` / `3000` / `3300` / `3301` | 一站式音乐容器编排栈（统一 `r1-` 容器前缀；以上各单容器目录亦均可独立启停） | **整栈或单容器按需选用** |
 
 ---
 
@@ -36,9 +37,9 @@ python gateway/test_asr.py http://<宿主机IP>:8090 --tts "语音网关测试�
 
 ---
 
-## 二、`r1-ximalaya` 喜马拉雅有声书服务（参考小智协议）
+## 二、`r1-ximalaya`（已内置纯 Java 直连 · 本容器仅作归档参考）
 
-音箱端 [BookAgent.java](../echohub/src/main/java/com/r1/hub/ops/BookAgent.java) 对接了与「小智」项目同构的 `/api/ab/*`（在线专辑与分集）与 `/api/abl/*`（NAS 本地书库与进度记忆）协议，[docker/r1-ximalaya](../docker/r1-ximalaya/) 提供了完整可构建实现。
+> **说明（`v1.3.64+`）**：喜马拉雅在线搜索、选集、`/play?type=ximalaya` Range 流式代理与喜马拉雅 App 扫码登录已全部内置为音箱端 **EchoHub 纯 Java 实现**（[XimalayaDirect.java](../echohub/src/main/java/com/r1/hub/auth/XimalayaDirect.java)、[BookAgent.java](../echohub/src/main/java/com/r1/hub/ops/BookAgent.java)），与蜻蜓 FM 一样**开箱即用、零 Docker 容器依赖**；在 WebUI **「设备 → 音源 → 分类 3 · 有声书与电台 FM」** 直接开关、测试连通与扫码即可。[docker/r1-ximalaya](../docker/r1-ximalaya/) 仅保留作外部 HTTP 协议兼容参考，日常使用无需部署。
 
 ### 2.1 核心特性与端点清单
 
@@ -124,7 +125,21 @@ curl "http://<宿主机IP>:3302/api/v1/system/qr_login/sources"
 ```
 
 - **原生音箱接入（`EchoService_MOD` `v1.3.44+` / `v1.3.45+` 简化版）**：打开 `http://<音箱IP>:8080/` → **设备 → 音源 → 在线音乐** → 选择 **「聚合音乐 API」** → 填入 `http://<宿主机IP>:3302` → 点 **「测试聚合服务连通性」** 并保存；页面内同时提供 **网易云 / QQ / 微信 / 酷狗 / 汽水 / B 站** 六通道扫码登录，凭证自动持久化到 `./data/cookies.json`。若选 **「多容器 API」** 且某平台 URL 留空，点击「网易云扫码」「QQ 扫码」等按钮会自动走音箱直登通道。
-- **与分平台容器配合**：即使选择聚合模式，**分类 2 NAS 音乐（`r1-navidrome :4533`）** 与 **分类 3 有声书（`r1-ximalaya :8091`）** 仍各自独立生效。
+- **与分平台容器配合**：即使选择聚合模式，**分类 2 NAS 音乐（`r1-navidrome :4533`）** 与 **分类 3 有声书与电台 FM（喜马拉雅 / 蜻蜓 FM 纯 Java 内置直连，零容器依赖）** 仍各自独立生效。
+
+#### `r1-lxserver`（落雪音乐 Docker · 默认端口 `9527`）
+
+若希望直接复用落雪音乐（LX Music）生态丰富的自定义订阅源脚本，可使用 [docker/r1-lxserver](../docker/r1-lxserver/) 一键部署（基于 `xcq0607/lxserver:latest`，兼容 `x86_64` 与 `arm64` NAS，已默认持久化 `./data`、`./music:/server/music`、`./logs` 与 `./cache`）：
+
+```bash
+cd docker/r1-lxserver
+docker compose up -d
+curl "http://<宿主机IP>:9527/api/music/search?source=kw&name=%E6%99%B4%E5%A4%A9&limit=2"
+```
+
+1. 打开 `http://<宿主机IP>:9527/admin`（初始管理员密码 `123456`，首次登录请修改），导入你的落雪自定义音源 `.js` 脚本；如需复用后台预置的 `admin` 数据同步账户，可在管理员页面查看或重置对应用户密码/API Token。
+2. 局域网开放使用可用默认公开用户 `open`（音箱侧用户名/Token 留空）；如在后台限制公开用户，可创建持久化 API Token 并填到音箱 WebUI。
+3. 在音箱 WebUI → **设备 → 音源 → 分类 1 · 在线音乐** 切到 **「聚合音乐 API」**，引擎选择 **「落雪 Docker · lxserver」**，填入 `http://<宿主机IP>:9527`，点击 **「测试聚合服务连通性」** 完成四步自检并保存。详细操作见 [docker/r1-lxserver/README.md](../docker/r1-lxserver/README.md)。
 
 #### 其他可参考的多源聚合项目
 
@@ -133,7 +148,7 @@ curl "http://<宿主机IP>:3302/api/v1/system/qr_login/sources"
 
 ### 3.3 `r1-music-stack` 一站式编排（全容器统一 `r1-` 前缀）
 
-[docker/r1-music-stack/docker-compose.yml](../docker/r1-music-stack/docker-compose.yml) 使用相对路径把 **Navidrome（`r1-navidrome:4533`）**、**NeteaseCloudMusicApi（`r1-netease-api:3000`）**、**QQ 音乐代理（`r1-qq-api:3300`）**、**酷我代理（`r1-kuwo-api:3301`）** 与 **喜马拉雅（`r1-ximalaya:8091`）** 整合在一起，可按服务名按需启动或一次全栈拉起：
+[docker/r1-music-stack/docker-compose.yml](../docker/r1-music-stack/docker-compose.yml) 使用相对路径把 **Navidrome（`r1-navidrome:4533`）**、**NeteaseCloudMusicApi（`r1-netease-api:3000`）**、**QQ 音乐代理（`r1-qq-api:3300`）** 与 **酷我代理（`r1-kuwo-api:3301`）** 整合在一起，可按服务名按需启动或一次全栈拉起（注：喜马拉雅已内置于 `EchoHub` 纯 Java 实现，`r1-music-stack` 不再包含 `r1-ximalaya`）：
 
 ```bash
 cd docker/r1-music-stack
@@ -141,8 +156,8 @@ cd docker/r1-music-stack
 # 全栈构建并启动
 docker compose up -d --build
 
-# 或仅启动部分所需服务（例如仅启动本地曲库、QQ 与喜马拉雅）
-docker compose up -d --build navidrome qq-api ximalaya
+# 或仅启动部分所需服务（例如仅启动本地曲库与 QQ）
+docker compose up -d --build navidrome qq-api
 ```
 
 - **`r1-navidrome`（`4533`）**：将本地 MP3/FLAC 曲库放入 `docker/r1-music-stack/music/`，打开 `http://<宿主机IP>:4533` 创建账号后填入 WebUI「Navidrome 本地音乐库」。

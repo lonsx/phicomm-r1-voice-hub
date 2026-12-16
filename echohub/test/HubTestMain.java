@@ -279,13 +279,65 @@ public final class HubTestMain {
         check("MiPlay.isCastActive 桌面安全返回 false",
                 !com.r1.hub.ops.MiPlay.isCastActive());
 
+        // PCtl.resumePlayer 优先级：先试 start() 原位续播，失败才退回 playIndex
+        class FakeEasyResume {
+            public boolean startOk = true;
+            public boolean startCalled = false;
+            public boolean start() { startCalled = true; return startOk; }
+        }
+        class FakeRemoteResume {
+            public boolean startOk = true;
+            public boolean startCalled = false;
+            public int playIndexCalled = -1;
+            public int curIdx = 2;
+            public boolean start() { startCalled = true; return startOk; }
+            public int getPlayIndex() { return curIdx; }
+            public Object getPlayAllStates() { return this; }
+            public boolean playIndex(int idx, boolean self) { playIndexCalled = idx; return true; }
+        }
+        FakeEasyResume fEasy = new FakeEasyResume();
+        FakeRemoteResume fRem = new FakeRemoteResume();
+        check("PCtl.resumePlayer easy.start() 成功时不调用 playIndex",
+                com.r1.hub.ops.PCtl.resumePlayer(fRem, fEasy)
+                        && fEasy.startCalled && !fRem.startCalled && fRem.playIndexCalled == -1);
+        FakeRemoteResume fRem2 = new FakeRemoteResume();
+        check("PCtl.resumePlayer easy==null 时调 p.start() 且不调用 playIndex",
+                com.r1.hub.ops.PCtl.resumePlayer(fRem2, null)
+                        && fRem2.startCalled && fRem2.playIndexCalled == -1);
+        FakeRemoteResume fRem3 = new FakeRemoteResume();
+        fRem3.startOk = false;
+        check("PCtl.resumePlayer start() 失败时退回 playIndex(2)",
+                com.r1.hub.ops.PCtl.resumePlayer(fRem3, null)
+                        && fRem3.startCalled && fRem3.playIndexCalled == 2);
+
+        // PCtl.processNetPlayerCommand 通过反射调用 NetPlayer4 私有 seekInternal(int)
+        class FakeNetPlayer {
+            int lastSeek = -999;
+            int retOverride = Integer.MIN_VALUE;
+            @SuppressWarnings("unused")
+            private int seekInternal(int pos) {
+                lastSeek = pos;
+                return retOverride != Integer.MIN_VALUE ? retOverride : pos;
+            }
+        }
+        FakeNetPlayer fNp = new FakeNetPlayer();
+        check("PCtl.processNetPlayerCommand SEEK:65432 成功",
+                "OK:65432".equals(com.r1.hub.ops.PCtl.processNetPlayerCommand(fNp, "SEEK:65432"))
+                        && fNp.lastSeek == 65432);
+        check("PCtl.processNetPlayerCommand SEEK:-10 钳位到 0",
+                "OK:0".equals(com.r1.hub.ops.PCtl.processNetPlayerCommand(fNp, "SEEK:-10"))
+                        && fNp.lastSeek == 0);
+        fNp.retOverride = -1;
+        check("PCtl.processNetPlayerCommand seekInternal 返回 -1 时报错",
+                "ERR:seek_not_ready".equals(com.r1.hub.ops.PCtl.processNetPlayerCommand(fNp, "SEEK:1000")));
+
         String xmShowSample = "{\"ret\":200,\"data\":{\"albumId\":260744,\"tracksAudioPlay\":[{\"index\":1,\"trackId\":207966587,\"trackName\":\"爱听故事的小猪卡尼\",\"albumName\":\"晚安妈妈睡前故事\",\"duration\":388}]}}";
-        org.json.JSONArray xmEps = com.r1.hub.ops.BookAgent.parseRevisionShowEpisodes(xmShowSample, "http://192.168.1.12:8091/");
+        org.json.JSONArray xmEps = com.r1.hub.ops.BookAgent.parseRevisionShowEpisodes(xmShowSample, "");
         check("BookAgent.parseRevisionShowEpisodes 解析非空分集", xmEps.length() == 1
                 && "207966587".equals(xmEps.optJSONObject(0).optString("trackId"))
-                && "http://192.168.1.12:8091/api/ab/stream?trackId=207966587".equals(xmEps.optJSONObject(0).optString("url")));
+                && com.r1.hub.auth.XimalayaDirect.localPlayUrl("207966587").equals(xmEps.optJSONObject(0).optString("url")));
         check("BookAgent.parseRevisionShowEpisodes ret!=200 安全返回空数组",
-                com.r1.hub.ops.BookAgent.parseRevisionShowEpisodes("{\"ret\":924}", "http://192.168.1.12:8091").length() == 0);
+                com.r1.hub.ops.BookAgent.parseRevisionShowEpisodes("{\"ret\":924}", "").length() == 0);
 
         sendText(out, "{\"id\":\"t8\",\"op\":\"player.pause\"}");
         String pp = readFrame(in);
@@ -506,12 +558,12 @@ public final class HubTestMain {
         JSONObject of3 = new JSONObject(readFrame(in));
         check("fav.remove 成功", of3.optBoolean("ok") && of3.getJSONObject("data").optBoolean("removed"));
 
-        // 网关字段映射到 WebConfig
-        sendText(out, "{\"id\":\"g1\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"gw.enabled\":true,\"gw.url\":\"http://127.0.0.1:8090\"}}}");
+        // 网关字段映射到 WebConfig（已免容器直连）
+        sendText(out, "{\"id\":\"g1\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"gw.enabled\":true}}}");
         readFrame(in);
         JSONObject gwc = com.r1.hub.ops.ConfigAgent.toWebCfgPayload();
         check("WebConfig 同步 gw_enabled=true", gwc.optBoolean("gw_enabled"));
-        check("WebConfig 同步 gw_url", "http://127.0.0.1:8090".equals(gwc.optString("gw_url")));
+        check("WebConfig gw_url 已清空免容器", "".equals(gwc.optString("gw_url")));
 
         // 15fps screen.stream.start 上限验证
         sendText(out, "{\"id\":\"sc1\",\"op\":\"screen.stream.start\",\"args\":{\"fps\":15}}");
@@ -736,9 +788,49 @@ public final class HubTestMain {
             ex.getResponseBody().write(b);
             ex.close();
         });
+        gmServer.createContext("/v1/chat/completions", ex -> {
+            String auth = String.valueOf(ex.getRequestHeaders().getFirst("Authorization"));
+            if (!"Bearer sk-good".equals(auth)) {
+                byte[] eb = "{\"error\":{\"message\":\"invalid api key\"}}".getBytes(StandardCharsets.UTF_8);
+                ex.getResponseHeaders().add("Content-Type", "application/json");
+                ex.sendResponseHeaders(401, eb.length);
+                ex.getResponseBody().write(eb);
+                ex.close();
+                return;
+            }
+            byte[] b = "{\"choices\":[{\"message\":{\"content\":\"OK\"}}]}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/api/conversation/agents", ex -> {
+            byte[] b = "{\"agents\":[{\"id\":\"conversation.ollama_test\",\"supported\":true}]}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
+        gmServer.createContext("/api/", ex -> {
+            String auth = String.valueOf(ex.getRequestHeaders().getFirst("Authorization"));
+            if (!"Bearer ha-good".equals(auth)) {
+                byte[] eb = "401: Unauthorized".getBytes(StandardCharsets.UTF_8);
+                ex.sendResponseHeaders(401, eb.length);
+                ex.getResponseBody().write(eb);
+                ex.close();
+                return;
+            }
+            byte[] b = "{\"message\":\"API running.\"}".getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().add("Content-Type", "application/json");
+            ex.sendResponseHeaders(200, b.length);
+            ex.getResponseBody().write(b);
+            ex.close();
+        });
         gmServer.start();
         try {
             String gmBase = "http://127.0.0.1:" + gmPort;
+            sendText(out, "{\"id\":\"gm0\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"music.agg.provider\":\"gomusic\",\"music.online.mode\":\"device\",\"music.agg.api\":\"\"}}}");
+            readReply(in, "gm0");
             sendText(out, "{\"id\":\"gm1\",\"op\":\"auth.docker.ping\",\"args\":{\"app\":\"agg\",\"url\":\"" + gmBase + "\"}}");
             JSONObject ogm1 = readReply(in, "gm1");
             check("go-music-api ping 成功且识别 gomusic", ogm1.optBoolean("ok")
@@ -803,6 +895,72 @@ public final class HubTestMain {
             JSONObject oxm4 = readReply(in, "xm4");
             check("auth.logout 支持 ximalaya", oxm4.optBoolean("ok")
                     && "ximalaya".equals(oxm4.optJSONObject("data").optString("app")));
+
+            org.json.JSONArray xmDocs = com.r1.hub.auth.XimalayaDirect.parseSearchDocs(
+                    "{\"response\":{\"docs\":[{\"id\":41682166,\"title\":\"<em>三体</em>全集\",\"nickname\":\"主播甲\",\"cover_path\":\"//img.xmcdn.com/a.jpg\",\"tracks\":120}]}}", 5);
+            check("XimalayaDirect 搜索清洗 HTML 与 // 协议头",
+                    xmDocs.length() == 1
+                            && "41682166".equals(xmDocs.optJSONObject(0).optString("albumId"))
+                            && "三体全集".equals(xmDocs.optJSONObject(0).optString("title"))
+                            && "https://img.xmcdn.com/a.jpg".equals(xmDocs.optJSONObject(0).optString("cover")));
+
+            org.json.JSONArray xmShow = com.r1.hub.auth.XimalayaDirect.parseRevisionShow(
+                    "{\"ret\":200,\"data\":{\"tracksAudioPlay\":[{\"trackId\":671821892,\"trackName\":\"第1集\",\"duration\":320,\"index\":1}]}}");
+            check("XimalayaDirect 分集解析并指向本地 /play?type=ximalaya 流代理",
+                    xmShow.length() == 1
+                            && xmShow.optJSONObject(0).optString("url").contains("/play?id=671821892&type=ximalaya"));
+
+            sendText(out, "{\"id\":\"xmd1\",\"op\":\"auth.cookie.set\",\"args\":{\"app\":\"ximalaya\",\"cookie\":\"1&_token=12345&abc\",\"nick\":\"直登听众\",\"uid\":\"12345\"}}");
+            JSONObject oxmd1 = readReply(in, "xmd1");
+            check("auth.cookie.set 支持 ximalaya 写入 book.cookie", oxmd1.optBoolean("ok") && oxmd1.getJSONObject("data").optBoolean("logged"));
+
+            sendText(out, "{\"id\":\"xmd2\",\"op\":\"auth.status\"}");
+            JSONObject oxmd2 = readReply(in, "xmd2");
+            check("auth.status 无 bookUrl 时返回本机 ximalaya 直登态",
+                    oxmd2.optBoolean("ok")
+                            && oxmd2.getJSONObject("data").getJSONObject("ximalaya").optBoolean("logged")
+                            && "直登听众".equals(oxmd2.getJSONObject("data").getJSONObject("ximalaya").optString("nick")));
+
+            sendText(out, "{\"id\":\"xmd3\",\"op\":\"auth.logout\",\"args\":{\"app\":\"ximalaya\"}}");
+            readReply(in, "xmd3");
+            check("auth.logout 清空 book.cookie", "".equals(com.r1.hub.ops.ConfigAgent.getStr("book.cookie")));
+
+            // 蜻蜓 FM 扫码解析与凭证管理单测
+            JSONObject qtAuth = com.r1.hub.auth.QingtingDirect.parseStatusResponse(
+                    "{\"errorno\":0,\"errormsg\":\"\",\"data\":{\"qrcode_status\":\"authorize\",\"qingting_id\":\"qt_8899\",\"access_token\":\"tok_qt_abc\",\"expires_in\":7200}}");
+            check("QingtingDirect parseStatusResponse authorize 提取凭证",
+                    "ok".equals(qtAuth.optString("state"))
+                            && "qt_8899".equals(qtAuth.optString("uid"))
+                            && qtAuth.optString("cookie").contains("tok_qt_abc"));
+            JSONObject qtScan = com.r1.hub.auth.QingtingDirect.parseStatusResponse(
+                    "{\"errorno\":0,\"data\":{\"qrcode_status\":\"scanning\"}}");
+            check("QingtingDirect scanning -> scanned", "scanned".equals(qtScan.optString("state")));
+            org.json.JSONArray qtFavs = com.r1.hub.auth.QingtingDirect.parseFavChannels(
+                    "{\"favRadio\":[{\"channel_id\":267,\"channel_name\":\"上海交通广播\",\"program_name\":\"早高峰\"}]}");
+            check("QingtingDirect parseFavChannels 提取收藏电台",
+                    qtFavs.length() == 1 && "267".equals(qtFavs.optJSONObject(0).optString("id"))
+                            && "上海交通广播".equals(qtFavs.optJSONObject(0).optString("title")));
+
+            sendText(out, "{\"id\":\"qtd1\",\"op\":\"auth.cookie.set\",\"args\":{\"app\":\"qingting\",\"cookie\":\"{\\\"qingting_id\\\":\\\"qt_8899\\\",\\\"access_token\\\":\\\"tok_qt_abc\\\"}\",\"nick\":\"蜻蜓听众\",\"uid\":\"qt_8899\"}}");
+            JSONObject oqtd1 = readReply(in, "qtd1");
+            check("auth.cookie.set 支持 qingting 写入 fm.cookie",
+                    oqtd1.optBoolean("ok") && oqtd1.getJSONObject("data").optBoolean("logged"));
+
+            sendText(out, "{\"id\":\"qtd2\",\"op\":\"auth.status\"}");
+            JSONObject oqtd2 = readReply(in, "qtd2");
+            check("auth.status 返回 qingting 直登态",
+                    oqtd2.optBoolean("ok")
+                            && oqtd2.getJSONObject("data").getJSONObject("qingting").optBoolean("logged")
+                            && "蜻蜓听众".equals(oqtd2.getJSONObject("data").getJSONObject("qingting").optString("nick")));
+
+            sendText(out, "{\"id\":\"qtd3\",\"op\":\"fm.categories\"}");
+            JSONObject oqtd3 = readReply(in, "qtd3");
+            check("已登录蜻蜓时 fm.categories 返回我的蜻蜓收藏分类(-98)",
+                    oqtd3.optBoolean("ok") && oqtd3.getJSONObject("data").getJSONArray("categories").toString().contains("我的蜻蜓收藏"));
+
+            sendText(out, "{\"id\":\"qtd4\",\"op\":\"auth.logout\",\"args\":{\"app\":\"qingting\"}}");
+            readReply(in, "qtd4");
+            check("auth.logout 清空 fm.cookie", "".equals(com.r1.hub.ops.ConfigAgent.getStr("fm.cookie")));
 
             sendText(out, "{\"id\":\"gm8\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"music.online.mode\":\"device\",\"music.agg.api\":\"\"}}}");
             readReply(in, "gm8");
@@ -946,6 +1104,18 @@ public final class HubTestMain {
             sendText(out, "{\"id\":\"mbs0\",\"op\":\"cfg.set\",\"args\":{\"key\":\"device.muteBootSound\",\"value\":false}}");
             readReply(in, "mbs0");
 
+            // 测试 WeatherAgent 格式化与 weather.url 配置同步
+            org.json.JSONObject om = new org.json.JSONObject("{\"current\":{\"temperature_2m\":2.4},"
+                    + "\"daily\":{\"weather_code\":[1,71],\"temperature_2m_max\":[5.2,3.0],\"temperature_2m_min\":[-1.4,-2.0]}}");
+            check("WeatherAgent formatOpenMeteoResponse 格式化今天天气",
+                    "徐州今天晴间多云，当前2度，最高5度，最低-1度"
+                    .equals(com.r1.hub.ops.WeatherAgent.formatOpenMeteoResponse("徐州", 0, om)));
+            check("WeatherAgent wmoToCn(71) -> 小雪",
+                    "小雪".equals(com.r1.hub.ops.WeatherAgent.wmoToCn(71)));
+            com.r1.hub.ops.ConfigAgent.set("weather.url", "https://abc.re.qweatherapi.com");
+            check("weather.url 同步至 toWebCfgPayload qweather_url",
+                    "https://abc.re.qweatherapi.com".equals(com.r1.hub.ops.ConfigAgent.toWebCfgPayload().optString("qweather_url", "")));
+
             sendText(out, "{\"id\":\"lt1\",\"op\":\"light.effect\",\"args\":{\"effect\":\"breath\",\"color\":\"#4C8DFF\"}}");
             JSONObject olt1 = readReply(in, "lt1");
             check("light.effect 支持 breath 返回布尔或 E_NO_LED 不崩",
@@ -955,6 +1125,43 @@ public final class HubTestMain {
             JSONObject olt2 = readReply(in, "lt2");
             check("light.effect 支持 solid 映射 mono",
                     olt2.has("ok"));
+
+            // 原厂逻辑：底部氛围灯默认 musicOnly=true，仅在播放音乐时点亮
+            final boolean[] fakePlay = new boolean[]{false};
+            com.r1.hub.ops.LightAgent.setPlaybackProbeForTest(new com.r1.hub.ops.LightAgent.PlaybackProbe() {
+                @Override public boolean isPlaying() { return fakePlay[0]; }
+            });
+            try {
+                com.r1.hub.ops.LightAgent.initFromConfig();
+                sendText(out, "{\"id\":\"lmo1\",\"op\":\"light.musicOnly\",\"args\":{\"on\":true}}");
+                JSONObject olmo1 = readReply(in, "lmo1").optJSONObject("data");
+                check("light.musicOnly=true 默认未播歌时不点亮 (lit=false)",
+                        olmo1 != null && olmo1.optBoolean("musicOnly") && !olmo1.optBoolean("lit"));
+                com.r1.hub.ops.ConfigAgent.set("light.enabled", Boolean.TRUE);
+                com.r1.hub.ops.ConfigAgent.set("light.effect", "mono");
+                com.r1.hub.ops.LightAgent.initFromConfig();
+                sendText(out, "{\"id\":\"lmo2\",\"op\":\"light.state\",\"args\":{}}");
+                JSONObject olmo2 = readReply(in, "lmo2").optJSONObject("data");
+                check("启用氛围灯但音乐未播放时 lit 仍为 false",
+                        olmo2 != null && olmo2.optBoolean("powered")
+                                && !olmo2.optBoolean("musicPlaying") && !olmo2.optBoolean("lit"));
+                fakePlay[0] = true;
+                com.r1.hub.ops.LightAgent.onPlaybackStateHint(true);
+                sendText(out, "{\"id\":\"lmo3\",\"op\":\"light.state\",\"args\":{}}");
+                JSONObject olmo3 = readReply(in, "lmo3").optJSONObject("data");
+                check("音乐起播后底部氛围灯自动点亮 (lit=true)",
+                        olmo3 != null && olmo3.optBoolean("musicPlaying") && olmo3.optBoolean("lit"));
+                fakePlay[0] = false;
+                com.r1.hub.ops.LightAgent.onPlaybackStateHint(false);
+                sendText(out, "{\"id\":\"lmo4\",\"op\":\"light.state\",\"args\":{}}");
+                JSONObject olmo4 = readReply(in, "lmo4").optJSONObject("data");
+                check("音乐暂停/停止后底部氛围灯自动熄灭 (lit=false)",
+                        olmo4 != null && !olmo4.optBoolean("musicPlaying") && !olmo4.optBoolean("lit"));
+                sendText(out, "{\"id\":\"lmo5\",\"op\":\"light.effect\",\"args\":{\"effect\":\"off\"}}");
+                readReply(in, "lmo5");
+            } finally {
+                com.r1.hub.ops.LightAgent.setPlaybackProbeForTest(null);
+            }
 
             sendText(out, "{\"id\":\"sk1\",\"op\":\"player.seek\",\"args\":{\"delta_ms\":15000}}");
             JSONObject osk1 = readReply(in, "sk1");
@@ -970,6 +1177,238 @@ public final class HubTestMain {
             JSONObject oau1 = readReply(in, "au1");
             check("auth.qrcode.get 对直登不支持平台(kugou)返回 E_UNSUPPORTED",
                     !oau1.optBoolean("ok") && "E_UNSUPPORTED".equals(oau1.optString("err")));
+
+            // ASR/TTS 拆分自由组合 + 多主备配置 + 在线 TTS 开启时禁止原厂音色切换
+            sendText(out, "{\"id\":\"sp1\",\"op\":\"gateway.set\",\"args\":{\"asr_chain\":\"gateway_sf,xf\",\"tts_chain\":\"edge,xf,local\",\"edge_voice\":\"zh-CN-XiaoxiaoNeural,zh-CN-YunxiNeural\",\"xf_voice\":\"xiaoyan,xiaofeng\"}}");
+            JSONObject osp1 = readReply(in, "sp1");
+            check("gateway.set 拆分 ASR/TTS 主备保存成功(gateway_sf 自动迁移为 sf_direct)",
+                    osp1.optBoolean("ok")
+                            && "sf_direct,xf".equals(osp1.getJSONObject("data").optString("asr_chain"))
+                            && "edge,xf,local".equals(osp1.getJSONObject("data").optString("tts_chain")));
+
+            sendText(out, "{\"id\":\"sp2\",\"op\":\"gateway.toggle\",\"args\":{\"on\":true,\"asr_chain\":\"sf_direct,xf\",\"tts_chain\":\"xf,local\"}}");
+            JSONObject osp2 = readReply(in, "sp2");
+            check("gateway.toggle 无容器组合(sf_direct+xf)开启成功且回传链",
+                    osp2.optBoolean("ok") && "xf,local".equals(osp2.getJSONObject("data").optString("tts_chain")));
+
+            sendText(out, "{\"id\":\"sp3\",\"op\":\"voice.speaker.set\",\"args\":{\"speaker\":\"MALE\"}}");
+            JSONObject osp3 = readReply(in, "sp3");
+            check("自建语音模式首选在线 TTS 时 voice.speaker.set 返回 E_OVERRIDDEN",
+                    !osp3.optBoolean("ok") && "E_OVERRIDDEN".equals(osp3.optString("err")));
+
+            sendText(out, "{\"id\":\"sp4\",\"op\":\"voice.tone.set\",\"args\":{\"edgeVoice\":\"zh-CN-XiaoxiaoNeural,zh-CN-YunxiNeural\",\"xfVoice\":\"xiaoyan,xiaofeng\"}}");
+            JSONObject osp4 = readReply(in, "sp4");
+            check("voice.tone.set 支持逗号分隔多音色主备",
+                    osp4.optBoolean("ok") && "zh-CN-XiaoxiaoNeural,zh-CN-YunxiNeural".equals(osp4.getJSONObject("data").optString("edgeVoice")));
+
+            sendText(out, "{\"id\":\"sp5\",\"op\":\"gateway.toggle\",\"args\":{\"on\":false}}");
+            readReply(in, "sp5");
+
+            // AI / HA / 硅基流动 / 讯飞密钥连通测试 ops
+            sendText(out, "{\"id\":\"ct1\",\"op\":\"ai.test\",\"args\":{\"baseUrl\":\"" + gmBase + "/v1\",\"apiKey\":\"sk-good\",\"model\":\"deepseek-chat\"}}");
+            JSONObject oct1 = readReply(in, "ct1");
+            check("ai.test 有效 Key 返回 ok=true 与回复 OK",
+                    oct1.optBoolean("ok") && "OK".equals(oct1.getJSONObject("data").optString("reply")));
+
+            sendText(out, "{\"id\":\"ct2\",\"op\":\"ai.test\",\"args\":{\"baseUrl\":\"" + gmBase + "/v1\",\"apiKey\":\"sk-bad\",\"model\":\"deepseek-chat\"}}");
+            JSONObject oct2 = readReply(in, "ct2");
+            check("ai.test 无效 Key 返回 E_AUTH",
+                    !oct2.optBoolean("ok") && "E_AUTH".equals(oct2.optString("err")));
+
+            sendText(out, "{\"id\":\"ct3\",\"op\":\"ha.test\",\"args\":{\"url\":\"" + gmBase + "\",\"token\":\"ha-good\",\"agent\":\"conversation.ollama_test\"}}");
+            JSONObject oct3 = readReply(in, "ct3");
+            check("ha.test 有效令牌与对话代理返回 ok=true 且 agentFound=true",
+                    oct3.optBoolean("ok") && oct3.getJSONObject("data").optBoolean("agentFound"));
+
+            sendText(out, "{\"id\":\"ct4\",\"op\":\"ha.test\",\"args\":{\"url\":\"" + gmBase + "\",\"token\":\"ha-bad\"}}");
+            JSONObject oct4 = readReply(in, "ct4");
+            check("ha.test 无效令牌返回 E_AUTH",
+                    !oct4.optBoolean("ok") && "E_AUTH".equals(oct4.optString("err")));
+
+            sendText(out, "{\"id\":\"ct5\",\"op\":\"voice.sf.test\",\"args\":{\"sf_key\":\"\"}}");
+            JSONObject oct5 = readReply(in, "ct5");
+            check("voice.sf.test 空 Key 返回 E_BAD_ARG",
+                    !oct5.optBoolean("ok") && "E_BAD_ARG".equals(oct5.optString("err")));
+
+            sendText(out, "{\"id\":\"ct6\",\"op\":\"voice.xf.test\",\"args\":{\"app_id\":\"\"}}");
+            JSONObject oct6 = readReply(in, "ct6");
+            check("voice.xf.test 缺三件套返回 E_BAD_ARG",
+                    !oct6.optBoolean("ok") && "E_BAD_ARG".equals(oct6.optString("err")));
+
+            sendText(out, "{\"id\":\"db1\",\"op\":\"gateway.set\",\"args\":{\"asr_chain\":\"doubao,sf_direct\",\"tts_chain\":\"doubao,edge,local\",\"doubao_app_id\":\"app9\",\"doubao_token\":\"tok9\",\"doubao_voice\":\"S_custom01\"}}");
+            JSONObject odb1 = readReply(in, "db1");
+            check("gateway.set 支持 doubao ASR/TTS 链与自定义复刻音色",
+                    odb1.optBoolean("ok")
+                            && "doubao,sf_direct".equals(odb1.getJSONObject("data").optString("asr_chain"))
+                            && "doubao,edge,local".equals(odb1.getJSONObject("data").optString("tts_chain"))
+                            && "S_custom01".equals(odb1.getJSONObject("data").optString("doubao_voice")));
+            check("toWebCfgPayload 同步 ai_stream 与 gw_doubao_voice",
+                    com.r1.hub.ops.ConfigAgent.toWebCfgPayload().optBoolean("ai_stream", false)
+                            && "S_custom01".equals(com.r1.hub.ops.ConfigAgent.toWebCfgPayload().optString("gw_doubao_voice", "")));
+
+            sendText(out, "{\"id\":\"db2\",\"op\":\"voice.doubao.test\",\"args\":{\"doubao_token\":\"\"}}");
+            JSONObject odb2 = readReply(in, "db2");
+            check("voice.doubao.test 空 Token 返回 E_BAD_ARG",
+                    !odb2.optBoolean("ok") && "E_BAD_ARG".equals(odb2.optString("err")));
+
+            // ---- 落雪 Docker (lxserver) + 电台 FM 协议回归 ----
+            com.sun.net.httpserver.HttpServer lxServer = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            int lxPort = lxServer.getAddress().getPort();
+            String lxBase = "http://127.0.0.1:" + lxPort;
+            lxServer.createContext("/lx-audio.mp3", ex -> {
+                byte[] b = new byte[256];
+                ex.getResponseHeaders().add("Content-Type", "audio/mpeg");
+                ex.sendResponseHeaders(200, b.length);
+                ex.getResponseBody().write(b);
+                ex.close();
+            });
+            lxServer.createContext("/api/music/search", ex -> {
+                String u = String.valueOf(ex.getRequestHeaders().getFirst("x-user-name"));
+                String tk = String.valueOf(ex.getRequestHeaders().getFirst("x-user-token"));
+                if (!"r1user".equals(u) || !"lx-tok-1".equals(tk)) {
+                    byte[] eb = "{\"message\":\"unauthorized\"}".getBytes(StandardCharsets.UTF_8);
+                    ex.sendResponseHeaders(401, eb.length);
+                    ex.getResponseBody().write(eb);
+                    ex.close();
+                    return;
+                }
+                byte[] b = "{\"list\":[{\"name\":\"晴天\",\"singer\":\"周杰伦\",\"source\":\"kw\",\"songmid\":\"659200234\",\"albumName\":\"叶惠美\",\"interval\":269,\"_types\":{\"128k\":{\"size\":\"4.1M\"},\"320k\":{\"size\":\"9.9M\"}}}]}"
+                        .getBytes(StandardCharsets.UTF_8);
+                ex.getResponseHeaders().add("Content-Type", "application/json");
+                ex.sendResponseHeaders(200, b.length);
+                ex.getResponseBody().write(b);
+                ex.close();
+            });
+            lxServer.createContext("/api/music/url", ex -> {
+                String tk = String.valueOf(ex.getRequestHeaders().getFirst("x-user-token"));
+                String body = "";
+                try {
+                    body = read(ex.getRequestBody());
+                } catch (Exception ignored) { }
+                boolean hasTypes = body.contains("\"_types\"") && body.contains("\"659200234\"");
+                if (!"lx-tok-1".equals(tk) || !hasTypes) {
+                    byte[] eb = "{\"message\":\"missing songInfo\"}".getBytes(StandardCharsets.UTF_8);
+                    ex.sendResponseHeaders(400, eb.length);
+                    ex.getResponseBody().write(eb);
+                    ex.close();
+                    return;
+                }
+                String lxUrlResp = "{\"success\":true,\"url\":\"" + lxBase + "/lx-audio.mp3\"}";
+                byte[] b = lxUrlResp.getBytes(StandardCharsets.UTF_8);
+                ex.getResponseHeaders().add("Content-Type", "application/json");
+                ex.sendResponseHeaders(200, b.length);
+                ex.getResponseBody().write(b);
+                ex.close();
+            });
+            lxServer.createContext("/api/music/lyric", ex -> {
+                byte[] b = "{\"lyric\":\"[00:02.00]落雪多源歌词测试\"}".getBytes(StandardCharsets.UTF_8);
+                ex.getResponseHeaders().add("Content-Type", "application/json");
+                ex.sendResponseHeaders(200, b.length);
+                ex.getResponseBody().write(b);
+                ex.close();
+            });
+            lxServer.createContext("/", ex -> {
+                byte[] b = "<html><title>LX Server</title></html>".getBytes(StandardCharsets.UTF_8);
+                ex.getResponseHeaders().add("Content-Type", "text/html");
+                ex.sendResponseHeaders(200, b.length);
+                ex.getResponseBody().write(b);
+                ex.close();
+            });
+            lxServer.start();
+            try {
+                sendText(out, "{\"id\":\"lx0\",\"op\":\"auth.docker.ping\",\"args\":{\"app\":\"lxserver\",\"provider\":\"lxserver\",\"url\":\"" + lxBase + "\",\"user\":\"r1user\",\"token\":\"lx-tok-1\"}}");
+                JSONObject olx0 = readReply(in, "lx0");
+                check("lxserver 四步连通自检通过",
+                        olx0.optBoolean("ok")
+                                && "lxserver".equals(olx0.getJSONObject("data").optString("protocol"))
+                                && olx0.getJSONObject("data").optBoolean("urlOk")
+                                && olx0.getJSONObject("data").optBoolean("audioOk"));
+
+                sendText(out, "{\"id\":\"lx1\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"music.online.mode\":\"docker_agg\",\"music.agg.provider\":\"lxserver\",\"music.agg.api\":\"" + lxBase + "\",\"music.agg.user\":\"r1user\",\"music.agg.token\":\"lx-tok-1\",\"music.agg.sources\":\"kw\",\"music.agg.quality\":\"128k\"}}}");
+                readReply(in, "lx1");
+
+                sendText(out, "{\"id\":\"lx2\",\"op\":\"music.search\",\"args\":{\"q\":\"晴天\",\"limit\":5}}");
+                JSONObject olx2 = readReply(in, "lx2");
+                check("lxserver music.search 返回标准曲目且保留 extra",
+                        olx2.optBoolean("ok")
+                                && olx2.getJSONObject("data").getJSONArray("items").length() >= 1
+                                && "kuwo".equals(olx2.getJSONObject("data").getJSONArray("items").optJSONObject(0).optString("source"))
+                                && olx2.getJSONObject("data").getJSONArray("items").optJSONObject(0).optString("extra").contains("_types"));
+
+                String lxResolved = com.r1.hub.ops.MusicAgent.resolveTrackUrl(
+                        olx2.getJSONObject("data").getJSONArray("items").optJSONObject(0));
+                check("lxserver resolveTrackUrl 携带 _types 取链成功",
+                        (lxBase + "/lx-audio.mp3").equals(lxResolved));
+
+                sendText(out, "{\"id\":\"lx3\",\"op\":\"music.lyrics\",\"args\":{\"id\":\"659200234\",\"source\":\"kuwo\",\"title\":\"晴天\"}}");
+                JSONObject olx3 = readReply(in, "lx3");
+                check("lxserver music.lyrics 拉取落雪歌词成功",
+                        olx3.optBoolean("ok") && olx3.getJSONObject("data").optInt("count") == 1);
+
+                // FM 自定义电台与分类检索测试（置 fm.enabled=false 避免外网抖动影响离线单测）
+                sendText(out, "{\"id\":\"fm1\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"fm.enabled\":false,\"fm.stations\":\"我的自定义台|http://127.0.0.1:9999/live.mp3\"}}}");
+                readReply(in, "fm1");
+
+                sendText(out, "{\"id\":\"fm2\",\"op\":\"fm.search\",\"args\":{\"q\":\"自定义\"}}");
+                JSONObject ofm2 = readReply(in, "fm2");
+                check("fm.search 命中自定义电台",
+                        ofm2.optBoolean("ok")
+                                && ofm2.getJSONObject("data").optInt("count") == 1
+                                && "我的自定义台".equals(ofm2.getJSONObject("data").getJSONArray("items").optJSONObject(0).optString("title")));
+
+                sendText(out, "{\"id\":\"fm3\",\"op\":\"fm.channels\",\"args\":{\"catId\":-99}}");
+                JSONObject ofm3 = readReply(in, "fm3");
+                check("fm.channels -99 返回自定义与央广预设台",
+                        ofm3.optBoolean("ok") && ofm3.getJSONObject("data").optInt("count") >= 5);
+
+                // 我的节目收藏与状态校验
+                sendText(out, "{\"id\":\"pg1\",\"op\":\"prog.add\",\"args\":{\"albumId\":\"alb_99\",\"album\":\"三体全集\",\"anchor\":\"演播者\",\"epIndex\":2,\"epTitle\":\"第三集\",\"posMs\":45000}}");
+                JSONObject opg1 = readReply(in, "pg1");
+                check("prog.add 收藏专辑成功", opg1.optBoolean("ok") && opg1.getJSONObject("data").optBoolean("added"));
+
+                sendText(out, "{\"id\":\"pg2\",\"op\":\"prog.has\",\"args\":{\"albumId\":\"alb_99\"}}");
+                JSONObject opg2 = readReply(in, "pg2");
+                check("prog.has 查询已收藏=true", opg2.optBoolean("ok") && opg2.getJSONObject("data").optBoolean("has"));
+
+                sendText(out, "{\"id\":\"pg3\",\"op\":\"prog.list\"}");
+                JSONObject opg3 = readReply(in, "pg3");
+                check("prog.list 返回三体全集及分集进度",
+                        opg3.optBoolean("ok") && opg3.getJSONObject("data").optInt("count") >= 1
+                                && "三体全集".equals(opg3.getJSONObject("data").getJSONArray("items").optJSONObject(0).optString("album")));
+
+                sendText(out, "{\"id\":\"pg4\",\"op\":\"prog.remove\",\"args\":{\"albumId\":\"alb_99\"}}");
+                JSONObject opg4 = readReply(in, "pg4");
+                check("prog.remove 移除成功", opg4.optBoolean("ok") && opg4.getJSONObject("data").optBoolean("removed"));
+
+                // 纯夜灯与闹钟音量配置校验
+                sendText(out, "{\"id\":\"nl1\",\"op\":\"light.night.set\",\"args\":{\"enabled\":true,\"part\":\"bottom\",\"color\":\"#FF8C1A\",\"brightness\":25}}");
+                JSONObject onl1 = readReply(in, "nl1");
+                check("light.night.set 开启底部暖橙夜灯并更新配置",
+                        onl1.optBoolean("ok")
+                                && onl1.getJSONObject("data").getJSONObject("night").optBoolean("enabled")
+                                && "bottom".equals(onl1.getJSONObject("data").getJSONObject("night").optString("part"))
+                                && 25 == onl1.getJSONObject("data").getJSONObject("night").optInt("brightness"));
+
+                sendText(out, "{\"id\":\"nl2\",\"op\":\"light.night.set\",\"args\":{\"enabled\":false}}");
+                JSONObject onl2 = readReply(in, "nl2");
+                check("light.night.set 关闭夜灯恢复普通状态",
+                        onl2.optBoolean("ok") && !onl2.getJSONObject("data").getJSONObject("night").optBoolean("enabled"));
+
+                sendText(out, "{\"id\":\"av1\",\"op\":\"cfg.set\",\"args\":{\"key\":\"alarm.volume\",\"value\":75}}");
+                JSONObject oav1 = readReply(in, "av1");
+                check("cfg.set alarm.volume 持久化与 webcfg 映射",
+                        oav1.optBoolean("ok") && 75 == com.r1.hub.ops.ConfigAgent.toWebCfgPayload().optInt("alarm_volume"));
+
+                sendText(out, "{\"id\":\"pa1\",\"op\":\"music.play.artist\",\"args\":{\"artist\":\"\"}}");
+                JSONObject opa1 = readReply(in, "pa1");
+                check("music.play.artist 空歌手参数返回 E_BAD_ARG",
+                        !opa1.optBoolean("ok") && "E_BAD_ARG".equals(opa1.optString("err")));
+            } finally {
+                sendText(out, "{\"id\":\"lx_rst\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"music.agg.provider\":\"gomusic\",\"music.online.mode\":\"device\",\"music.agg.api\":\"\"}}}");
+                readReply(in, "lx_rst");
+                lxServer.stop(0);
+            }
         } finally {
             gmServer.stop(0);
         }

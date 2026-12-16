@@ -73,6 +73,8 @@ public final class Hub {
             startWakeupListener();
             // 语音报时与每日定时重启单线程守护
             com.r1.hub.ops.SchedulerAgent.start();
+            // 从持久化配置恢复底部音乐氛围灯联动策略（原厂默认仅播放音乐时亮起）
+            com.r1.hub.ops.LightAgent.initFromConfig();
             // 把已落盘的 AI/HA/天气/音源/cookie 下发到 device 侧 WebConfig（18080 晚起时重试）
             com.r1.hub.ops.ConfigAgent.syncOnStartupAsync();
         } catch (Throwable t) {
@@ -113,6 +115,8 @@ public final class Hub {
         com.r1.hub.ops.MusicAgent.install(r);
         // ★ 新闻与广播电台：news.* / radio.play 精确 op。
         com.r1.hub.ops.NewsAgent.install(r);
+        // ★ 实时天气：weather.query 精确 op。
+        com.r1.hub.ops.WeatherAgent.install(r);
         // ★ VoiceAgent 同理：voice.*/gateway.* 是精确 op，必须先于 DevProxy 注册，
         //   否则会被 DevProxy 的 voice./ai. 前缀整段抢走（之前就是这么踩的）。
         com.r1.hub.ops.VoiceAgent.install(r);

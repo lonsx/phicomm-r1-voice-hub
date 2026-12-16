@@ -116,11 +116,11 @@ final class PlaybackWakeupSync {
         JSONObject data = stateResp.has("data") ? stateResp.optJSONObject("data") : stateResp;
         if (data == null) return prevActive;
         if (data.has("available") && !data.optBoolean("available", false)) return false;
+        if (data.optBoolean("userPaused", false)) return false;
         boolean playing = data.optBoolean("playing", false);
         int playState = data.optInt("playState", 0);
         return playing
                 || playState == MEDIA_PLAYING
-                || playState == MEDIA_PAUSED
                 || playState == MEDIA_PREPARING
                 || playState == MEDIA_BUFFERING_START
                 || playState == MEDIA_BUFFERING_END;

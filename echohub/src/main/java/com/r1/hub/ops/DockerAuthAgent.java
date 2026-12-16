@@ -317,6 +317,11 @@ public final class DockerAuthAgent {
                 if (base.length() == 0) {
                     return J.err("", "E_NO_SERVICE", "未填写在线音源服务地址", d);
                 }
+                if (isLxServer(app, args)) {
+                    String user = args.optString("user", ConfigAgent.getStr("music.agg.user")).trim();
+                    String token = args.optString("token", ConfigAgent.getStr("music.agg.token")).trim();
+                    return lxSelfTest(base, user, token);
+                }
                 if ("agg".equalsIgnoreCase(app) || "gomusic".equalsIgnoreCase(app) || isGoMusic(app, args)) {
                     JSONObject q = get(base, "/api/v1/system/qr_login/sources");
                     JSONArray srcArr = q == null ? null : q.optJSONArray("data");
@@ -357,6 +362,21 @@ public final class DockerAuthAgent {
                 J.put(d, "qr_supported", Boolean.valueOf(ok && pick(k, "unikey", "key").length() > 0));
                 if (!ok) return J.err("", "E_UPSTREAM", "连不上 " + base, d);
                 return J.ok("", d);
+            }
+        });
+
+        r.register("music.lx.test", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String base = normBase(args.optString("url", ConfigAgent.getStr("music.agg.api")));
+                JSONObject d = J.obj();
+                J.put(d, "url", base);
+                if (base.length() == 0) {
+                    return J.err("", "E_NO_SERVICE", "未填写落雪服务地址（如 http://192.168.1.12:9527）", d);
+                }
+                String user = args.optString("user", ConfigAgent.getStr("music.agg.user")).trim();
+                String token = args.optString("token", ConfigAgent.getStr("music.agg.token")).trim();
+                return lxSelfTest(base, user, token);
             }
         });
     }
@@ -402,7 +422,144 @@ public final class DockerAuthAgent {
         if (args != null && "gomusic".equalsIgnoreCase(args.optString("protocol", ""))) return true;
         if (app != null && app.toLowerCase().startsWith("agg:")) return true;
         return "docker_agg".equals(ConfigAgent.str("music.online.mode", "device"))
+                && !"lxserver".equalsIgnoreCase(ConfigAgent.str("music.agg.provider", "gomusic"))
                 && "agg".equalsIgnoreCase(app);
+    }
+
+    private static boolean isLxServer(String app, JSONObject args) {
+        if (args != null && "lxserver".equalsIgnoreCase(args.optString("provider", ""))) return true;
+        if ("lxserver".equalsIgnoreCase(app) || "lx".equalsIgnoreCase(app)) return true;
+        return "docker_agg".equals(ConfigAgent.str("music.online.mode", "device"))
+                && "lxserver".equalsIgnoreCase(ConfigAgent.str("music.agg.provider", "gomusic"))
+                && "agg".equalsIgnoreCase(app);
+    }
+
+    private static JSONObject lxSelfTest(String base, String user, String token) {
+        JSONObject d = J.obj();
+        J.put(d, "url", base);
+        J.put(d, "protocol", "lxserver");
+        J.put(d, "qr_supported", Boolean.FALSE);
+        JSONArray steps = new JSONArray();
+        Map<String, String> hdrs = new LinkedHashMap<String, String>();
+        hdrs.put("User-Agent", "Mozilla/5.0");
+        hdrs.put("Accept", "application/json");
+        if (user != null && user.length() > 0 && token != null && token.length() > 0) {
+            hdrs.put("x-user-name", user);
+            hdrs.put("x-user-token", token);
+        }
+
+        // 1. 首页连通
+        boolean homeOk = false;
+        long t0 = System.currentTimeMillis();
+        try {
+            TlsHttp.Resp hr = TlsHttp.request("GET", base + "/", null, null, hdrs, "", true, 6000);
+            homeOk = hr.code >= 200 && hr.code < 500;
+            steps.put(lxStep("1. 落雪首页", homeOk, System.currentTimeMillis() - t0, "HTTP " + hr.code));
+        } catch (Throwable t) {
+            steps.put(lxStep("1. 落雪首页", false, System.currentTimeMillis() - t0, String.valueOf(t.getMessage())));
+        }
+
+        // 2. 搜索测试
+        JSONObject hit = null;
+        boolean searchOk = false;
+        t0 = System.currentTimeMillis();
+        try {
+            String su = base + "/api/music/search?source=kw&name=" + enc("晴天") + "&limit=1";
+            TlsHttp.Resp sr = TlsHttp.request("GET", su, null, null, hdrs, "", true, 7000);
+            if (sr.code >= 200 && sr.code < 300) {
+                JSONObject sj = new JSONObject(sr.text().trim());
+                JSONArray arr = sj.optJSONArray("list");
+                if (arr != null && arr.length() > 0) {
+                    hit = arr.optJSONObject(0);
+                    searchOk = hit != null;
+                }
+            }
+            String msg = searchOk
+                    ? ("kw · " + hit.optString("name", "晴天"))
+                    : ("HTTP " + sr.code + " 未返回歌曲列表");
+            steps.put(lxStep("2. 落雪搜歌", searchOk, System.currentTimeMillis() - t0, msg));
+        } catch (Throwable t) {
+            steps.put(lxStep("2. 落雪搜歌", false, System.currentTimeMillis() - t0, String.valueOf(t.getMessage())));
+        }
+
+        // 3. 取链测试（传入完整 songInfo）
+        String resolvedUrl = "";
+        boolean urlOk = false;
+        t0 = System.currentTimeMillis();
+        try {
+            JSONObject info = hit != null ? new JSONObject(hit.toString()) : new JSONObject();
+            if (hit == null) {
+                J.put(info, "source", "kw");
+                J.put(info, "songmid", "659200234");
+                J.put(info, "id", "659200234");
+                J.put(info, "name", "晴天");
+                J.put(info, "singer", "周杰伦");
+            }
+            JSONObject reqBody = new JSONObject();
+            J.put(reqBody, "songInfo", info);
+            J.put(reqBody, "quality", "128k");
+            J.put(reqBody, "enableAutoSwitchApiSource", Boolean.TRUE);
+            byte[] payload = reqBody.toString().getBytes("UTF-8");
+            TlsHttp.Resp ur = TlsHttp.request("POST", base + "/api/music/url", payload,
+                    "application/json; charset=UTF-8", hdrs, "", true, 12000);
+            String txt = ur.text().trim();
+            JSONObject uj = txt.startsWith("{") ? new JSONObject(txt) : null;
+            if (ur.code >= 200 && ur.code < 300 && uj != null) {
+                resolvedUrl = uj.optString("url", "").trim();
+                urlOk = resolvedUrl.startsWith("http://") || resolvedUrl.startsWith("https://");
+            }
+            String msg = urlOk ? resolvedUrl.substring(0, Math.min(70, resolvedUrl.length()))
+                    : ("HTTP " + ur.code + " " + (uj != null ? uj.optString("message", uj.optString("error", txt)) : txt));
+            steps.put(lxStep("3. 落雪取链", urlOk, System.currentTimeMillis() - t0, msg));
+        } catch (Throwable t) {
+            steps.put(lxStep("3. 落雪取链", false, System.currentTimeMillis() - t0, String.valueOf(t.getMessage())));
+        }
+
+        // 4. 直链验真
+        boolean audioOk = false;
+        if (urlOk) {
+            t0 = System.currentTimeMillis();
+            try {
+                Map<String, String> ah = new LinkedHashMap<String, String>();
+                ah.put("Range", "bytes=0-1023");
+                ah.put("User-Agent", "Mozilla/5.0");
+                TlsHttp.Resp ar = TlsHttp.request("GET", resolvedUrl, null, null, ah, "", true, 7000);
+                audioOk = ar.code >= 200 && ar.code < 400;
+                steps.put(lxStep("4. 直链验真", audioOk, System.currentTimeMillis() - t0, "HTTP " + ar.code));
+            } catch (Throwable t) {
+                steps.put(lxStep("4. 直链验真", false, System.currentTimeMillis() - t0, String.valueOf(t.getMessage())));
+            }
+        }
+
+        boolean allOk = homeOk && urlOk && audioOk;
+        J.put(d, "reachable", Boolean.valueOf(homeOk));
+        J.put(d, "searchOk", Boolean.valueOf(searchOk));
+        J.put(d, "urlOk", Boolean.valueOf(urlOk));
+        J.put(d, "audioOk", Boolean.valueOf(audioOk));
+        J.put(d, "steps", steps);
+        if (allOk) {
+            J.put(d, "note", "落雪链路全通（首页→搜歌→取链→音频直链全部正常）");
+            return J.ok("", d);
+        }
+        String failMsg = "连不上落雪服务 " + base;
+        if (homeOk && !urlOk) {
+            failMsg = "落雪服务可达，但取链失败（请检查 /admin 订阅源或用户名/API Token）";
+        } else if (homeOk && urlOk && !audioOk) {
+            failMsg = "落雪返回了音频地址，但音箱无法直连该音频 CDN";
+        }
+        J.put(d, "note", failMsg);
+        return J.err("", "E_UPSTREAM", failMsg, d);
+    }
+
+    private static JSONObject lxStep(String name, boolean ok, long ms, String detail) {
+        JSONObject o = J.obj();
+        J.put(o, "name", name);
+        J.put(o, "ok", Boolean.valueOf(ok));
+        J.put(o, "ms", Long.valueOf(ms));
+        if (detail != null && detail.length() > 0) {
+            J.put(o, "detail", detail.length() > 90 ? detail.substring(0, 90) : detail);
+        }
+        return o;
     }
 
     private static String goMusicQrSrc(String app) {

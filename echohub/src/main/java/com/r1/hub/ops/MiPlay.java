@@ -276,6 +276,7 @@ public final class MiPlay {
         Class<?> c = hostCls();
         if (c == null) return;
         Ref.callStatic(c, "disconnectCast", Long.valueOf(1500L));
+        LightAgent.syncPlaybackAsync();
     }
 
     /** 诊断详情（小飞中控面板用的同一个 getMiPlayDiag） */

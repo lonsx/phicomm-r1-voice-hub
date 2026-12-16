@@ -75,6 +75,89 @@ public final class TlsHttp {
                 headers, cookieHeader, true, DEFAULT_TIMEOUT_MS);
     }
 
+    /**
+     * 透传音频流与 Range 分片响应到客户端输出流（解决 Android 5.1 播放器 TLSv1.2 与防盗链 Referer 问题）。
+     */
+    public static void streamProxy(String method, String urlStr, Map<String, String> headers,
+                                   String cookieHeader, String rangeHeader,
+                                   OutputStream clientOut) throws IOException {
+        String curUrl = urlStr;
+        HttpURLConnection conn = null;
+        try {
+            for (int hop = 0; hop < 4; hop++) {
+                URL u = new URL(curUrl);
+                conn = (HttpURLConnection) u.openConnection();
+                if (conn instanceof HttpsURLConnection) {
+                    SSLSocketFactory sf = getTls12Factory();
+                    if (sf != null) ((HttpsURLConnection) conn).setSSLSocketFactory(sf);
+                }
+                conn.setInstanceFollowRedirects(false);
+                conn.setRequestMethod("HEAD".equalsIgnoreCase(method) ? "HEAD" : "GET");
+                conn.setConnectTimeout(10000);
+                conn.setReadTimeout(30000);
+                conn.setRequestProperty("User-Agent", UA);
+                if (cookieHeader != null && cookieHeader.length() > 0) {
+                    conn.setRequestProperty("Cookie", cookieHeader);
+                }
+                if (rangeHeader != null && rangeHeader.length() > 0) {
+                    conn.setRequestProperty("Range", rangeHeader);
+                }
+                if (headers != null) {
+                    for (Map.Entry<String, String> e : headers.entrySet()) {
+                        if (e.getKey() != null && e.getValue() != null) {
+                            conn.setRequestProperty(e.getKey(), e.getValue());
+                        }
+                    }
+                }
+                int code = conn.getResponseCode();
+                if ((code == 301 || code == 302 || code == 303 || code == 307 || code == 308)) {
+                    String loc = conn.getHeaderField("Location");
+                    conn.disconnect();
+                    conn = null;
+                    if (loc != null && loc.length() > 0) {
+                        curUrl = new URL(u, loc).toString();
+                        continue;
+                    }
+                }
+                String reason = code == 206 ? "Partial Content" : (code == 200 ? "OK" : "Upstream");
+                StringBuilder sb = new StringBuilder();
+                sb.append("HTTP/1.1 ").append(code).append(' ').append(reason).append("\r\n");
+                String ct = conn.getHeaderField("Content-Type");
+                if (ct == null || ct.length() == 0) ct = "audio/mp4";
+                sb.append("Content-Type: ").append(ct).append("\r\n");
+                String cl = conn.getHeaderField("Content-Length");
+                if (cl != null && cl.length() > 0) sb.append("Content-Length: ").append(cl).append("\r\n");
+                String cr = conn.getHeaderField("Content-Range");
+                if (cr != null && cr.length() > 0) sb.append("Content-Range: ").append(cr).append("\r\n");
+                String ar = conn.getHeaderField("Accept-Ranges");
+                sb.append("Accept-Ranges: ").append(ar != null && ar.length() > 0 ? ar : "bytes").append("\r\n");
+                sb.append("Connection: close\r\n\r\n");
+                clientOut.write(sb.toString().getBytes("UTF-8"));
+                clientOut.flush();
+
+                if (!"HEAD".equalsIgnoreCase(method)) {
+                    InputStream in = code >= 400 ? conn.getErrorStream() : conn.getInputStream();
+                    if (in != null) {
+                        try {
+                            byte[] buf = new byte[16384];
+                            int n;
+                            while ((n = in.read(buf)) > 0) {
+                                clientOut.write(buf, 0, n);
+                            }
+                            clientOut.flush();
+                        } finally {
+                            try { in.close(); } catch (Throwable ignore) { }
+                        }
+                    }
+                }
+                return;
+            }
+            throw new IOException("重定向次数过多");
+        } finally {
+            if (conn != null) try { conn.disconnect(); } catch (Throwable ignore) { }
+        }
+    }
+
     public static Resp request(String method, String urlStr, byte[] body, String contentType,
                                Map<String, String> headers, String cookieHeader,
                                boolean followRedirects, int timeoutMs) throws IOException {

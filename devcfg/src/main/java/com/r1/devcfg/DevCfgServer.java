@@ -290,6 +290,18 @@ final class DevCfgServer {
             HttpResp.json(out, 200, VoiceGateway.previewTts(ctx, r).toString(), false);
             return;
         }
+        if ("sfTest".equals(act)) {
+            HttpResp.json(out, 200, VoiceGateway.testSiliconFlow(ctx, r).toString(), false);
+            return;
+        }
+        if ("xfTest".equals(act)) {
+            HttpResp.json(out, 200, VoiceGateway.testXunfei(ctx, r).toString(), false);
+            return;
+        }
+        if ("doubaoTest".equals(act)) {
+            HttpResp.json(out, 200, VoiceGateway.testDoubao(ctx, r).toString(), false);
+            return;
+        }
         if ("route".equals(act)) {
             IntentRouter.Decision dec = IntentRouter.decide(
                     r.optString("text", ""),
@@ -367,7 +379,10 @@ final class DevCfgServer {
             detail = "enter_asr".equals(act) ? "enterASR" : "triggerWakeup";
         } else if ("sleep_on".equals(act) || "sleep_off".equals(act)) {
             try {
-                Object ret = bridge.callApi("sleep_on".equals(act) ? "openSleepMode" : "closeSleepMode", null);
+                boolean sleepOn = "sleep_on".equals(act);
+                Object ret = bridge.callApi(sleepOn ? "openSleepMode" : "closeSleepMode", null);
+                VoiceGateway.setDormantLed(DevCfg.appContextRef(), sleepOn);
+                if (!sleepOn) VoiceGateway.resumeWakeupAfterDormant(DevCfg.appContextRef());
                 detail = String.valueOf(ret);
             } catch (Throwable t) {
                 okAction = false;

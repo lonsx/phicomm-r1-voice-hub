@@ -7,11 +7,30 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v58.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.58`（`hubCode=58`） | `7,016,343 B` | `d194599607be03c93a5550c00c710cdb` |
-| `Unisound_MOD_v23.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v23` | `31,241,951 B` | `b8cb84da08543aaf6cd1112b9eca8eb4` |
+| `EchoService_MOD_v65.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.65`（`hubCode=65`） | `7,269,659 B` | `aff7943dcdf2bcb89e7b7d21e9bb9eb0` |
+| `Unisound_MOD_v29.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v29` | `31,319,479 B` | `1c47d9a4fb53afcbb5e37836cbd9870b` |
 | `R1Console_1.5.10.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.10`（`appCode=10`） | `139,422 B` | `ebef6ce81161820a51a9e286f8986a3c652` |
 
-## 更新内容摘要（截至 `v1.3.58` / `v23` / `v1.5.10`）
+## 更新内容摘要（截至 `v1.3.65` / `v29` / `v1.5.10`）
+
+- **纯 Java 喜马拉雅有声书直连 & 蜻蜓 FM QR 扫码直登（`EchoService_MOD_v64` ~ `v65`）**：
+  - **喜马拉雅去 Docker 化**：新增 [XimalayaDirect.java](../echohub/src/main/java/com/r1/hub/auth/XimalayaDirect.java)，联合 [BookAgent.java](../echohub/src/main/java/com/r1/hub/ops/BookAgent.java) 与 [DirectMusicProxy.java](../echohub/src/main/java/com/r1/hub/ops/DirectMusicProxy.java) 实现纯 Java 在线搜索、选集、`/play?type=ximalaya` Range 流式代理与 App QR 扫码登录，彻底摆脱 `r1-ximalaya` 容器依赖（[docker/r1-music-stack/docker-compose.yml](../docker/r1-music-stack/docker-compose.yml) 已移除 `ximalaya` 服务）。
+  - **蜻蜓 FM 扫码登录与我的收藏**：新增 [QingtingDirect.java](../echohub/src/main/java/com/r1/hub/auth/QingtingDirect.java)，配合 [AuthAgent.java](../echohub/src/main/java/com/r1/hub/ops/AuthAgent.java)、[NewsAgent.java](../echohub/src/main/java/com/r1/hub/ops/NewsAgent.java) 与 [app.js](../echohub/src/main/assets/webui/app.js) 新增蜻蜓扫码弹窗与 Cookie 持久化；登录后 `fm.categories` 自动注入 `-98`「我的蜻蜓收藏」分类，并支持 `-99` 自定义电台清单与语音/网页直搜点播。
+
+- **参考小智 V2.0.8 体验升级与全向控增强（`EchoService_MOD_v63` + `Unisound_MOD_v28` ~ `v29`）**：
+  - **「我的节目」收藏与按书断点续播**：`BookAgent` 新增 `prog.add`/`prog.has`/`prog.list`/`prog.remove`/`prog.play`，按书持久化分集与播放秒数（续播回退 5 秒防漏听）；`IntentRouter` 新增 `收藏这本书`/`取消收藏这本书`/`播放我的节目`/`继续听上次那本`/`继续听<书名>`。
+  - **按歌手连播与在线随机池**：`MusicAgent` 与 `IntentRouter` 新增 `music.play.artist`（如 `放周杰伦的歌`/`来5首邓丽君`）与 `music.random`（`随机播放在线音乐`/`换一批`/WebUI「在线随机听」）。
+  - **纯夜灯模式**：[LightAgent.java](../echohub/src/main/java/com/r1/hub/ops/LightAgent.java) 新增 `light.night.set`（顶部/底部/全环亮度与柔和色调节，夜灯态下自动抑制播放联动灯效与唤醒/加载白灯）。
+  - **顶部实体键单双击增强 & 独立闹钟音量**：新增 [TopKeyController.java](../devcfg/src/main/java/com/r1/devcfg/TopKeyController.java) 与 [tools/patch/PhicommKeyEventController.smali](../tools/patch/PhicommKeyEventController.smali) 支持单击停止响铃闹钟、双击双向切换休眠闭麦；[ConfigAgent.java](../echohub/src/main/java/com/r1/hub/ops/ConfigAgent.java) 与 [AlarmBridge.java](../devcfg/src/main/java/com/r1/devcfg/AlarmBridge.java) 新增 `alarm.volume`（`alarm_volume`）独立响铃音量并自动保护恢复媒体音量。
+
+- **落雪 Docker（`r1-lxserver`）聚合音源接入（`EchoService_MOD_v62` + `docker/r1-lxserver`）**：
+  - 新增 [docker/r1-lxserver/docker-compose.yml](../docker/r1-lxserver/docker-compose.yml)（端口 `9527`，持久化 `./data`、`./music:/server/music`、`./logs`、`./cache`）及部署说明 [docker/r1-lxserver/README.md](../docker/r1-lxserver/README.md)。
+  - [MusicAgent.java](../echohub/src/main/java/com/r1/hub/ops/MusicAgent.java)、[DockerAuthAgent.java](../echohub/src/main/java/com/r1/hub/ops/DockerAuthAgent.java) 与 `app.js` 在「聚合音乐 API」新增 `落雪 Docker · lxserver` 引擎，支持搜索、`songInfo` 完整传参取链与音质降级、多源歌词及四步链路自检。
+
+- **全原生 Java 多引擎语音网关、AI 流式输出、天气兜底与暂停定位修复（`EchoService_MOD_v59` ~ `v61` + `Unisound_MOD_v24` ~ `v27`）**：
+  - 新增 [DoubaoClient.java](../devcfg/src/main/java/com/r1/devcfg/DoubaoClient.java)、[EdgeTtsClient.java](../devcfg/src/main/java/com/r1/devcfg/EdgeTtsClient.java)、[XunfeiClient.java](../devcfg/src/main/java/com/r1/devcfg/XunfeiClient.java)、[WsClient.java](../devcfg/src/main/java/com/r1/devcfg/WsClient.java)，在端侧纯 Java 实现 ASR 与 TTS 自由组合及多主备配置（原厂云知声 / 硅基流动 / 讯飞 / 豆包 ASR + 原厂离线 / Edge-TTS / 讯飞 / 豆包 TTS），无需依赖容器即可完成高自然度识别与 AI 流式分段播报（`ai_stream`），并完善 WebUI 下拉发音人与外部凭证测试按钮（`ai.test` / `ha.test` / `voice.sf.test` / `voice.xf.test` / `voice.doubao.test`）。
+  - 新增 [WeatherAgent.java](../echohub/src/main/java/com/r1/hub/ops/WeatherAgent.java)，支持和风天气与 Open-Meteo 天气查询兜底；对齐原厂等待拾音、说话收音与播歌灯效逻辑。
+  - 修复 [PCtl.java](../echohub/src/main/java/com/r1/hub/ops/PCtl.java) 与 [tools/patch/NetPlayerService.smali](../tools/patch/NetPlayerService.smali) 在 WebUI 暂停后恢复从头播放及定位（`SEEK`）失败的缺陷。
 
 - **屏蔽开机音效设置项 & 语音点歌默认相关度排序（`EchoService_MOD_v58` + `Unisound_MOD_v23`）**：
   - **新增「屏蔽开机音效（静音启动）」设置项**：

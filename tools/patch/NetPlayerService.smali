@@ -195,6 +195,9 @@
 
     iput-object v0, p0, Lcom/phicomm/speaker/player/NetPlayerService;->mPlayer:Lcom/phicomm/speaker/player/PlayerBinderWrapper;
 
+    # 注册进程内 NetPlayer4 给 PCtl 跨进程 seek 使用
+    invoke-static {v1}, Lcom/r1/hub/ops/PCtl;->attachNetPlayer(Ljava/lang/Object;)V
+
     # ==================== ★ 补丁② 开始 ====================
     # try {
     #     mMiPlayRuntime = new MiPlayRuntime(this);
@@ -267,6 +270,8 @@
     iget-object v0, p0, Lcom/phicomm/speaker/player/NetPlayerService;->mPlayer:Lcom/phicomm/speaker/player/PlayerBinderWrapper;
 
     invoke-virtual {v0}, Lcom/phicomm/speaker/player/PlayerBinderWrapper;->destroy()V
+
+    invoke-static {}, Lcom/r1/hub/ops/PCtl;->detachNetPlayer()V
 
     .line 34
     return-void

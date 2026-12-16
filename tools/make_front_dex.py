@@ -127,9 +127,10 @@ TARGETS = {
             (os.path.join(ROOT, 'tools', 'vendor', 'laowang_cfg.dex'),
              '@' + os.path.join(ROOT, 'tools', 'vendor', 'laowang_cfg_merge.txt')),
         ],
-        # 替换 PhicommInitializeHandler：开机就绪时若用户在 WebUI 开启“屏蔽开机音效”则跳过提示音
+        # 替换 PhicommInitializeHandler（屏蔽开机音效）与 PhicommKeyEventController（顶部按键单双击增强）
         'patch_types': [
             'Lcom/phicomm/speaker/device/custom/handler/PhicommInitializeHandler;',
+            'Lcom/phicomm/speaker/device/custom/keyevent/PhicommKeyEventController;',
         ],
         'verify_types': [
             # 配置消费端：少了这些，UI 上的 AI/天气/HA/音乐源配置就不会生效

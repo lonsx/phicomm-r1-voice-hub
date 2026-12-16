@@ -5,6 +5,7 @@ import com.r1.hub.L;
 import com.r1.hub.auth.NetEaseDirect;
 import com.r1.hub.auth.QqDirect;
 import com.r1.hub.auth.WeapiCrypto;
+import com.r1.hub.auth.XimalayaDirect;
 import com.r1.hub.http.HttpRequest;
 import com.r1.hub.http.HttpResp;
 import com.r1.hub.net.TlsHttp;
@@ -66,6 +67,18 @@ public final class DirectMusicProxy {
         }
         String url = "";
         try {
+            if ("ximalaya".equals(type) || "xmly".equals(type)) {
+                String cookie = ConfigAgent.str("book.cookie", "");
+                url = XimalayaDirect.resolveTrackUrl(id, cookie);
+                if (url.length() == 0) {
+                    HttpResp.json(out, 404, "{\"code\":404,\"msg\":\"ximalaya track unavailable\"}", false);
+                    return;
+                }
+                java.util.Map<String, String> hdr = new java.util.LinkedHashMap<String, String>();
+                hdr.put("User-Agent", XimalayaDirect.DESKTOP_UA);
+                TlsHttp.streamProxy(req.method, url, hdr, "", nz(req.header("range")), out);
+                return;
+            }
             if ("qq".equals(type)) {
                 url = resolveQqPlayUrl(id, nz(req.param("mmid")));
             } else if ("kuwo".equals(type) || "kw".equals(type)) {

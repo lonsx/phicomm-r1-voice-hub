@@ -478,17 +478,36 @@ function makeBackend(cfg, opts) {
       return { ok: true, data: { engineWake: true, broadcastSent: true, busSent: true } };
     }
     if (op === 'gateway.get') {
-      return { ok: true, data: { enabled: !!cfg['gw.enabled'], gw_mode: cfg['gw.mode'] || 'gateway', gw_url: cfg['gw.url'] || '', engine_ok: true } };
+      return {
+        ok: true,
+        data: {
+          enabled: !!cfg['gw.enabled'],
+          gw_mode: cfg['gw.mode'] || 'direct_ai',
+          asr_chain: cfg['gw.asr_chain'] || '',
+          tts_chain: cfg['gw.tts_chain'] || '',
+          engine_ok: true
+        }
+      };
     }
     if (op === 'gateway.set') {
       if (args.gw_mode) cfg['gw.mode'] = args.gw_mode;
-      if (args.gw_url != null) cfg['gw.url'] = args.gw_url;
-      return { ok: true, data: { gw_mode: cfg['gw.mode'] || 'gateway', gw_url: cfg['gw.url'] || '' } };
+      if (args.asr_chain != null) cfg['gw.asr_chain'] = args.asr_chain;
+      if (args.tts_chain != null) cfg['gw.tts_chain'] = args.tts_chain;
+      return {
+        ok: true,
+        data: {
+          gw_mode: cfg['gw.mode'] || 'direct_ai',
+          asr_chain: cfg['gw.asr_chain'] || '',
+          tts_chain: cfg['gw.tts_chain'] || ''
+        }
+      };
     }
     if (op === 'gateway.toggle') {
       if (args.gw_mode) cfg['gw.mode'] = args.gw_mode;
-      cfg['gw.enabled'] = !!args.enabled;
-      return { ok: true, data: { enabled: cfg['gw.enabled'], gw_mode: cfg['gw.mode'] || 'gateway' } };
+      if (args.asr_chain != null) cfg['gw.asr_chain'] = args.asr_chain;
+      if (args.tts_chain != null) cfg['gw.tts_chain'] = args.tts_chain;
+      cfg['gw.enabled'] = !!(args.on != null ? args.on : args.enabled);
+      return { ok: true, data: { on: cfg['gw.enabled'], enabled: cfg['gw.enabled'], gw_mode: cfg['gw.mode'] || 'direct_ai' } };
     }
     if (op === 'voice.xiaoai.state') {
       return { ok: true, data: { installed: false, package: 'com.xiaomi.xiaoailite', enabled: !!cfg['voice.xiaoaiEnabled'] } };
@@ -520,7 +539,7 @@ function boot(cfgOverrides, opts) {
     'book.enabled': false, 'book.url': '',
     'book.autoplayNext': true, 'book.resume': true,
     'cast.keepAlive': false, 'light.scale': 0,
-    'gw.enabled': false, 'gw.mode': 'gateway', 'gw.url': ''
+    'gw.enabled': false, 'gw.mode': 'direct_ai'
   }, cfgOverrides || {});
   const backend = makeBackend(cfg, opts);
 
@@ -994,13 +1013,13 @@ function caseMoreFeaturesSheet() {
   const ctx = boot();
   drain(ctx);
 
-  // 打开更多功能抽屉，应有 9 个功能磁贴
+  // 打开更多功能抽屉，应有 10 个功能磁贴（含在线随机听）
   ctx.document.getElementById('btnMore').click();
   ctx.sandbox.__flush();
   const grid = ctx.document.getElementById('moreGrid');
   const tiles = grid ? grid.querySelectorAll('.moreTile') : [];
-  ok(tiles.length === 9, '更多功能抽屉渲染 9 个图标入口 (实得 ' + tiles.length + ')');
-  ['点播音乐', '音乐搜索', '小讯收藏', '我的歌单', '调整发音人', '调整音乐源', '氛围灯', '热榜推荐', '睡眠定时']
+  ok(tiles.length === 10, '更多功能抽屉渲染 10 个图标入口 (实得 ' + tiles.length + ')');
+  ['点播音乐', '音乐搜索', '在线随机听', '小讯收藏', '我的歌单', '调整发音人', '调整音乐源', '氛围灯', '热榜推荐', '睡眠定时']
     .forEach(lbl => ok((grid.textContent || '').indexOf(lbl) >= 0, '包含「' + lbl + '」磁贴'));
 
   // 点「音乐搜索」→ 输入关键词点搜索 → 发 music.search
@@ -1109,7 +1128,16 @@ function caseUiFixesAndAdb() {
   const aiEngineSel = ctx.document.getElementById('ai-engine-mode');
   const aiApiWrap = ctx.document.getElementById('aiApiWrap');
   const aiEnabledSw = ctx.document.getElementById('c_ai_enabled');
-  ok(!aiEngineSel && !!aiApiWrap && !!aiEnabledSw, 'AI 大模型页移除与小爱的二选一，独立显示启用开关与自配 API 表单');
+  const btnAiTest = ctx.document.getElementById('btnAiTest');
+  const btnAiBkTest = ctx.document.getElementById('btnAiBkTest');
+  ok(!aiEngineSel && !!aiApiWrap && !!aiEnabledSw && !!btnAiTest && !!btnAiBkTest,
+    'AI 大模型页独立显示开关、自配 API 表单与主/备模型连通测试按钮');
+
+  // 3b. Home Assistant 页：包含连通测试按钮
+  openMenuRow(ctx, 'Home Assistant');
+  ctx.sandbox.__flush();
+  const btnHaTest = ctx.document.getElementById('btnHaTest');
+  ok(!!btnHaTest, 'Home Assistant 页包含「测试 HA 连通」按钮');
 
   // 4. 语音页：音色中文名 + 小爱集成卡片 + 网关模式切换（gateway / direct_ai）
   const vBody = openMenuRow(ctx, '语音');
@@ -1125,23 +1153,39 @@ function caseUiFixesAndAdb() {
   ok(spkTexts.some(t => t.indexOf('萱萱') >= 0), '音色下拉保留中文名称而非英文字母');
   ok(!spkTexts.some(t => t.trim() === 'SWEET'), '音色下拉不再只显示 SWEET');
 
-  const gwModeSel = ctx.document.getElementById('gw-mode');
-  const gwUrlWrap = ctx.document.getElementById('gwUrlWrap');
-  const gwTtsWrap = ctx.document.getElementById('gwTtsWrap');
-  const bGwPing = ctx.document.getElementById('bGwPing');
+  const gwCard = ctx.document.getElementById('gwCard');
+  const gwUrlIn = ctx.document.getElementById('gw-url');
+  const gwOnCb = ctx.document.getElementById('gwOn');
+  const asrSfCb = ctx.document.getElementById('asrChainList-sf_direct');
+  const ttsEdgeCb = ctx.document.getElementById('ttsChainList-edge');
+  const bSpkSet = ctx.document.getElementById('btnSpeakerSet');
   const crSel = ctx.document.getElementById('chat-rounds');
-  ok(!!gwModeSel && !!gwUrlWrap && !!gwTtsWrap && !!bGwPing, '自建语音页包含网关模式、容器地址、TTS 区块与连通按钮');
-  gwModeSel.value = 'direct_ai';
-  if (gwModeSel.onchange) gwModeSel.onchange();
+  ok(!!gwCard && !gwUrlIn && !!gwOnCb && !!asrSfCb && !!ttsEdgeCb && !!crSel,
+    '语音页已去除网关容器地址设置项，保留 ASR/TTS 主备列表与对话轮数');
+  eq(asrSfCb.disabled, false, '直连硅基流动默认即可用无需容器地址');
+  eq(ttsEdgeCb.disabled, false, '微软 Edge-TTS 默认即可用无需容器地址');
+
+  const edgeSel = ctx.document.getElementById('edge-voice');
+  const edgeBkSel = ctx.document.getElementById('edge-voice-backup');
+  const xfSel = ctx.document.getElementById('xf-voice');
+  const xfBkSel = ctx.document.getElementById('xf-voice-backup');
+  ok(!!edgeSel && edgeSel.tagName === 'SELECT' && !!edgeBkSel && edgeBkSel.tagName === 'SELECT'
+    && !!xfSel && xfSel.tagName === 'SELECT' && !!xfBkSel && xfBkSel.tagName === 'SELECT',
+    'Edge-TTS 与讯飞发音人均改为纯下拉选择（主用+备用），可一键切回默认音色');
+  const sfWrapEl = ctx.document.getElementById('sfWrap');
+  const xfCredEl = ctx.document.getElementById('xfCredPanel');
+  const btnSfTest = ctx.document.getElementById('btnSfTest');
+  const btnXfTest = ctx.document.getElementById('btnXfTest');
+  ok(!!sfWrapEl && sfWrapEl.textContent.indexOf('cloud.siliconflow.cn') >= 0
+    && !!xfCredEl && xfCredEl.textContent.indexOf('console.xfyun.cn') >= 0
+    && !!btnSfTest && !!btnXfTest,
+    '保留硅基流动与讯飞的密钥获取方式说明及测试按钮');
+
+  gwOnCb.checked = true;
+  if (gwOnCb.onchange) gwOnCb.onchange();
   ctx.sandbox.__flush();
-  eq(gwUrlWrap.style.display, 'none', 'direct_ai 模式隐藏容器地址块');
-  eq(gwTtsWrap.style.display, 'none', 'direct_ai 模式隐藏 Edge/讯飞 TTS 区块');
-  eq(bGwPing.style.display, 'none', 'direct_ai 模式隐藏网关连通按钮');
-  ok(crSel && crSel.parentNode.style.display !== 'none', 'direct_ai 模式仍保留连续对话轮数选择');
-  gwModeSel.value = 'gateway';
-  if (gwModeSel.onchange) gwModeSel.onchange();
-  ctx.sandbox.__flush();
-  ok(gwTtsWrap.style.display !== 'none' && bGwPing.style.display !== 'none', '切回 gateway 模式恢复显示 TTS 区块与连通按钮');
+  eq(spkSel.disabled, true, '自建语音模式开启且首选在线 TTS 时禁用原厂发音人选择');
+  eq(bSpkSet.disabled, true, '自建语音模式开启且首选在线 TTS 时禁用切换音色按钮');
 
   // 5. 设备维护页：Web ADB 命令行窗口
   openMenuRow(ctx, '设备维护');
@@ -1194,26 +1238,30 @@ function caseAggregateModeAndQuickSources() {
 }
 
 function caseXimalayaQr() {
-  console.log('\n[19] 有声书：喜马拉雅扫码按钮与弹窗流程');
-  const ctxEmpty = boot({});
-  openMusicPage(ctxEmpty);
-  const btnEmpty = ctxEmpty.document.getElementById('abQrBtn');
-  ok(!!btnEmpty && (btnEmpty.textContent || '').trim() === '喜马拉雅扫码', '分类 3 有声书内存在「喜马拉雅扫码」按钮');
-  btnEmpty.click();
-  ctxEmpty.sandbox.__flush();
-  ok((ctxEmpty.backend.ops || []).indexOf('auth.docker.qr.get') < 0, '未填喜马拉雅地址时不发 auth.docker.qr.get');
-
-  const ctx = boot({ 'book.url': 'http://192.168.1.20:8091' });
+  console.log('\n[19] 有声书：喜马拉雅直连扫码按钮与弹窗流程（免 Docker）');
+  const ctx = boot({});
   openMusicPage(ctx);
   ctx.sandbox.__flush();
   const btn = ctx.document.getElementById('abQrBtn');
+  ok(!!btn && (btn.textContent || '').trim() === '喜马拉雅扫码', '分类 3 有声书内存在「喜马拉雅扫码」按钮');
+  ok(!ctx.document.getElementById('ab-url'), '喜马拉雅已对齐蜻蜓 FM，移除 Docker 服务地址输入框');
   btn.click();
   ctx.sandbox.__flush();
-  ok((ctx.backend.ops || []).indexOf('auth.docker.qr.get') >= 0, '填好地址点击「喜马拉雅扫码」发出 auth.docker.qr.get');
+  ok((ctx.backend.ops || []).indexOf('auth.qrcode.get') >= 0, '点击「喜马拉雅扫码」直接发出 auth.qrcode.get（免容器直登）');
   const mask = ctx.document.body.querySelector('.qrMask');
   ok(!!mask && !!mask.querySelector('img'), '弹出喜马拉雅二维码 <img> 弹层');
   const title = mask ? mask.querySelector('.qrTitle') : null;
   ok(!!title && title.textContent.indexOf('喜马拉雅') >= 0, '弹层标题显示「喜马拉雅」');
+
+  const qtBtn = ctx.document.getElementById('fmQrBtn');
+  ok(!!qtBtn && (qtBtn.textContent || '').trim() === '蜻蜓扫码', '分类 3 电台 FM 内存在「蜻蜓扫码」按钮');
+  const prevClose = ctx.document.querySelector('.qrMask .sheetClose');
+  if (prevClose) prevClose.click();
+  qtBtn.click();
+  ctx.sandbox.__flush();
+  const qtMask = ctx.document.body.querySelector('.qrMask');
+  const qtTitle = qtMask ? qtMask.querySelector('.qrTitle') : null;
+  ok(!!qtMask && !!qtMask.querySelector('img') && !!qtTitle && qtTitle.textContent.indexOf('蜻蜓') >= 0, '点击「蜻蜓扫码」弹出蜻蜓 FM 二维码弹层');
 }
 
 function caseKuwoDockerQr() {

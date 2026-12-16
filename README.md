@@ -12,10 +12,10 @@
   - **非小爱模式统一意图决策（`IntentRouter`）**：无论语音转文字来自 **原厂云知声 ASR**（未开自建网关）还是 **自建语音网关 / 硅基流动 SenseVoiceSmall**（开启自建网关），识别文本均先经过音箱本地意图决策器直达本地技能；未命中时自动交由 **AI 大模型 API**（OpenAI / DeepSeek / 硅基流动 / Ollama，支持 `[CMD:...]` 指令回流）或自建 `/nlu` 容器；若未启用大模型且未开网关，则完整放行给原厂管线处理。
 - **全本地 Web 控制台（`http://<音箱IP>:8080`）**
   - 原生兼容 Android 5.1 WebView（严格 ES5 + Flexbox），无需部署外部前端或授权服务。
-  - **三分类音源架构 + 双在线模式 + 原生聚合 API**：
-    - **在线音乐**：仅保留 **多容器 API**（`r1-netease-api` + `r1-qq-api` + `r1-kuwo-api`；平台 URL 留空时点击「网易云扫码」「QQ 扫码」等按钮默认自动走音箱直登通道）与 **聚合音乐 API**（原生对接 `go-music-api` `/api/v1/*`，含多平台扫码写入 `cookies.json`、`/stream` 代理以及分平台操作「不适用」提示）；
+  - **三分类音源架构 + 双在线模式 + 双聚合引擎**：
+    - **在线音乐**：支持 **多容器 API**（`r1-netease-api` + `r1-qq-api` + `r1-kuwo-api`；URL 留空自动走音箱直登）与 **聚合音乐 API**（原生兼容 **`go-music-api`** 及 **`落雪 Docker · lxserver`** 自定义订阅源，支持完整 `songInfo` 透传、音质降级、多源歌词与四步自检）；
     - **NAS 音乐**：独立 `Navidrome` 本地曲库配置与搜索优先开关；
-    - **有声书**：独立 `r1-ximalaya` 在线选集、断点续播与「喜马拉雅扫码」登录（VIP 凭证持久化在容器 `/data/cookie.json`）。
+    - **有声书与电台 FM（零容器直连）**：内置 **喜马拉雅有声书**（纯 Java 专辑搜集、Range 流代理、App 扫码登录、「我的节目」收藏与按书断点续播）与 **蜻蜓 FM** 在线电台直播 / 分类浏览 / App 扫码直登与收藏同步 / 语音搜台（兼容自定义 `radios.json`）。
   - **硬件与智能家居集成**：20 多种氛围灯效（含音乐律动与开关机）、均衡器/低音增强/响度、蓝牙/DLNA/AirPlay 开关、闹钟、报时、Home Assistant 对话代理与和风天气（含新版 Ed25519 JWT 签名）。
   - **内置 Web ADB 控制台**：浏览器直接执行 Shell / 查看设备日志 / 安装管理。
 - **Android 手机端控制台（`R1Console`）**
@@ -56,7 +56,7 @@ r1-voice-hub/
 ├── app/                     # Android 伴侣应用 R1Console 源码（含移动 ADB 文件与应用管理）
 ├── devcfg/                  # 音箱 device 进程模块：DeviceCfgServer、IntentRouter、VoiceGateway、GatewayGuard
 ├── echohub/                 # 音箱 player 进程模块：EchoHub (:8080)、WebUI (ES5)、音源代理与系统控制
-├── docker/                  # 配套 Docker 源码与编排（r1-gateway + r1-ximalaya + r1-qq-api + r1-kuwo-api + r1-go-music-api + r1-music-stack）
+├── docker/                  # 配套 Docker 源码与编排（r1-gateway + r1-qq-api + r1-kuwo-api + r1-go-music-api + r1-lxserver + r1-music-stack；r1-ximalaya 仅作可选归档）
 ├── tools/                   # 构建、DEX 合并与 Janus 打包脚本、WebUI 断言及调试工具
 ├── docs/                    # 部署、语音链路原理、使用手册、二次开发与 Docker 构建指南
 ├── releases/                # 最新编译验证产物与校验信息（二进制 APK 请见 GitHub Releases）
@@ -75,8 +75,8 @@ r1-voice-hub/
 
 | 组件 | 版本 | 文件名 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.58` | `EchoService_MOD_v58.apk` | `7,016,343 B` | `d194599607be03c93a5550c00c710cdb` |
-| **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v23` | `Unisound_MOD_v23.apk` | `31,241,951 B` | `b8cb84da08543aaf6cd1112b9eca8eb4` |
+| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.65` | `EchoService_MOD_v65.apk` | `7,269,659 B` | `aff7943dcdf2bcb89e7b7d21e9bb9eb0` |
+| **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v29` | `Unisound_MOD_v29.apk` | `31,319,479 B` | `1c47d9a4fb53afcbb5e37836cbd9870b` |
 | **R1Console**（Android 手机伴侣 APP） | `v1.5.10` | `R1Console_1.5.10.apk` | `139,422 B` | `ebef6ce81161820a51a9e286f8986a3c652` |
 
 ---
@@ -87,7 +87,7 @@ r1-voice-hub/
 - [02 - 语音链路与意图决策原理](docs/02-语音链路与意图决策原理.md)：小爱独立接管、原厂 ASR / 自建网关共用意图决策器与兜底流转全解。
 - [03 - 配置与功能使用手册](docs/03-配置与功能使用手册.md)：AI 大模型、和风天气、Home Assistant、四大音源及手机 APP ADB 应用管理操作说明。
 - [04 - 二次开发与构建指南](docs/04-二次开发与构建指南.md)：环境准备、单测/WebUI 门禁与从源码重新构建 Janus 拼包流程。
-- [05 - 配套 Docker 服务部署指南](docs/05-配套Docker服务部署指南.md)：去暗桩 `r1-gateway` 语音网关、`r1-ximalaya` 喜马拉雅有声书、`r1-qq-api`、`r1-kuwo-api`、`r1-go-music-api` 与 `r1-navidrome`/`r1-netease-api` 单容器及 `r1-music-stack` 一站式编排部署。
+- [05 - 配套 Docker 服务部署指南](docs/05-配套Docker服务部署指南.md)：去暗桩 `r1-gateway` 语音网关、`r1-qq-api`、`r1-kuwo-api`、`r1-go-music-api`、`r1-lxserver` 与 `r1-navidrome`/`r1-netease-api` 单容器及 `r1-music-stack` 一站式编排部署（含 `r1-ximalaya` 归档说明）。
 
 ---
 
@@ -99,7 +99,7 @@ r1-voice-hub/
 | :--- | :--- |
 | **老汪 `unisound_MOD` / `r1-gateway` 方案** | 启发了 `EchoHub` / `DeviceCfg` 双进程架构、Janus 拼包方案及自建语音网关 `/asr` / `/nlu` / `/tts` 接口协议；本项目对应源码 [r1-gateway](docker/r1-gateway/) 与端侧引擎均彻底重构去除了激活码与设备锁校验，并新增免网关 `direct_ai` 与原厂 ASR 分流兜底 |
 | **小飞 `EchoService_MOD` / `Unisound_MOD`** | 参考了原厂播放器增强路线、MiPlay 妙播迁移思路及「修改版小讯」语音交互矩阵（多音源点播、雷达/私人FM/歌单/播客、快进快退、播放期免唤醒指令、云端收藏同步、新闻/广播电台与语音报时）；在本项目中已全部重构为本地开源实现并去除授权服务端依赖 |
-| **小智 R1 改造方案** | 参考了喜马拉雅有声书与 NAS 本地有声书 `/api/ab/*` & `/api/abl/*` 协议结构，及 `msgcenter` 唤醒词监听思路（对应 [docker/r1-ximalaya](docker/r1-ximalaya/) 与 [BookAgent.java](echohub/src/main/java/com/r1/hub/ops/BookAgent.java)） |
+| **小智 R1 改造方案** | 参考了喜马拉雅有声书与 NAS 本地有声书 `/api/ab/*` & `/api/abl/*` 协议结构、蜻蜓 FM 电台、「我的节目」按书续播、按歌手连播/随机听、纯夜灯模式、独立闹钟音量、顶部实体键单双击逻辑及 `msgcenter` 唤醒词监听思路（对应 [BookAgent.java](echohub/src/main/java/com/r1/hub/ops/BookAgent.java)、[XimalayaDirect.java](echohub/src/main/java/com/r1/hub/auth/XimalayaDirect.java)、[QingtingDirect.java](echohub/src/main/java/com/r1/hub/auth/QingtingDirect.java) 与 [TopKeyController.java](devcfg/src/main/java/com/r1/devcfg/TopKeyController.java)） |
 | **go-music-api** ([guohuiyuan/go-music-api](https://github.com/guohuiyuan/go-music-api)) | 多平台在线音乐统一聚合 API 与六通道扫码授权（对应 [docker/r1-go-music-api](docker/r1-go-music-api/)） |
 | **NeteaseCloudMusicApi** ([Binaryify/NeteaseCloudMusicApi](https://github.com/Binaryify/NeteaseCloudMusicApi)) | 网易云多容器独立 API 与扫码接口规范（对应 [docker/r1-netease-api](docker/r1-netease-api/)） |
 | **QQMusicApi** ([L-1124/QQMusicApi](https://github.com/L-1124/QQMusicApi)) | QQ 音乐官方协议级容器引擎（`zzc` 签名、QIMEI 设备指纹、QRC 解密、凭证自动刷新与 QQ/微信/App 扫码；[docker/r1-qq-api](docker/r1-qq-api/) 已切换为其核心驱动并保留 R1 兼容层） |
