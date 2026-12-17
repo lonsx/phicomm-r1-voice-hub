@@ -149,15 +149,30 @@ public final class VoiceAgent {
      */
     public static final String FACTORY_DEFAULT_SPEAKER = "SWEET";
 
+    private static final java.util.Set<String> PLAYBACK_WAKEFREE_WORDS = new java.util.HashSet<String>(
+            java.util.Arrays.asList(
+                    "上一首", "下一首", "上一首歌", "下一首歌",
+                    "上一条新闻", "下一条新闻", "随便来首歌",
+                    "音量增大", "音量减小", "继续播放", "暂停播放", "停止播放",
+                    "暂停", "停止", "继续"
+            )
+    );
+
+    public static boolean isPlaybackWakeFreeWord(String word) {
+        return word != null && PLAYBACK_WAKEFREE_WORDS.contains(word.trim());
+    }
+
     /**
      * 总线抓到唤醒事件时由 {@code WakeupListener} 回调写入。
      * 这是「当前实际生效值」最权威的来源 —— 引擎自己报的。
      */
     public static void noteWakeWord(String word) {
         if (word == null || word.length() == 0) return;
-        lastWakeWord = word;
+        String w = word.trim();
+        if (w.length() == 0 || isPlaybackWakeFreeWord(w)) return;
+        lastWakeWord = w;
         lastWakeAt = System.currentTimeMillis();
-        L.i("VoiceAgent: 记录到实际唤醒词 = " + word);
+        L.i("VoiceAgent: 记录到实际唤醒词 = " + w);
     }
 
     /** 供其它模块查询（如事件推送） */
@@ -344,6 +359,9 @@ public final class VoiceAgent {
             public JSONObject handle(String op, JSONObject args) {
                 String w = args.optString("word", "").trim();
                 if (w.length() == 0) return J.err("", "E_BAD_ARG", "缺少 word");
+                if (isPlaybackWakeFreeWord(w)) {
+                    return J.ok("", J.put(J.obj(), "actual", lastWakeWord.length() > 0 ? lastWakeWord : FACTORY_DEFAULT_WAKEUP));
+                }
                 lastWakeWord = w;
                 lastWakeAt = System.currentTimeMillis();
                 JSONObject d = J.obj();
@@ -1483,17 +1501,17 @@ public final class VoiceAgent {
     }
 
     /**
-     * 读原厂当前生效的唤醒词。
+     * 读原厂当前生效的主唤醒词。
      *
-     * 按可靠性从高到低问三个原厂接口（都在 UserPerferenceUtil 里，
-     * 是引擎启动时真正 load 的那份，比我们之前读的 wakeupkeys SP 准）：
-     *   ① getEffectWakeupword(ctx)          → SP 键 effectiveWakeupword
-     *   ② getActuallyMainWakeupWord(ctx)    → 当前主唤醒词
-     *   ③ getWakeupWord(ctx)                → 全部唤醒词列表
-     * 都拿不到再退到 wakeupkeys SP，最后返回空串（前端显示"读不到"）。
+     * ★ 为什么不能把 getEffectWakeupword 放第一：
+     *   播放音乐期间，PlaybackWakeupSync/原厂会把「继续播放」「暂停播放」「上一首」等
+     *   免唤醒词一并写入 effectiveWakeupword（SharedPreferences 无序 StringSet）；
+     *   若先读它再取首元素，哈希迭代经常把「继续播放」排在第一位，导致 UI 误显示为
+     *   当前生效唤醒词。因此优先读 getActuallyMainWakeupWord / getWakeupWord，
+     *   且 pickWord 会过滤掉播放期免唤醒控制词。
      */
     private static String readFactoryWakeWord() {
-        String[] ms = {"getEffectWakeupword", "getActuallyMainWakeupWord", "getWakeupWord"};
+        String[] ms = {"getActuallyMainWakeupWord", "getWakeupWord", "getEffectWakeupword"};
         for (int i = 0; i < ms.length; i++) {
             JSONObject q = J.obj();
             J.put(q, "m", ms[i]);
@@ -1508,15 +1526,18 @@ public final class VoiceAgent {
         return readWakeupSp();
     }
 
-    /** 原厂返回可能是 String / List / JSONArray，统一挖出第一个像唤醒词的 */
-    private static String pickWord(Object ret) {
+    /** 原厂返回可能是 String / List / JSONArray，统一挖出第一个有效主唤醒词（跳过播放免唤醒词） */
+    public static String pickWord(Object ret) {
         if (ret == null || ret == JSONObject.NULL) return "";
-        if (ret instanceof String) return clean((String) ret);
+        if (ret instanceof String) {
+            String w = clean((String) ret);
+            return isPlaybackWakeFreeWord(w) ? "" : w;
+        }
         if (ret instanceof org.json.JSONArray) {
             org.json.JSONArray a = (org.json.JSONArray) ret;
             for (int i = 0; i < a.length(); i++) {
                 String w = clean(a.optString(i, ""));
-                if (w.length() > 0) return w;
+                if (w.length() > 0 && !isPlaybackWakeFreeWord(w)) return w;
             }
             return "";
         }
@@ -1525,11 +1546,12 @@ public final class VoiceAgent {
             for (int i = 0; i < l.size(); i++) {
                 Object o = l.get(i);
                 String w = clean(o == null ? "" : String.valueOf(o));
-                if (w.length() > 0) return w;
+                if (w.length() > 0 && !isPlaybackWakeFreeWord(w)) return w;
             }
             return "";
         }
-        return clean(String.valueOf(ret));
+        String w = clean(String.valueOf(ret));
+        return isPlaybackWakeFreeWord(w) ? "" : w;
     }
 
     /** 退路：直接读原厂 wakeupkeys SP（挖不到返回空串） */

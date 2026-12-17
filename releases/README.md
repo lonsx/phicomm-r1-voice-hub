@@ -7,11 +7,15 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v67.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.67`（`hubCode=67`） | `7,263,759 B` | `ab44b83af939d8152d3f2a832ff64dcd` |
+| `EchoService_MOD_v68.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.68`（`hubCode=68`） | `7,264,427 B` | `e3a0ef8603374d7df533a54f636917d0` |
 | `Unisound_MOD_v30.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v30` | `31,320,127 B` | `a7f293b611f9ba98a90baa9d2af60263` |
 | `R1Console_1.5.10.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.10`（`appCode=10`） | `139,422 B` | `ebef6ce81161820a51a9e286f8986a3c652` |
 
-## 更新内容摘要（截至 `v1.3.67` / `v30` / `v1.5.10`）
+## 更新内容摘要（截至 `v1.3.68` / `v30` / `v1.5.10`）
+
+- **修复主唤醒词偶发显示为「继续播放」等免唤醒词（`EchoService_MOD_v68`）**：
+  - **根因**：播放音乐期间原厂/同步器会将「继续播放 / 暂停播放 / 上一首 / 停止播放」等免唤醒词写入 `UserPerferenceUtil.effectiveWakeupword`（无序 `SharedPreferences StringSet`）；而 [VoiceAgent.java](../echohub/src/main/java/com/r1/hub/ops/VoiceAgent.java) 此前优先读 `getEffectWakeupword` 且直接取第 0 个元素，导致集合首位碰巧出现 `"继续播放"` 时被误展示为当前生效唤醒词（甚至回填输入框）。
+  - **修复**：调整 `readFactoryWakeWord()` 优先查询 `getActuallyMainWakeupWord` → `getWakeupWord` → `getEffectWakeupword`，并在 `pickWord()` 与 `noteWakeWord()` 中过滤播放期免唤醒控制词，确保只读取并展示真正的主唤醒词。
 
 - **移除灯光/关于页重复的独立闹钟音量卡片 & 修复多容器酷我直连搜歌空结果（`EchoService_MOD_v67`）**：
   - [app.js](../echohub/src/main/assets/webui/app.js)：移除误置于「灯光」与「关于」页的「独立闹钟音量」重复卡片，仅保留在「闹钟与定时」页面；补充 `webui_assert.js` 离线断言覆盖。

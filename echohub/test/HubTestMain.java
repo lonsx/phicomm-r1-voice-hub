@@ -1441,6 +1441,12 @@ public final class HubTestMain {
                     check("TlsHttp 跟随 301 重定向并解析酷我单引号 JSON",
                             rr.code == 200 && kwArr.length() == 1 && kwArr.optJSONObject(0) != null
                                     && "80403".equals(kwArr.optJSONObject(0).optString("id")));
+
+                    // 验证 VoiceAgent.pickWord 跳过「继续播放」等播放期免唤醒词
+                    org.json.JSONArray mixedWake = new org.json.JSONArray(
+                            "[\"继续播放\",\"暂停播放\",\"小讯小讯\",\"停止播放\"]");
+                    check("VoiceAgent.pickWord 跳过免唤醒词直接取出主唤醒词",
+                            "小讯小讯".equals(com.r1.hub.ops.VoiceAgent.pickWord(mixedWake)));
                 } finally {
                     redirSrv.stop(0);
                 }
