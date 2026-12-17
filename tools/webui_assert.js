@@ -1329,6 +1329,35 @@ function caseXimalayaSearchInMusicPage() {
   ok(!!playBtn, '剧集列表显示「播放」按钮');
 }
 
+function caseAlarmVolumePlacement() {
+  console.log('\n[22] 独立闹钟音量仅出现在闹钟设置页，不出现在灯光与关于页');
+  const openMenuItem = (ctx, id) => {
+    ctx.document.querySelectorAll('.tabbar .tab').find(t => t.getAttribute('data-pg') === 'dev').click();
+    ctx.sandbox.__flush();
+    const row = ctx.document.getElementById('menuList').querySelectorAll('div')
+      .find(el => el.className === 'mi' && (el.textContent || '').indexOf(id) >= 0 && typeof el.onclick === 'function');
+    ok(!!row, '找到菜单项：' + id);
+    if (row) row.click();
+    ctx.sandbox.__flush();
+  };
+
+  const ctxLight = boot({});
+  openMenuItem(ctxLight, '灯光');
+  const lightTxt = ctxLight.document.getElementById('subBody').textContent || '';
+  ok(lightTxt.indexOf('纯夜灯模式') >= 0, '灯光页正常渲染纯夜灯卡片');
+  ok(lightTxt.indexOf('独立闹钟音量') < 0, '灯光页不再乱入独立闹钟音量卡片');
+
+  const ctxInfo = boot({});
+  openMenuItem(ctxInfo, '关于');
+  const infoTxt = ctxInfo.document.getElementById('subBody').textContent || '';
+  ok(infoTxt.indexOf('独立闹钟音量') < 0, '关于页不再乱入独立闹钟音量卡片');
+
+  const ctxAlarm = boot({});
+  openMenuItem(ctxAlarm, '闹钟与定时');
+  const alarmTxt = ctxAlarm.document.getElementById('subBody').textContent || '';
+  ok(alarmTxt.indexOf('独立闹钟音量') >= 0, '闹钟与定时页保留独立闹钟音量卡片');
+}
+
 /* ---------------------------------- 跑 ---------------------------------- */
 console.log('WebUI 结构断言（离线，不连设备）');
 console.log('源文件: ' + path.relative(ROOT, path.join(WEB, 'app.js')));
@@ -1339,7 +1368,8 @@ const CASES = [
   caseModeToggleLive, caseSaveModes, caseQrLayerRenders, caseQrFallback,
   caseNoWrongWording, caseOrderLoad, caseSettingsEnhanced, caseMoreFeaturesSheet,
   caseXiaofeiDeviceControls, caseUiFixesAndAdb, caseAggregateModeAndQuickSources,
-  caseXimalayaQr, caseKuwoDockerQr, caseXimalayaSearchInMusicPage
+  caseXimalayaQr, caseKuwoDockerQr, caseXimalayaSearchInMusicPage,
+  caseAlarmVolumePlacement
 ];
 
 for (const c of CASES) {

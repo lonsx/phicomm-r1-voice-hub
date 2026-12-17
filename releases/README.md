@@ -7,11 +7,16 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v66.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.66`（`hubCode=66`） | `7,270,327 B` | `9fe2550add16baf50481255b106be2ac` |
+| `EchoService_MOD_v67.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.67`（`hubCode=67`） | `7,263,759 B` | `ab44b83af939d8152d3f2a832ff64dcd` |
 | `Unisound_MOD_v30.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v30` | `31,320,127 B` | `a7f293b611f9ba98a90baa9d2af60263` |
 | `R1Console_1.5.10.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.10`（`appCode=10`） | `139,422 B` | `ebef6ce81161820a51a9e286f8986a3c652` |
 
-## 更新内容摘要（截至 `v1.3.66` / `v30` / `v1.5.10`）
+## 更新内容摘要（截至 `v1.3.67` / `v30` / `v1.5.10`）
+
+- **移除灯光/关于页重复的独立闹钟音量卡片 & 修复多容器酷我直连搜歌空结果（`EchoService_MOD_v67`）**：
+  - [app.js](../echohub/src/main/assets/webui/app.js)：移除误置于「灯光」与「关于」页的「独立闹钟音量」重复卡片，仅保留在「闹钟与定时」页面；补充 `webui_assert.js` 离线断言覆盖。
+  - [TlsHttp.java](../echohub/src/main/java/com/r1/hub/net/TlsHttp.java)：`request()` 改为手动跟踪 `301/302/303/307/308` 跳转（解决 `HttpURLConnection` 拒绝 `http:// → https://` 跨协议重定向的问题）。
+  - [MusicAgent.java](../echohub/src/main/java/com/r1/hub/ops/MusicAgent.java)：酷我直连搜歌改为直连 `https://www.kuwo.cn/search/searchMusicBykeyWord` 并新增 `search.kuwo.cn/r.s` 兜底，消除原 `http://www.kuwo.cn` 返回 178B `301` HTML 导致多容器下「酷我」搜歌为空的故障。
 
 - **修复纯夜灯常亮关不掉（`EchoService_MOD_v66` + `Unisound_MOD_v30`）**：
   - **根因**：原厂 `LedLight.setColor(long, int)` 仅使用单一静态 `mColor` 做同色去重而不区分 `ledMask`；当夜灯开启底部或上下灯环再关闭时，先写 `MASK_TOP = 0` 会把 `mColor` 置为 `0`，随后 `ledOff()` 写 `MASK_ALL = 0` 因 `mColor == 0` 被直接跳过，导致底部 15 颗灯珠保持常亮。

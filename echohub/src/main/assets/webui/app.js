@@ -2784,48 +2784,7 @@
 
     send('device.info', {}, function (ok, d) {
       if (!ok || !d) return;
-      var cVol = el('div', 'card');
-    cVol.appendChild(el('div', 'hd', '独立闹钟音量'));
-    var avInit = Number(CFG['alarm.volume']);
-    if (isNaN(avInit)) avInit = 60;
-    var avRow = el('div', 'kv');
-    var avLbl = el('span', null, avInit <= 0 ? '跟随当前媒体音量 (0%)' : ('闹钟响铃独立音量：' + avInit + '%'));
-    avRow.appendChild(avLbl);
-    cVol.appendChild(avRow);
-    var avRange = document.createElement('input');
-    avRange.type = 'range';
-    avRange.min = '0';
-    avRange.max = '100';
-    avRange.step = '5';
-    avRange.value = String(avInit);
-    avRange.style.width = '100%';
-    avRange.style.margin = '8px 0';
-    avRange.oninput = function () {
-      var v = parseInt(avRange.value, 10) || 0;
-      avLbl.textContent = v <= 0 ? '跟随当前媒体音量 (0%)' : ('闹钟响铃独立音量：' + v + '%');
-    };
-    cVol.appendChild(avRange);
-    cVol.appendChild(mkChips([
-      { v: '0', t: '0% 跟随当前' },
-      { v: '35', t: '35% 轻柔' },
-      { v: '60', t: '60% 适中' },
-      { v: '85', t: '85% 响亮' }
-    ], function (v) {
-      avRange.value = v;
-      avRange.oninput();
-    }, String(avInit)));
-    cVol.appendChild(el('div', 'hint', '由于 R1 系统限制，闹钟响铃复用媒体通道。设大于 0 后，响铃瞬间自动切到此处独立音量，关闭或播完后自动恢复原先听歌音量。'));
-    var avSaveBtn = el('button', 'btn ghost', '保存独立闹钟音量');
-    avSaveBtn.onclick = function () {
-      var v = parseInt(avRange.value, 10) || 0;
-      send('alarm.vol', { volume: v }, function () {
-        saveCfg({ 'alarm.volume': v }, v <= 0 ? '闹钟音量已设为跟随当前音量' : ('独立闹钟音量已设为 ' + v + '%'));
-      });
-    };
-    cVol.appendChild(avSaveBtn);
-    box.appendChild(cVol);
-
-    var c2 = el('div', 'card');
+      var c2 = el('div', 'card');
       c2.appendChild(el('div', 'hd', '设备'));
       var keys = ['hub_ver', 'model', 'android', 'ip', 'pkg', 'uptime_s'];
       var names = { hub_ver: 'Hub 版本', model: '型号', android: 'Android',
@@ -5585,47 +5544,6 @@
       });
     };
     box.appendChild(c1);
-
-    var cVol = el('div', 'card');
-    cVol.appendChild(el('div', 'hd', '独立闹钟音量'));
-    var avInit = Number(CFG['alarm.volume']);
-    if (isNaN(avInit)) avInit = 60;
-    var avRow = el('div', 'kv');
-    var avLbl = el('span', null, avInit <= 0 ? '跟随当前媒体音量 (0%)' : ('闹钟响铃独立音量：' + avInit + '%'));
-    avRow.appendChild(avLbl);
-    cVol.appendChild(avRow);
-    var avRange = document.createElement('input');
-    avRange.type = 'range';
-    avRange.min = '0';
-    avRange.max = '100';
-    avRange.step = '5';
-    avRange.value = String(avInit);
-    avRange.style.width = '100%';
-    avRange.style.margin = '8px 0';
-    avRange.oninput = function () {
-      var v = parseInt(avRange.value, 10) || 0;
-      avLbl.textContent = v <= 0 ? '跟随当前媒体音量 (0%)' : ('闹钟响铃独立音量：' + v + '%');
-    };
-    cVol.appendChild(avRange);
-    cVol.appendChild(mkChips([
-      { v: '0', t: '0% 跟随当前' },
-      { v: '35', t: '35% 轻柔' },
-      { v: '60', t: '60% 适中' },
-      { v: '85', t: '85% 响亮' }
-    ], function (v) {
-      avRange.value = v;
-      avRange.oninput();
-    }, String(avInit)));
-    cVol.appendChild(el('div', 'hint', '由于 R1 系统限制，闹钟响铃复用媒体通道。设大于 0 后，响铃瞬间自动切到此处独立音量，关闭或播完后自动恢复原先听歌音量。'));
-    var avSaveBtn = el('button', 'btn ghost', '保存独立闹钟音量');
-    avSaveBtn.onclick = function () {
-      var v = parseInt(avRange.value, 10) || 0;
-      send('alarm.vol', { volume: v }, function () {
-        saveCfg({ 'alarm.volume': v }, v <= 0 ? '闹钟音量已设为跟随当前音量' : ('独立闹钟音量已设为 ' + v + '%'));
-      });
-    };
-    cVol.appendChild(avSaveBtn);
-    box.appendChild(cVol);
 
     var c2 = el('div', 'card');
     c2.appendChild(el('div', 'hd', '音乐灯效与颜色'));

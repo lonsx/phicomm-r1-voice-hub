@@ -161,6 +161,48 @@ public final class TlsHttp {
     public static Resp request(String method, String urlStr, byte[] body, String contentType,
                                Map<String, String> headers, String cookieHeader,
                                boolean followRedirects, int timeoutMs) throws IOException {
+        String curUrl = urlStr;
+        String curMethod = method;
+        byte[] curBody = body;
+        String curContentType = contentType;
+        Map<String, String> extraCookies = new LinkedHashMap<String, String>();
+        for (int hop = 0; hop < 5; hop++) {
+            String hopCookie = cookieHeader;
+            if (!extraCookies.isEmpty()) {
+                Map<String, String> merged = new LinkedHashMap<String, String>();
+                parseCookieHeader(cookieHeader, merged);
+                merged.putAll(extraCookies);
+                hopCookie = joinCookies(merged);
+            }
+            // 手动跟进 301/302/303/307/308，解决 HttpURLConnection 遇到 http->https 跨协议不自动跳转的问题
+            Resp resp = requestOnce(curMethod, curUrl, curBody, curContentType, headers,
+                    hopCookie, false, timeoutMs);
+            if (!resp.cookies.isEmpty()) {
+                extraCookies.putAll(resp.cookies);
+            }
+            if (followRedirects
+                    && (resp.code == 301 || resp.code == 302 || resp.code == 303
+                        || resp.code == 307 || resp.code == 308)
+                    && resp.location != null && resp.location.length() > 0) {
+                curUrl = new URL(new URL(curUrl), resp.location).toString();
+                if (resp.code != 307 && resp.code != 308 && !"HEAD".equalsIgnoreCase(curMethod)) {
+                    curMethod = "GET";
+                    curBody = null;
+                    curContentType = null;
+                }
+                continue;
+            }
+            if (hop > 0 && !extraCookies.isEmpty()) {
+                resp.cookies.putAll(extraCookies);
+            }
+            return resp;
+        }
+        throw new IOException("重定向次数过多");
+    }
+
+    private static Resp requestOnce(String method, String urlStr, byte[] body, String contentType,
+                                    Map<String, String> headers, String cookieHeader,
+                                    boolean followRedirects, int timeoutMs) throws IOException {
         URL u = new URL(urlStr);
         HttpURLConnection conn = (HttpURLConnection) u.openConnection();
         Resp resp = new Resp();

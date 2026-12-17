@@ -1233,11 +1233,24 @@ public final class MusicAgent {
             }
             if (out.length() > 0) return out;
         }
-        String url = "http://www.kuwo.cn/search/searchMusicBykeyWord?vipver=1&client=kt&ft=music"
+        Map<String, String> hdrs = new LinkedHashMap<String, String>();
+        hdrs.put("Referer", "https://www.kuwo.cn/");
+        String url = "https://www.kuwo.cn/search/searchMusicBykeyWord?vipver=1&client=kt&ft=music"
                 + "&cluster=0&strategy=2012&encoding=utf8&rformat=json&mobi=1&issubtitle=1"
                 + "&show_copyright_off=1&pn=0&rn=" + limit + "&all=" + TlsHttp.urlEnc(q);
-        TlsHttp.Resp r = TlsHttp.get(url, null, ck, true);
-        return parseKuwoOldSearch(r.text());
+        try {
+            TlsHttp.Resp r = TlsHttp.get(url, hdrs, ck, true);
+            JSONArray out = parseKuwoOldSearch(r.text());
+            if (out.length() > 0) return out;
+        } catch (Throwable t) {
+            L.w("MusicAgent kuwo 主搜索失败: " + t.getMessage());
+        }
+        String fallbackUrl = "http://search.kuwo.cn/r.s?client=kt&all=" + TlsHttp.urlEnc(q)
+                + "&pn=0&rn=" + limit + "&uid=794762570&ver=kwplayer_ar_9.2.2.1&vipver=1"
+                + "&show_copyright_off=1&newver=1&ft=music&cluster=0&strategy=2012"
+                + "&encoding=utf8&rformat=json&vermerge=1&mobi=1&issubtitle=1";
+        TlsHttp.Resp r2 = TlsHttp.get(fallbackUrl, hdrs, ck, true);
+        return parseKuwoOldSearch(r2.text());
     }
 
     /** 解析酷我旧接口返回（支持单引号 JSON；非 JSON/HTML 响应返回空数组） */

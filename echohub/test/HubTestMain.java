@@ -1411,6 +1411,39 @@ public final class HubTestMain {
                 JSONObject opa1 = readReply(in, "pa1");
                 check("music.play.artist 空歌手参数返回 E_BAD_ARG",
                         !opa1.optBoolean("ok") && "E_BAD_ARG".equals(opa1.optString("err")));
+
+                // 验证 TlsHttp 跨跳转跟随 301 到真实 JSON（修复酷我 http->https 301 返回 178B HTML）
+                com.sun.net.httpserver.HttpServer redirSrv = com.sun.net.httpserver.HttpServer.create(
+                        new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+                final int rPort = redirSrv.getAddress().getPort();
+                redirSrv.createContext("/old", new com.sun.net.httpserver.HttpHandler() {
+                    @Override public void handle(com.sun.net.httpserver.HttpExchange ex) throws java.io.IOException {
+                        ex.getResponseHeaders().add("Location", "http://127.0.0.1:" + rPort + "/new");
+                        byte[] b = "<html>301</html>".getBytes(StandardCharsets.UTF_8);
+                        ex.sendResponseHeaders(301, b.length);
+                        ex.getResponseBody().write(b);
+                        ex.close();
+                    }
+                });
+                redirSrv.createContext("/new", new com.sun.net.httpserver.HttpHandler() {
+                    @Override public void handle(com.sun.net.httpserver.HttpExchange ex) throws java.io.IOException {
+                        byte[] b = "{'abslist':[{'MUSICRID':'MUSIC_80403','SONGNAME':'十年','ARTIST':'陈奕迅'}]}".getBytes(StandardCharsets.UTF_8);
+                        ex.sendResponseHeaders(200, b.length);
+                        ex.getResponseBody().write(b);
+                        ex.close();
+                    }
+                });
+                redirSrv.start();
+                try {
+                    com.r1.hub.net.TlsHttp.Resp rr = com.r1.hub.net.TlsHttp.get(
+                            "http://127.0.0.1:" + rPort + "/old", null, "", true);
+                    org.json.JSONArray kwArr = com.r1.hub.ops.MusicAgent.parseKuwoOldSearch(rr.text());
+                    check("TlsHttp 跟随 301 重定向并解析酷我单引号 JSON",
+                            rr.code == 200 && kwArr.length() == 1 && kwArr.optJSONObject(0) != null
+                                    && "80403".equals(kwArr.optJSONObject(0).optString("id")));
+                } finally {
+                    redirSrv.stop(0);
+                }
             } finally {
                 sendText(out, "{\"id\":\"lx_rst\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"music.agg.provider\":\"gomusic\",\"music.online.mode\":\"device\",\"music.agg.api\":\"\"}}}");
                 readReply(in, "lx_rst");
