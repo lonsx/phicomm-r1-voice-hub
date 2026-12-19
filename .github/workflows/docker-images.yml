@@ -35,6 +35,53 @@ permissions:
   packages: write
 
 jobs:
+  prepare:
+    name: Resolve build matrix
+    runs-on: ubuntu-latest
+    outputs:
+      matrix: ${{ steps.set.outputs.matrix }}
+    steps:
+      - name: Select target images
+        id: set
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          TARGET: ${{ inputs.target }}
+        run: |
+          python3 - <<'PY'
+          import json, os
+
+          all_images = [
+              {
+                  "image": "r1-gateway",
+                  "context": "docker/r1-gateway/gateway",
+                  "dockerfile": "docker/r1-gateway/gateway/Dockerfile",
+                  "build_args": "PYPI_MIRROR=https://pypi.org/simple/\nAPT_MIRROR=deb.debian.org",
+              },
+              {
+                  "image": "r1-qq-api",
+                  "context": "docker/r1-qq-api/service",
+                  "dockerfile": "docker/r1-qq-api/service/Dockerfile",
+                  "build_args": "PYPI_MIRROR=https://pypi.org/simple/",
+              },
+              {
+                  "image": "r1-kuwo-api",
+                  "context": "docker/r1-kuwo-api/service",
+                  "dockerfile": "docker/r1-kuwo-api/service/Dockerfile",
+                  "build_args": "PYPI_MIRROR=https://pypi.org/simple/",
+              },
+              {
+                  "image": "r1-go-music-api",
+                  "context": "docker/r1-go-music-api/service",
+                  "dockerfile": "docker/r1-go-music-api/service/Dockerfile",
+                  "build_args": "GOPROXY=https://proxy.golang.org,direct\nAPK_MIRROR=dl-cdn.alpinelinux.org",
+              },
+          ]
+          target = os.environ.get("TARGET", "all") if os.environ.get("EVENT_NAME") == "workflow_dispatch" else "all"
+          selected = all_images if (not target or target == "all") else [x for x in all_images if x["image"] == target]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
+              f.write("matrix=" + json.dumps({"include": selected}) + "\n")
+          PY
+
   test-gateway:
     name: Test r1-gateway unit suite
     runs-on: ubuntu-latest
@@ -60,37 +107,14 @@ jobs:
   build-and-push:
     name: Build ${{ matrix.image }} (amd64 + arm64)
     runs-on: ubuntu-latest
-    needs: [test-gateway]
+    needs: [prepare, test-gateway]
     if: >-
       !cancelled() &&
-      (needs.test-gateway.result == 'success' || needs.test-gateway.result == 'skipped') &&
-      (github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == matrix.image)
+      needs.prepare.result == 'success' &&
+      (needs.test-gateway.result == 'success' || needs.test-gateway.result == 'skipped')
     strategy:
       fail-fast: false
-      matrix:
-        include:
-          - image: r1-gateway
-            context: docker/r1-gateway/gateway
-            dockerfile: docker/r1-gateway/gateway/Dockerfile
-            build_args: |
-              PYPI_MIRROR=https://pypi.org/simple/
-              APT_MIRROR=deb.debian.org
-          - image: r1-qq-api
-            context: docker/r1-qq-api/service
-            dockerfile: docker/r1-qq-api/service/Dockerfile
-            build_args: |
-              PYPI_MIRROR=https://pypi.org/simple/
-          - image: r1-kuwo-api
-            context: docker/r1-kuwo-api/service
-            dockerfile: docker/r1-kuwo-api/service/Dockerfile
-            build_args: |
-              PYPI_MIRROR=https://pypi.org/simple/
-          - image: r1-go-music-api
-            context: docker/r1-go-music-api/service
-            dockerfile: docker/r1-go-music-api/service/Dockerfile
-            build_args: |
-              GOPROXY=https://proxy.golang.org,direct
-              APK_MIRROR=dl-cdn.alpinelinux.org
+      matrix: ${{ fromJson(needs.prepare.outputs.matrix) }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
