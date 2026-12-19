@@ -180,7 +180,9 @@ public final class FavAgent {
                     return J.err("", "E_NO_URL", "收藏歌曲暂无可播链接");
                 }
                 if (idx >= q.length()) idx = 0;
-                PCtl.playQueue(q, idx);
+                if (!PCtl.playQueue(q, idx)) {
+                    return J.err("", "E_NO_PLAYER", "播放器不可用，收藏歌单起播失败");
+                }
                 JSONObject d = J.obj();
                 J.put(d, "playing", Boolean.TRUE);
                 J.put(d, "count", Integer.valueOf(q.length()));

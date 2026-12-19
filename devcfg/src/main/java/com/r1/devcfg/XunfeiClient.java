@@ -5,13 +5,19 @@ import org.json.JSONObject;
 
 import javax.crypto.Mac;
 import javax.crypto.spec.SecretKeySpec;
-import java.io.IOException;
 import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.IOException;
 import java.net.URLEncoder;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.Map;
 import java.util.Locale;
 import java.util.TimeZone;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * 科大讯飞 WebSocket 客户端（基于 WsClient + HMAC-SHA256）：
@@ -48,7 +54,6 @@ final class XunfeiClient {
                 int next = Math.min(pcm.length, pos + 1280);
                 ws.sendText(buildIatFrame(appId.trim(), 1, slice(pcm, pos, next)));
                 pos = next;
-                try { Thread.sleep(5L); } catch (InterruptedException ignore) { }
             }
             ws.sendText(buildIatFrame(appId.trim(), 2, new byte[0]));
 
@@ -133,6 +138,191 @@ final class XunfeiClient {
         }
     }
 
+    // ==================== 讯飞 IAT 边录边传流式识别 ====================
+
+    static final class StreamingResult {
+        final String text;
+        final byte[] monoPcm;
+        final String error;
+
+        StreamingResult(String text, byte[] monoPcm, String error) {
+            this.text = text == null ? "" : text.trim();
+            this.monoPcm = monoPcm;
+            this.error = error == null ? "" : error;
+        }
+    }
+
+    static StreamingSession startLiveSession(String appId, String apiKey, String apiSecret,
+                                             File recordDir, long sessionStartMs) {
+        Map<String, Long> snapshot = LivePcmTailer.snapshotPcmFiles(recordDir);
+        StreamingSession s = new StreamingSession(appId, apiKey, apiSecret, recordDir, snapshot, sessionStartMs);
+        s.start();
+        return s;
+    }
+
+    static final class StreamingSession {
+        private static final int LIVE_CHUNK_BYTES = 1280;
+
+        private final String appId;
+        private final String apiKey;
+        private final String apiSecret;
+        private final File recordDir;
+        private final Map<String, Long> preSnapshot;
+        private final long startMs;
+
+        private final AtomicBoolean aborted = new AtomicBoolean(false);
+        private final AtomicBoolean stopSignaled = new AtomicBoolean(false);
+        private final CountDownLatch workerDone = new CountDownLatch(1);
+        private final CountDownLatch readerDone = new CountDownLatch(1);
+
+        private volatile WsClient ws;
+        private final StringBuilder resultBuf = new StringBuilder();
+        private volatile String errorMsg = "";
+        private final AtomicLong finalDurationMs = new AtomicLong(0L);
+        private final ByteArrayOutputStream capturedMono = new ByteArrayOutputStream(65536);
+
+        private StreamingSession(String appId, String apiKey, String apiSecret,
+                                 File recordDir, Map<String, Long> preSnapshot, long startMs) {
+            this.appId = appId == null ? "" : appId.trim();
+            this.apiKey = apiKey == null ? "" : apiKey.trim();
+            this.apiSecret = apiSecret == null ? "" : apiSecret.trim();
+            this.recordDir = recordDir;
+            this.preSnapshot = preSnapshot;
+            this.startMs = startMs;
+        }
+
+        private void start() {
+            Thread t = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    runLoop();
+                }
+            }, "Xunfei-IAT-TX");
+            t.setDaemon(true);
+            t.start();
+        }
+
+        private void runLoop() {
+            WsClient client = null;
+            Thread rxThread = null;
+            try {
+                String authQuery = buildAuthQuery(IAT_HOST, IAT_PATH, apiKey, apiSecret, new Date());
+                client = WsClient.connect(IAT_HOST, 443, IAT_PATH + "?" + authQuery, null, 12000);
+                ws = client;
+
+                final WsClient fClient = client;
+                rxThread = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        try {
+                            while (!aborted.get()) {
+                                String msg = fClient.readTextFrame();
+                                if (msg == null) break;
+                                JSONObject obj = new JSONObject(msg);
+                                int code = obj.optInt("code", -1);
+                                if (code != 0) {
+                                    errorMsg = "讯飞流式IAT错误(" + code + "): " + obj.optString("message", "");
+                                    break;
+                                }
+                                JSONObject data = obj.optJSONObject("data");
+                                if (data != null) {
+                                    String seg = extractIatText(data);
+                                    if (!seg.isEmpty()) {
+                                        synchronized (resultBuf) {
+                                            resultBuf.append(seg);
+                                        }
+                                    }
+                                    if (data.optInt("status", 0) == 2) break;
+                                }
+                            }
+                        } catch (Throwable err) {
+                            if (!aborted.get() && errorMsg.isEmpty()) {
+                                errorMsg = err.getMessage() != null ? err.getMessage() : "WS 读取异常";
+                            }
+                        } finally {
+                            readerDone.countDown();
+                        }
+                    }
+                }, "Xunfei-IAT-RX");
+                rxThread.setDaemon(true);
+                rxThread.start();
+
+                final WsClient txClient = client;
+                final boolean[] firstSent = new boolean[]{false};
+                final boolean[] lastSent = new boolean[]{false};
+                LivePcmTailer.tailLoop(
+                        recordDir,
+                        preSnapshot,
+                        startMs,
+                        LIVE_CHUNK_BYTES,
+                        aborted,
+                        stopSignaled,
+                        finalDurationMs,
+                        capturedMono,
+                        new LivePcmTailer.ChunkConsumer() {
+                            @Override
+                            public void onChunk(byte[] pkt) throws Exception {
+                                int status = firstSent[0] ? 1 : 0;
+                                firstSent[0] = true;
+                                txClient.sendText(buildIatFrame(appId, status, pkt));
+                            }
+
+                            @Override
+                            public void onTail(byte[] tail) throws Exception {
+                                if (lastSent[0]) return;
+                                if (tail != null && tail.length > 0) {
+                                    int status = firstSent[0] ? 1 : 0;
+                                    firstSent[0] = true;
+                                    txClient.sendText(buildIatFrame(appId, status, tail));
+                                } else if (!firstSent[0]) {
+                                    firstSent[0] = true;
+                                    txClient.sendText(buildIatFrame(appId, 0, new byte[0]));
+                                }
+                                txClient.sendText(buildIatFrame(appId, 2, new byte[0]));
+                                lastSent[0] = true;
+                            }
+                        },
+                        "[xf]");
+            } catch (Throwable err) {
+                if (!aborted.get() && errorMsg.isEmpty()) {
+                    errorMsg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
+                }
+            } finally {
+                if (rxThread == null) readerDone.countDown();
+                workerDone.countDown();
+            }
+        }
+
+        void signalStop(long durationMs) {
+            finalDurationMs.set(Math.max(200L, durationMs));
+            stopSignaled.set(true);
+        }
+
+        StreamingResult awaitResult(long timeoutMs) {
+            stopSignaled.set(true);
+            try { workerDone.await(Math.max(500L, timeoutMs), TimeUnit.MILLISECONDS); } catch (Throwable ignore) { }
+            try { readerDone.await(Math.max(500L, timeoutMs), TimeUnit.MILLISECONDS); } catch (Throwable ignore) { }
+            close();
+            String text;
+            synchronized (resultBuf) {
+                text = resultBuf.toString();
+            }
+            return new StreamingResult(text, capturedMono.toByteArray(), errorMsg);
+        }
+
+        void abort() {
+            aborted.set(true);
+            stopSignaled.set(true);
+            close();
+        }
+
+        private void close() {
+            WsClient c = ws;
+            ws = null;
+            if (c != null) c.close();
+        }
+    }
+
     static String buildAuthQuery(String host, String path, String apiKey, String apiSecret, Date now)
             throws Exception {
         SimpleDateFormat fmt = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss z", Locale.US);
@@ -195,7 +385,7 @@ final class XunfeiClient {
         return sb.toString();
     }
 
-    private static String buildIatFrame(String appId, int status, byte[] pcmChunk) throws Exception {
+    static String buildIatFrame(String appId, int status, byte[] pcmChunk) throws Exception {
         JSONObject req = new JSONObject();
         if (status == 0) {
             JSONObject common = new JSONObject();

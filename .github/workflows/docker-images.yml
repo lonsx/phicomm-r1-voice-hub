@@ -1,0 +1,137 @@
+name: Build & Publish Docker Images
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - "v*"
+    paths:
+      - "docker/r1-gateway/**"
+      - "docker/r1-qq-api/**"
+      - "docker/r1-kuwo-api/**"
+      - "docker/r1-go-music-api/**"
+      - ".github/workflows/docker-images.yml"
+  workflow_dispatch:
+    inputs:
+      target:
+        description: "选择要构建发布的镜像（默认全部）"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - r1-gateway
+          - r1-qq-api
+          - r1-kuwo-api
+          - r1-go-music-api
+
+concurrency:
+  group: docker-images-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  test-gateway:
+    name: Test r1-gateway unit suite
+    runs-on: ubuntu-latest
+    if: >-
+      github.event_name != 'workflow_dispatch' ||
+      inputs.target == 'all' ||
+      inputs.target == 'r1-gateway'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run NLU & gateway unit tests
+        working-directory: docker/r1-gateway/gateway
+        run: |
+          python -m py_compile app.py config_store.py doubao_free.py nlu_engine.py speech_engines.py webui_html.py
+          python -m unittest test_nlu.py test_gateway.py -v
+
+  build-and-push:
+    name: Build ${{ matrix.image }} (amd64 + arm64)
+    runs-on: ubuntu-latest
+    needs: [test-gateway]
+    if: >-
+      !cancelled() &&
+      (needs.test-gateway.result == 'success' || needs.test-gateway.result == 'skipped') &&
+      (github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == matrix.image)
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - image: r1-gateway
+            context: docker/r1-gateway/gateway
+            dockerfile: docker/r1-gateway/gateway/Dockerfile
+            build_args: |
+              PYPI_MIRROR=https://pypi.org/simple/
+              APT_MIRROR=deb.debian.org
+          - image: r1-qq-api
+            context: docker/r1-qq-api/service
+            dockerfile: docker/r1-qq-api/service/Dockerfile
+            build_args: |
+              PYPI_MIRROR=https://pypi.org/simple/
+          - image: r1-kuwo-api
+            context: docker/r1-kuwo-api/service
+            dockerfile: docker/r1-kuwo-api/service/Dockerfile
+            build_args: |
+              PYPI_MIRROR=https://pypi.org/simple/
+          - image: r1-go-music-api
+            context: docker/r1-go-music-api/service
+            dockerfile: docker/r1-go-music-api/service/Dockerfile
+            build_args: |
+              GOPROXY=https://proxy.golang.org,direct
+              APK_MIRROR=dl-cdn.alpinelinux.org
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Lowercase repository owner for GHCR
+        id: repo
+        run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up QEMU (for arm64 cross-build)
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract Docker metadata & tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/${{ steps.repo.outputs.owner }}/${{ matrix.image }}
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-
+
+      - name: Build and push multi-arch image
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          platforms: linux/amd64,linux/arm64
+          push: true
+          build-args: ${{ matrix.build_args }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha,scope=${{ matrix.image }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.image }}

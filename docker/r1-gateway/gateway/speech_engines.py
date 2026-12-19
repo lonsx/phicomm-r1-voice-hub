@@ -1,0 +1,748 @@
+"""R1 Docker 语音网关多引擎 ASR / TTS 统一实现。
+
+支持：
+- ASR：豆包（火山引擎 SAUC WSS + Flash REST）、硅基流动（OpenAI 转录接口）、讯飞（IAT WSS）
+  支持两种调度策略：
+    * race     ：多路已启用引擎并发竞速，最快产出有效中文文本者胜，取消其余慢任务
+    * priority ：严格按 asr_chain 主备优先级顺序依次尝试与故障转移
+- TTS：豆包 V3 单向流式、微软 Edge-TTS（含分块流式）、讯飞在线语音 WSS
+  严格按 tts_chain 优先级顺序尝试与故障转移，且每个引擎支持多组凭据/音色逗号主备轮转。
+"""
+import asyncio
+import base64
+import gzip
+import hashlib
+import hmac
+import inspect
+import json
+import logging
+import re
+import time
+import uuid
+from email.utils import formatdate
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote
+
+import aiohttp
+import edge_tts
+import httpx
+import websockets
+
+from config_store import pair_doubao_creds, pair_xf_creds, split_tokens
+from doubao_free import (
+    DoubaoNoSpeech,
+    asr_doubao_ime as _raw_asr_doubao_ime,
+    asr_doubao_web as _raw_asr_doubao_web,
+    doubao_web_tts_chunks,
+    load_web_session,
+    tts_doubao_web,
+)
+
+log = logging.getLogger("gateway.speech")
+
+DOUBAO_HOST = "openspeech.bytedance.com"
+DOUBAO_SAUC_URL = f"wss://{DOUBAO_HOST}/api/v3/sauc/bigmodel"
+DOUBAO_FLASH_URL = f"https://{DOUBAO_HOST}/api/v3/auc/bigmodel/recognize/flash"
+DOUBAO_V3_TTS_URL = f"https://{DOUBAO_HOST}/api/v3/tts/unidirectional"
+
+XF_IAT_HOST = "iat-api.xfyun.cn"
+XF_IAT_PATH = "/v2/iat"
+XF_TTS_HOST = "tts-api.xfyun.cn"
+XF_TTS_PATH = "/v2/tts"
+
+_MSG_FULL_CLIENT_REQ = 0x1
+_MSG_AUDIO_ONLY_REQ = 0x2
+_MSG_FULL_SERVER_RESP = 0x9
+_MSG_ERROR_RESP = 0xF
+_FLAG_NONE = 0x0
+_FLAG_POS_SEQ = 0x1
+_FLAG_LAST_NO_SEQ = 0x2
+_SER_RAW = 0x0
+_SER_JSON = 0x1
+_COMP_NONE = 0x0
+_COMP_GZIP = 0x1
+
+_WS_HDR_PARAM = "additional_headers" if "additional_headers" in inspect.signature(websockets.connect).parameters else "extra_headers"
+
+# 句级 TTS LRU 缓存（300 条 ≈ 6MB）
+_TTS_SENT_CACHE: Dict[str, Tuple[float, bytes]] = {}
+_TTS_SENT_CACHE_MAX = 300
+
+
+class AsrNoSpeech(Exception):
+    """引擎正常完成识别，但结果为空语音（不视为故障，不重试报错）。"""
+
+
+def _ws_connect(url: str, headers: Optional[Dict[str, str]] = None, open_timeout: float = 8.0):
+    kw: Dict[str, Any] = {"open_timeout": open_timeout}
+    if headers:
+        kw[_WS_HDR_PARAM] = headers
+    return websockets.connect(url, **kw)
+
+
+def strip_wav_header(wav: bytes) -> bytes:
+    """剥掉 WAV/RIFF 头取 16kHz 裸 PCM（兼容扩展 RIFF chunk）。"""
+    if len(wav) < 44 or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+        return wav
+    pos = 12
+    while pos + 8 <= len(wav):
+        cid = wav[pos:pos + 4]
+        size = int.from_bytes(wav[pos + 4:pos + 8], "little")
+        if cid == b"data":
+            avail = max(0, min(size if size > 0 else len(wav) - (pos + 8), len(wav) - (pos + 8)))
+            return wav[pos + 8:pos + 8 + avail]
+        if size < 0:
+            break
+        pos += 8 + size + (size & 1)
+    return wav[44:]
+
+
+def wrap_pcm_wav(pcm: bytes, sample_rate: int = 16000) -> bytes:
+    data_len = len(pcm)
+    hdr = bytearray(44)
+    hdr[0:4] = b"RIFF"
+    hdr[4:8] = (36 + data_len).to_bytes(4, "little")
+    hdr[8:16] = b"WAVEfmt "
+    hdr[16:20] = (16).to_bytes(4, "little")
+    hdr[20:22] = (1).to_bytes(2, "little")
+    hdr[22:24] = (1).to_bytes(2, "little")
+    hdr[24:28] = sample_rate.to_bytes(4, "little")
+    hdr[28:32] = (sample_rate * 2).to_bytes(4, "little")
+    hdr[32:34] = (2).to_bytes(2, "little")
+    hdr[34:36] = (16).to_bytes(2, "little")
+    hdr[36:40] = b"data"
+    hdr[40:44] = data_len.to_bytes(4, "little")
+    return bytes(hdr) + pcm
+
+
+# ==================== 豆包 SAUC ASR & V3 TTS ====================
+
+def _doubao_headers(app_id: str, token: str, resource_id: str, is_asr: bool) -> Dict[str, str]:
+    hdr: Dict[str, str] = {}
+    if app_id:
+        hdr["X-Api-App-Key" if is_asr else "X-Api-App-Id"] = app_id
+        hdr["X-Api-Access-Key"] = token
+    else:
+        hdr["X-Api-Key"] = token
+    if resource_id:
+        hdr["X-Api-Resource-Id"] = resource_id
+    hdr["X-Api-Connect-Id"] = str(uuid.uuid4())
+    return hdr
+
+
+def _doubao_encode_frame(msg_type: int, flags: int, ser: int, comp: int, raw: bytes) -> bytes:
+    body = gzip.compress(raw) if (comp == _COMP_GZIP and raw) else raw
+    hdr = bytes([
+        0x11,
+        ((msg_type & 0x0F) << 4) | (flags & 0x0F),
+        ((ser & 0x0F) << 4) | (comp & 0x0F),
+        0x00,
+    ])
+    return hdr + len(body).to_bytes(4, "big") + body
+
+
+def _doubao_parse_frame(frame: bytes) -> Tuple[int, bool, int, str]:
+    if len(frame) < 4:
+        raise RuntimeError("doubao binary frame truncated")
+    hdr_len = max(4, (frame[0] & 0x0F) * 4)
+    msg_type = (frame[1] >> 4) & 0x0F
+    flags = frame[1] & 0x0F
+    comp = frame[2] & 0x0F
+    is_last = (flags & 0x02) != 0
+    pos = hdr_len
+    if msg_type == _MSG_ERROR_RESP:
+        code = int.from_bytes(frame[pos:pos + 4], "big", signed=True)
+        size = int.from_bytes(frame[pos + 4:pos + 8], "big")
+        sl = frame[pos + 8:pos + 8 + size]
+        if comp == _COMP_GZIP and sl:
+            sl = gzip.decompress(sl)
+        return msg_type, True, code, sl.decode("utf-8", "replace")
+    if msg_type == _MSG_FULL_SERVER_RESP:
+        if flags & _FLAG_POS_SEQ:
+            pos += 4
+        if pos + 4 > len(frame):
+            return msg_type, is_last, 0, ""
+        size = int.from_bytes(frame[pos:pos + 4], "big")
+        if size <= 0:
+            return msg_type, is_last, 0, ""
+        sl = frame[pos + 4:pos + 4 + size]
+        if comp == _COMP_GZIP and sl:
+            sl = gzip.decompress(sl)
+        return msg_type, is_last, 0, sl.decode("utf-8", "replace")
+    return msg_type, is_last, 0, ""
+
+
+def _doubao_extract_text(payload: str) -> str:
+    s = (payload or "").strip()
+    if not s.startswith("{"):
+        return ""
+    try:
+        obj = json.loads(s)
+        t = ((obj.get("result") or {}).get("text") or "").strip()
+        if t:
+            return t
+        return (((obj.get("payload_msg") or {}).get("result") or {}).get("text") or "").strip()
+    except Exception:
+        return ""
+
+
+async def _doubao_asr_once(wav_bytes: bytes, app_id: str, token: str,
+                           resource_id: str, timeout_s: float) -> str:
+    pcm = strip_wav_header(wav_bytes)
+    if "auc_turbo" in resource_id:
+        wav = wav_bytes if wav_bytes[:4] == b"RIFF" else wrap_pcm_wav(pcm)
+        hdr = _doubao_headers(app_id, token, resource_id, is_asr=False)
+        hdr["Content-Type"] = "application/json; charset=UTF-8"
+        hdr["X-Api-Sequence"] = "-1"
+        body = {
+            "user": {"uid": "r1_gateway"},
+            "audio": {"data": base64.b64encode(wav).decode("ascii")},
+            "request": {"model_name": "bigmodel"},
+        }
+        async with httpx.AsyncClient(timeout=timeout_s) as c:
+            resp = await c.post(DOUBAO_FLASH_URL, headers=hdr, json=body)
+        if resp.status_code != 200:
+            raise RuntimeError(f"doubao flash http {resp.status_code}: {resp.text[:160]}")
+        text = _doubao_extract_text(resp.text)
+        if not text:
+            raise AsrNoSpeech("doubao flash empty text")
+        return text
+
+    req_json = json.dumps({
+        "user": {"uid": "r1_gateway"},
+        "audio": {"format": "pcm", "codec": "raw", "rate": 16000, "bits": 16, "channel": 1},
+        "request": {"model_name": "bigmodel", "enable_itn": True, "enable_punc": True},
+    }, ensure_ascii=False).encode("utf-8")
+
+    hdr = _doubao_headers(app_id, token, resource_id, is_asr=True)
+
+    async def _run() -> str:
+        async with _ws_connect(DOUBAO_SAUC_URL, headers=hdr, open_timeout=min(timeout_s, 6.0)) as ws:
+            await ws.send(_doubao_encode_frame(_MSG_FULL_CLIENT_REQ, _FLAG_NONE, _SER_JSON, _COMP_GZIP, req_json))
+            if not pcm:
+                await ws.send(_doubao_encode_frame(_MSG_AUDIO_ONLY_REQ, _FLAG_LAST_NO_SEQ, _SER_RAW, _COMP_NONE, b""))
+            else:
+                off = 0
+                while off < len(pcm):
+                    chunk = pcm[off:off + 6400]
+                    off += len(chunk)
+                    last = off >= len(pcm)
+                    await ws.send(_doubao_encode_frame(
+                        _MSG_AUDIO_ONLY_REQ,
+                        _FLAG_LAST_NO_SEQ if last else _FLAG_NONE,
+                        _SER_RAW, _COMP_GZIP, chunk))
+            best = ""
+            while True:
+                raw = await asyncio.wait_for(ws.recv(), timeout=timeout_s)
+                if isinstance(raw, str):
+                    raw = raw.encode("utf-8")
+                mtype, is_last, code, payload = _doubao_parse_frame(raw)
+                if mtype == _MSG_ERROR_RESP:
+                    raise RuntimeError(f"doubao asr error {code}: {payload}")
+                t = _doubao_extract_text(payload)
+                if t:
+                    best = t
+                if is_last:
+                    if not best:
+                        raise AsrNoSpeech("doubao sauc empty text")
+                    return best
+    return await asyncio.wait_for(_run(), timeout=timeout_s + max(2.0, len(pcm) / 32000.0))
+
+
+async def asr_doubao(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
+    creds = pair_doubao_creds(cfg, for_tts=False)
+    if not creds:
+        raise RuntimeError("doubao not configured")
+    resources = split_tokens(cfg.get("doubao_asr_resource")) or ["volc.seedasr.sauc.duration"]
+    timeout_s = float(cfg.get("asr_timeout_s", 5.0))
+    last_err: Exception = RuntimeError("doubao asr failed")
+    for aid, tk in creds:
+        for res in resources:
+            try:
+                return await _doubao_asr_once(wav_bytes, aid, tk, res, timeout_s)
+            except AsrNoSpeech:
+                raise
+            except Exception as e:
+                last_err = e
+                low = str(e).lower()
+                if res == "volc.seedasr.sauc.duration" and "volc.bigasr.sauc.duration" not in resources and any(
+                        k in low for k in ("resource", "permission", "auth", "403", "450000")):
+                    try:
+                        return await _doubao_asr_once(wav_bytes, aid, tk, "volc.bigasr.sauc.duration", timeout_s)
+                    except AsrNoSpeech:
+                        raise
+                    except Exception as e2:
+                        last_err = e2
+    raise last_err
+
+
+def infer_doubao_tts_resource(voice: str, explicit_res: str = "") -> str:
+    v = (voice or "").strip().lower()
+    exp = (explicit_res or "").strip()
+    looks_v1 = "_mars_" in v or "_moon_" in v or v.endswith("_streaming")
+    if exp:
+        if exp == "seed-tts-2.0" and looks_v1:
+            return "seed-tts-1.0"
+        if exp == "seed-tts-1.0" and ("_uranus_" in v or "_saturn_" in v):
+            return "seed-tts-2.0"
+        return exp
+    return "seed-tts-1.0" if looks_v1 else "seed-tts-2.0"
+
+
+async def tts_doubao(text: str, cfg: Dict[str, Any], voice_override: str = "") -> bytes:
+    creds = pair_doubao_creds(cfg, for_tts=True)
+    if not creds:
+        raise RuntimeError("doubao tts not configured")
+    voices = split_tokens(voice_override) or split_tokens(cfg.get("doubao_voice")) or ["zh_female_vv_uranus_bigtts"]
+    exp_res = str(cfg.get("doubao_tts_resource") or "").strip()
+    timeout_s = max(6.0, float(cfg.get("tts_timeout_s", 8.0)))
+    last_err: Exception = RuntimeError("doubao tts failed")
+    async with httpx.AsyncClient(timeout=timeout_s) as c:
+        for aid, tk in creds:
+            for spk in voices:
+                rid = infer_doubao_tts_resource(spk, exp_res)
+                tried_rids = [rid]
+                if not exp_res and rid == "seed-tts-2.0":
+                    tried_rids.append("seed-tts-1.0")
+                for use_rid in tried_rids:
+                    try:
+                        hdr = _doubao_headers(aid, tk, use_rid, is_asr=False)
+                        hdr["Content-Type"] = "application/json; charset=UTF-8"
+                        body = {
+                            "user": {"uid": "r1_gateway"},
+                            "req_params": {
+                                "text": text,
+                                "speaker": spk,
+                                "audio_params": {"format": "mp3", "sample_rate": 24000},
+                            },
+                        }
+                        resp = await c.post(DOUBAO_V3_TTS_URL, headers=hdr, json=body)
+                        if resp.status_code != 200:
+                            raise RuntimeError(f"doubao tts http {resp.status_code}: {resp.text[:160]}")
+                        out = bytearray()
+                        for line in resp.text.splitlines():
+                            ln = line.strip()
+                            if not ln.startswith("{"):
+                                continue
+                            jo = json.loads(ln)
+                            code = jo.get("code", 0)
+                            if code not in (0, 20000000):
+                                raise RuntimeError(f"doubao tts err {code}: {jo.get('message', '')}")
+                            d = jo.get("data")
+                            if d and d != "null":
+                                out += base64.b64decode(d)
+                        if len(out) < 64:
+                            raise RuntimeError("doubao tts empty audio")
+                        return bytes(out)
+                    except Exception as e:
+                        last_err = e
+    raise last_err
+
+
+# ==================== 硅基流动 ASR ====================
+
+async def asr_siliconflow(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
+    keys = split_tokens(cfg.get("sf_api_key"))
+    if not keys:
+        raise RuntimeError("siliconflow api key not configured")
+    models = split_tokens(cfg.get("sf_asr_model")) or ["FunAudioLLM/SenseVoiceSmall"]
+    base = str(cfg.get("sf_base_url") or "https://api.siliconflow.cn").strip().rstrip("/")
+    url = f"{base}/audio/transcriptions" if base.endswith("/v1") else f"{base}/v1/audio/transcriptions"
+    timeout_s = float(cfg.get("asr_timeout_s", 5.0))
+    last_err: Exception = RuntimeError("siliconflow asr failed")
+
+    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_s, connect=3.0)) as c:
+        for key in keys:
+            for model in models:
+                for attempt in (1, 2):
+                    try:
+                        resp = await c.post(
+                            url,
+                            headers={"Authorization": f"Bearer {key}"},
+                            files={"file": ("r1.wav", wav_bytes, "audio/wav")},
+                            data={"model": model},
+                        )
+                        if resp.status_code != 200:
+                            raise RuntimeError(f"sf http {resp.status_code}: {resp.text[:160]}")
+                        text = (resp.json().get("text") or "").strip()
+                        if not text:
+                            raise AsrNoSpeech("sf empty text")
+                        return text
+                    except AsrNoSpeech:
+                        raise
+                    except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                        last_err = e
+                        if attempt == 2:
+                            break
+                    except Exception as e:
+                        last_err = e
+                        break
+    raise last_err
+
+
+# ==================== 讯飞 IAT ASR & TTS ====================
+
+def _xf_auth_url(host: str, path: str, api_key: str, api_secret: str) -> str:
+    date = formatdate(usegmt=True)
+    origin = f"host: {host}\ndate: {date}\nGET {path} HTTP/1.1"
+    sig = base64.b64encode(
+        hmac.new(api_secret.encode("utf-8"), origin.encode("utf-8"), hashlib.sha256).digest()
+    ).decode("ascii")
+    auth_origin = f'api_key="{api_key}",algorithm="hmac-sha256",headers="host date request-line",signature="{sig}"'
+    auth = base64.b64encode(auth_origin.encode("utf-8")).decode("ascii")
+    return f"wss://{host}{path}?authorization={quote(auth)}&date={quote(date)}&host={quote(host)}"
+
+
+async def _xf_iat_once(wav_bytes: bytes, app_id: str, api_key: str, api_secret: str,
+                       timeout_s: float, pace_s: float) -> str:
+    pcm = strip_wav_header(wav_bytes)
+
+    async def _run() -> str:
+        async with _ws_connect(_xf_auth_url(XF_IAT_HOST, XF_IAT_PATH, api_key, api_secret),
+                               open_timeout=min(timeout_s, 6.0)) as ws:
+            def frame(st: int, chunk: bytes) -> str:
+                return json.dumps({
+                    "common": {"app_id": app_id},
+                    "business": {"language": "zh_cn", "domain": "iat", "accent": "mandarin",
+                                 "vad_eos": 3000, "ptt": 1, "nunum": 1},
+                    "data": {"status": st, "format": "audio/L16;rate=16000", "encoding": "raw",
+                             "audio": base64.b64encode(chunk).decode("ascii")},
+                })
+
+            await ws.send(frame(0, pcm[:1280]))
+            pos = 1280
+            while pos < len(pcm):
+                await ws.send(frame(1, pcm[pos:pos + 1280]))
+                pos += 1280
+                if pace_s > 0:
+                    await asyncio.sleep(pace_s)
+            await ws.send(frame(2, b""))
+
+            out: List[str] = []
+            while True:
+                msg = await asyncio.wait_for(ws.recv(), timeout=timeout_s + 4.0)
+                obj = json.loads(msg)
+                code = obj.get("code", -1)
+                if code != 0:
+                    raise RuntimeError(f"xf iat error {code}: {obj.get('message', '')}")
+                data = obj.get("data") or {}
+                for ws_seg in ((data.get("result") or {}).get("ws") or []):
+                    for cw in (ws_seg.get("cw") or []):
+                        out.append(cw.get("w", ""))
+                if data.get("status") == 2:
+                    text = "".join(out).strip()
+                    if not text:
+                        raise AsrNoSpeech("xf empty text")
+                    return text
+
+    return await asyncio.wait_for(_run(), timeout=timeout_s + max(3.0, len(pcm) / 32000.0))
+
+
+async def asr_xfyun(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
+    creds = pair_xf_creds(cfg)
+    if not creds:
+        raise RuntimeError("xfyun not configured")
+    timeout_s = float(cfg.get("asr_timeout_s", 5.0))
+    pace_s = float(cfg.get("xf_iat_pace_s", 0.005))
+    last_err: Exception = RuntimeError("xf iat failed")
+    for aid, ak, sec in creds:
+        try:
+            return await _xf_iat_once(wav_bytes, aid, ak, sec, timeout_s, pace_s)
+        except AsrNoSpeech:
+            raise
+        except Exception as e:
+            last_err = e
+    raise last_err
+
+
+async def _xf_tts_once(text: str, app_id: str, api_key: str, api_secret: str, voice: str, timeout_s: float) -> bytes:
+    async def _run() -> bytes:
+        async with _ws_connect(_xf_auth_url(XF_TTS_HOST, XF_TTS_PATH, api_key, api_secret),
+                               open_timeout=min(timeout_s, 6.0)) as ws:
+            req = {
+                "common": {"app_id": app_id},
+                "business": {"aue": "lame", "sfl": 1, "vcn": voice or "xiaoyan",
+                             "tte": "UTF8", "speed": 50, "volume": 50, "pitch": 50},
+                "data": {"status": 2, "text": base64.b64encode(text.encode("utf-8")).decode("ascii")},
+            }
+            await ws.send(json.dumps(req))
+            buf = bytearray()
+            while True:
+                msg = await asyncio.wait_for(ws.recv(), timeout=timeout_s + 5.0)
+                obj = json.loads(msg)
+                code = obj.get("code", -1)
+                if code != 0:
+                    raise RuntimeError(f"xf tts error {code}: {obj.get('message', '')}")
+                data = obj.get("data") or {}
+                aud = data.get("audio")
+                if aud:
+                    buf += base64.b64decode(aud)
+                if data.get("status") == 2:
+                    if len(buf) < 64:
+                        raise RuntimeError("xf tts empty audio")
+                    return bytes(buf)
+    return await asyncio.wait_for(_run(), timeout=timeout_s + 8.0)
+
+
+async def tts_xfyun(text: str, cfg: Dict[str, Any], voice_override: str = "") -> bytes:
+    creds = pair_xf_creds(cfg)
+    if not creds:
+        raise RuntimeError("xfyun tts not configured")
+    voices = split_tokens(voice_override) or split_tokens(cfg.get("xf_voice")) or ["xiaoyan"]
+    timeout_s = float(cfg.get("tts_timeout_s", 8.0))
+    last_err: Exception = RuntimeError("xfyun tts failed")
+    for aid, ak, sec in creds:
+        for v in voices:
+            try:
+                return await _xf_tts_once(text, aid, ak, sec, v, timeout_s)
+            except Exception as e:
+                last_err = e
+    raise last_err
+
+
+# ==================== 微软 Edge-TTS（含分块管道与重试） ====================
+
+def _edge_retryable(e: BaseException) -> bool:
+    if isinstance(e, aiohttp.ClientResponseError):
+        return False
+    return isinstance(e, (aiohttp.ClientError, asyncio.TimeoutError, OSError))
+
+
+async def _edge_tts_once(text: str, voice: str, timeout_s: float) -> bytes:
+    async def _run() -> bytes:
+        buf = bytearray()
+        com = edge_tts.Communicate(text, voice=voice)
+        async for chunk in com.stream():
+            if chunk["type"] == "audio":
+                buf += chunk["data"]
+        if len(buf) < 64:
+            raise RuntimeError("edge tts empty audio")
+        return bytes(buf)
+    return await asyncio.wait_for(_run(), timeout=timeout_s)
+
+
+async def edge_tts_chunks(text: str, voice: str = "zh-CN-XiaoxiaoNeural"):
+    com = edge_tts.Communicate(text, voice=voice or "zh-CN-XiaoxiaoNeural")
+    async for chunk in com.stream():
+        if chunk["type"] == "audio":
+            yield chunk["data"]
+
+
+async def tts_edge(text: str, cfg: Dict[str, Any], voice_override: str = "") -> bytes:
+    voices = split_tokens(voice_override) or split_tokens(cfg.get("edge_voice")) or ["zh-CN-XiaoxiaoNeural"]
+    timeout_s = float(cfg.get("tts_timeout_s", 8.0))
+    last_err: Exception = RuntimeError("edge tts failed")
+    for v in voices:
+        try:
+            return await _edge_tts_once(text, v, timeout_s)
+        except Exception as e:
+            last_err = e
+            if _edge_retryable(e):
+                try:
+                    return await _edge_tts_once(text, v, timeout_s)
+                except Exception as e2:
+                    last_err = e2
+    raise last_err
+
+
+# ==================== 统一 ASR / TTS 调度管线 ====================
+
+async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
+    try:
+        return await _raw_asr_doubao_ime(wav_bytes, cfg)
+    except DoubaoNoSpeech as e:
+        raise AsrNoSpeech(str(e)) from e
+
+
+async def asr_doubao_web(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
+    try:
+        return await _raw_asr_doubao_web(wav_bytes, cfg)
+    except DoubaoNoSpeech as e:
+        raise AsrNoSpeech(str(e)) from e
+
+
+def _has_asr_creds(engine: str, cfg: Dict[str, Any]) -> bool:
+    if engine == "doubao":
+        return bool(pair_doubao_creds(cfg, for_tts=False))
+    if engine == "doubao_ime":
+        return True  # 免配置：首次调用自动注册虚拟设备并获取 token
+    if engine == "doubao_web":
+        return bool(load_web_session())
+    if engine == "sf":
+        return bool(split_tokens(cfg.get("sf_api_key")))
+    if engine == "xf":
+        return bool(pair_xf_creds(cfg))
+    return False
+
+
+def _has_tts_creds(engine: str, cfg: Dict[str, Any]) -> bool:
+    if engine == "edge":
+        return True
+    if engine == "doubao":
+        return bool(pair_doubao_creds(cfg, for_tts=True))
+    if engine == "doubao_web":
+        return bool(load_web_session())
+    if engine == "xf":
+        return bool(pair_xf_creds(cfg))
+    return False
+
+
+async def _timed_asr(name: str, coro) -> str:
+    s = time.monotonic()
+    try:
+        t = await coro
+        log.info("asr [%s] ok %dms text=%r", name, int((time.monotonic() - s) * 1000), t[:32])
+        return t
+    except Exception as e:
+        log.info("asr [%s] failed %dms: %s: %s", name, int((time.monotonic() - s) * 1000), type(e).__name__, e)
+        raise
+
+
+def _asr_coro(engine: str, wav_bytes: bytes, cfg: Dict[str, Any]):
+    if engine == "doubao":
+        return asr_doubao(wav_bytes, cfg)
+    if engine == "doubao_ime":
+        return asr_doubao_ime(wav_bytes, cfg)
+    if engine == "doubao_web":
+        return asr_doubao_web(wav_bytes, cfg)
+    if engine == "sf":
+        return asr_siliconflow(wav_bytes, cfg)
+    if engine == "xf":
+        return asr_xfyun(wav_bytes, cfg)
+    raise RuntimeError(f"unknown asr engine {engine}")
+
+
+async def run_asr_pipeline(wav_bytes: bytes, cfg: Dict[str, Any], force_engine: str = "") -> Tuple[str, str, str]:
+    """返回 (text, engine, status)；status in ('ok', 'no_speech', 'error')."""
+    chain = [force_engine] if force_engine else [e for e in cfg.get("asr_chain", []) if _has_asr_creds(e, cfg)]
+    if not chain:
+        return "", "", "no_engine"
+
+    require_cjk = bool(cfg.get("asr_require_cjk", True))
+    mode = str(cfg.get("asr_mode", "race")).lower()
+
+    if mode == "race" and len(chain) > 1 and not force_engine:
+        tasks = {
+            asyncio.ensure_future(_timed_asr(eng, _asr_coro(eng, wav_bytes, cfg))): eng
+            for eng in chain
+        }
+        pending = set(tasks)
+        saw_no_speech = False
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for t in done:
+                eng = tasks[t]
+                try:
+                    txt = t.result().strip()
+                except AsrNoSpeech:
+                    saw_no_speech = True
+                    continue
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    continue
+                if require_cjk and not re.search(r"[\u4e00-\u9fa5]", txt):
+                    saw_no_speech = True
+                    continue
+                for p in pending:
+                    p.cancel()
+                return txt, eng, "ok"
+        return "", "", ("no_speech" if saw_no_speech else "error")
+
+    saw_no_speech = False
+    for eng in chain:
+        if not _has_asr_creds(eng, cfg):
+            continue
+        try:
+            txt = (await _timed_asr(eng, _asr_coro(eng, wav_bytes, cfg))).strip()
+            if require_cjk and not re.search(r"[\u4e00-\u9fa5]", txt):
+                saw_no_speech = True
+                continue
+            return txt, eng, "ok"
+        except AsrNoSpeech:
+            saw_no_speech = True
+        except Exception:
+            continue
+    return "", "", ("no_speech" if saw_no_speech else "error")
+
+
+def tts_cache_key(engine: str, voice: str, text: str) -> str:
+    return hashlib.sha1(f"{engine}|{voice}|{text}".encode("utf-8")).hexdigest()
+
+
+def tts_cache_get(key: str) -> Optional[bytes]:
+    v = _TTS_SENT_CACHE.get(key)
+    if v is not None:
+        _TTS_SENT_CACHE[key] = (time.monotonic(), v[1])
+        return v[1]
+    return None
+
+
+def tts_cache_put(key: str, data: bytes) -> None:
+    if len(_TTS_SENT_CACHE) >= _TTS_SENT_CACHE_MAX:
+        oldest = min(_TTS_SENT_CACHE, key=lambda k: _TTS_SENT_CACHE[k][0])
+        _TTS_SENT_CACHE.pop(oldest, None)
+    _TTS_SENT_CACHE[key] = (time.monotonic(), data)
+
+
+def primary_voice_for_tts(engine: str, cfg: Dict[str, Any], voice_override: str = "") -> str:
+    if voice_override:
+        return voice_override
+    if engine == "doubao":
+        toks = split_tokens(cfg.get("doubao_voice"))
+        return toks[0] if toks else "zh_female_vv_uranus_bigtts"
+    if engine == "doubao_web":
+        toks = split_tokens(cfg.get("doubao_web_tts_voice"))
+        return toks[0] if toks else "zh_female_taozi_conversation_v4_wvae_bigtts"
+    if engine == "xf":
+        toks = split_tokens(cfg.get("xf_voice"))
+        return toks[0] if toks else "xiaoyan"
+    toks = split_tokens(cfg.get("edge_voice"))
+    return toks[0] if toks else "zh-CN-XiaoxiaoNeural"
+
+
+async def run_tts_pipeline(text: str, cfg: Dict[str, Any],
+                           force_engine: str = "", voice_override: str = "") -> Tuple[Optional[bytes], str]:
+    """按 tts_chain 优先级依次尝试（或指定单引擎测试），命中句缓存即零延迟返回。"""
+    alias = {"xfyun": "xf", "edge_tts": "edge", "doubao_say": "doubao_web", "doubao_tts_web": "doubao_web"}
+    fe = alias.get(force_engine.strip().lower(), force_engine.strip().lower()) if force_engine else ""
+    if fe and fe in ("doubao", "doubao_web", "edge", "xf"):
+        chain = [fe]
+    else:
+        chain = [e for e in cfg.get("tts_chain", []) if _has_tts_creds(e, cfg)]
+        if "edge" not in chain:
+            chain.append("edge")
+
+    for eng in chain:
+        if not _has_tts_creds(eng, cfg):
+            continue
+        pvoice = primary_voice_for_tts(eng, cfg, voice_override)
+        if eng == "doubao_web":
+            ckey = tts_cache_key(
+                eng,
+                f"{pvoice}|{cfg.get('doubao_web_tts_format','mp3')}|{cfg.get('doubao_web_tts_speed',0.0)}|{cfg.get('doubao_web_tts_pitch',0.0)}",
+                text,
+            )
+        else:
+            ckey = tts_cache_key(eng, pvoice, text)
+        cached = tts_cache_get(ckey)
+        if cached is not None:
+            log.info("tts cache hit engine=%s %dB", eng, len(cached))
+            return cached, eng
+        t0 = time.monotonic()
+        try:
+            if eng == "doubao":
+                mp3 = await tts_doubao(text, cfg, voice_override)
+            elif eng == "doubao_web":
+                mp3 = await tts_doubao_web(text, cfg, voice_override)
+            elif eng == "xf":
+                mp3 = await tts_xfyun(text, cfg, voice_override)
+            else:
+                mp3 = await tts_edge(text, cfg, voice_override)
+            if mp3 and len(mp3) >= 64:
+                tts_cache_put(ckey, mp3)
+                log.info("tts ok engine=%s %dB %dms", eng, len(mp3), int((time.monotonic() - t0) * 1000))
+                return mp3, eng
+        except Exception as e:
+            log.warning("tts [%s] failed %dms: %s", eng, int((time.monotonic() - t0) * 1000), e)
+    return None, ""

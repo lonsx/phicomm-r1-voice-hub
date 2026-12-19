@@ -1,7 +1,8 @@
 services:
   kuwo-api:
-    build: ./service
-    image: r1-kuwo-api:local
+    # 默认直接拉取在线多架构镜像；如需本地构建，取消下方 build 注释并执行 docker compose up -d --build
+    image: ghcr.io/lonsx/r1-kuwo-api:latest
+    # build: ./service
     container_name: r1-kuwo-api
     restart: unless-stopped
     ports:

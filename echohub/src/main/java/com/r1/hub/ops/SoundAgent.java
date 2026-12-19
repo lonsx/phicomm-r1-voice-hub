@@ -306,7 +306,9 @@ public final class SoundAgent {
             public JSONObject handle(String op, JSONObject args) {
                 Object fx = fx();
                 if (fx == null) return J.err("", "E_NO_SOUND", "音效模块不可用");
-                Ref.call(fx, "Set_Eq_Enable", Boolean.valueOf(args.optBoolean("on", true)));
+                boolean on = args.optBoolean("on", true);
+                Ref.call(fx, "Set_Eq_Enable", Boolean.valueOf(on));
+                ConfigAgent.set("sound.eq.enabled", Boolean.valueOf(on));
                 return J.ok("");
             }
         });

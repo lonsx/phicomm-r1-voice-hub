@@ -1,6 +1,7 @@
 FROM golang:1.25 AS builder
 
-ENV GOPROXY=https://goproxy.cn,direct \
+ARG GOPROXY=https://goproxy.cn,direct
+ENV GOPROXY=${GOPROXY} \
     CGO_ENABLED=0 \
     GOOS=linux
 
@@ -11,7 +12,10 @@ RUN git clone --depth 1 https://github.com/guohuiyuan/go-music-api.git . && \
 
 FROM alpine:latest
 
-RUN sed -i 's/dl-cdn.alpinelinux.org/mirrors.aliyun.com/g' /etc/apk/repositories && \
+ARG APK_MIRROR=mirrors.aliyun.com
+RUN if [ "${APK_MIRROR}" != "dl-cdn.alpinelinux.org" ]; then \
+      sed -i "s/dl-cdn.alpinelinux.org/${APK_MIRROR}/g" /etc/apk/repositories; \
+    fi && \
     apk --no-cache add ca-certificates tzdata && \
     adduser -D -s /bin/sh appuser
 

@@ -483,6 +483,12 @@ function makeBackend(cfg, opts) {
         data: {
           enabled: !!cfg['gw.enabled'],
           gw_mode: cfg['gw.mode'] || 'direct_ai',
+          gw_url: cfg['gw.url'] || '',
+          gw_protocol: cfg['gw.gatewayFormat'] || 'auto',
+          gw_api_key: cfg['gw.gatewayApiKey'] || '',
+          gw_openai_asr_model: cfg['gw.gatewayAsrModel'] || 'whisper-1',
+          gw_tts_model: cfg['gw.gatewayTtsModel'] || 'tts-1',
+          gw_tts_voice: cfg['gw.gatewayTtsVoice'] || 'alloy',
           asr_chain: cfg['gw.asr_chain'] || '',
           tts_chain: cfg['gw.tts_chain'] || '',
           engine_ok: true
@@ -491,16 +497,23 @@ function makeBackend(cfg, opts) {
     }
     if (op === 'gateway.set') {
       if (args.gw_mode) cfg['gw.mode'] = args.gw_mode;
+      if (args.gw_url != null) cfg['gw.url'] = args.gw_url;
+      if (args.gw_protocol != null) cfg['gw.gatewayFormat'] = args.gw_protocol;
+      if (args.gw_api_key != null) cfg['gw.gatewayApiKey'] = args.gw_api_key;
       if (args.asr_chain != null) cfg['gw.asr_chain'] = args.asr_chain;
       if (args.tts_chain != null) cfg['gw.tts_chain'] = args.tts_chain;
       return {
         ok: true,
         data: {
           gw_mode: cfg['gw.mode'] || 'direct_ai',
+          gw_url: cfg['gw.url'] || '',
           asr_chain: cfg['gw.asr_chain'] || '',
           tts_chain: cfg['gw.tts_chain'] || ''
         }
       };
+    }
+    if (op === 'gateway.ping') {
+      return { ok: true, data: { reachable: true, protocol: args.gw_protocol || 'auto', latencyMs: 12, note: 'mock gateway ok' } };
     }
     if (op === 'gateway.toggle') {
       if (args.gw_mode) cfg['gw.mode'] = args.gw_mode;
@@ -1004,8 +1017,13 @@ function caseSettingsEnhanced() {
   ok((body.textContent || '').indexOf('设备信息') >= 0, '设备维护页含设备信息卡');
 
   const srcJs = fs.readFileSync(path.join(WEB, 'app.js'), 'utf8');
+  const srcCss = fs.readFileSync(path.join(WEB, 'app.css'), 'utf8');
   ok(srcJs.indexOf('R1 手机控制端 App') >= 0, 'WebUI 支持识别手机 App 客户端显示');
   ok(srcJs.indexOf('embedApp') >= 0, 'WebUI 支持嵌 App 隐藏重复顶栏');
+  ok(srcCss.indexOf('rotate(-18deg)') >= 0
+    && srcCss.indexOf('.disc-wrap.playing .tonearm') >= 0
+    && srcCss.indexOf('top: 26px') < 0,
+    '唱片指针默认向外摆开(-18deg)，播放时向内落针(26deg)而非上飘');
 }
 
 function caseMoreFeaturesSheet() {
@@ -1155,15 +1173,28 @@ function caseUiFixesAndAdb() {
 
   const gwCard = ctx.document.getElementById('gwCard');
   const gwUrlIn = ctx.document.getElementById('gw-url');
+  const gwProtoSel = ctx.document.getElementById('gw-protocol');
   const gwOnCb = ctx.document.getElementById('gwOn');
   const asrSfCb = ctx.document.getElementById('asrChainList-sf_direct');
+  const asrGwCb = ctx.document.getElementById('asrChainList-gw');
   const ttsEdgeCb = ctx.document.getElementById('ttsChainList-edge');
+  const ttsGwCb = ctx.document.getElementById('ttsChainList-gw');
   const bSpkSet = ctx.document.getElementById('btnSpeakerSet');
   const crSel = ctx.document.getElementById('chat-rounds');
-  ok(!!gwCard && !gwUrlIn && !!gwOnCb && !!asrSfCb && !!ttsEdgeCb && !!crSel,
-    '语音页已去除网关容器地址设置项，保留 ASR/TTS 主备列表与对话轮数');
+  ok(!!gwCard && !!gwUrlIn && !!gwProtoSel && !!gwOnCb && !!asrSfCb && !!asrGwCb && !!ttsEdgeCb && !!ttsGwCb && !!crSel,
+    '语音页支持重新配置网关地址与协议，并保留原生直连与网关 ASR/TTS 主备列表');
   eq(asrSfCb.disabled, false, '直连硅基流动默认即可用无需容器地址');
   eq(ttsEdgeCb.disabled, false, '微软 Edge-TTS 默认即可用无需容器地址');
+  eq(asrGwCb.disabled, true, '网关 URL 留空时默认锁定 ASR 网关项');
+  eq(ttsGwCb.disabled, true, '网关 URL 留空时默认锁定 TTS 网关项');
+
+  gwUrlIn.value = 'http://192.168.1.10:8899';
+  if (gwUrlIn.oninput) gwUrlIn.oninput();
+  eq(ctx.document.getElementById('asrChainList-gw').disabled, false, '填写网关 URL 后立即解锁 ASR 网关项');
+  eq(ctx.document.getElementById('ttsChainList-gw').disabled, false, '填写网关 URL 后立即解锁 TTS 网关项');
+  gwUrlIn.value = '';
+  if (gwUrlIn.oninput) gwUrlIn.oninput();
+  eq(ctx.document.getElementById('asrChainList-gw').disabled, true, '清空网关 URL 后重新锁定 ASR 网关项');
 
   const edgeSel = ctx.document.getElementById('edge-voice');
   const edgeBkSel = ctx.document.getElementById('edge-voice-backup');
@@ -1343,9 +1374,26 @@ function caseAlarmVolumePlacement() {
 
   const ctxLight = boot({});
   openMenuItem(ctxLight, '灯光');
-  const lightTxt = ctxLight.document.getElementById('subBody').textContent || '';
+  const lightSubBody = ctxLight.document.getElementById('subBody');
+  const lightTxt = lightSubBody.textContent || '';
   ok(lightTxt.indexOf('纯夜灯模式') >= 0, '灯光页正常渲染纯夜灯卡片');
   ok(lightTxt.indexOf('独立闹钟音量') < 0, '灯光页不再乱入独立闹钟音量卡片');
+  const directBtns = (lightSubBody.children || []).filter(ch => ch.tagName === 'BUTTON');
+  eq(directBtns.length, 0, '灯光页不存在卡片外游离的应用按钮');
+  const lightCards = (lightSubBody.children || []).filter(ch => (ch.className || '').indexOf('card') >= 0);
+  ok(lightCards.length === 3, '灯光页包含 基础控制 / 音乐灯效与颜色 / 纯夜灯模式 三张卡片');
+  const musicApplyBtn = lightCards[1] && lightCards[1].querySelectorAll('button').find(btn => (btn.textContent || '').indexOf('保存并应用音乐灯效') >= 0);
+  const nightApplyBtn = lightCards[2] && lightCards[2].querySelectorAll('button').find(btn => (btn.textContent || '').indexOf('保存并应用夜灯参数') >= 0);
+  ok(!!musicApplyBtn && (musicApplyBtn.className || '').indexOf('block') >= 0, '音乐灯效按钮位于音乐灯效卡片内部且明确作用范围');
+  ok(!!nightApplyBtn && (nightApplyBtn.className || '').indexOf('block') >= 0, '夜灯参数按钮位于纯夜灯卡片内部且与上方样式统一');
+  if (musicApplyBtn) {
+    ctxLight.backend.ops.length = 0;
+    musicApplyBtn.click();
+    ctxLight.sandbox.__flush();
+    ok(ctxLight.backend.ops.indexOf('light.effect') >= 0, '点击保存并应用音乐灯效下发 light.effect');
+    ok(ctxLight.backend.ops.indexOf('light.scale') < 0, '点击保存并应用音乐灯效不越权重复下发基础卡片的 light.scale');
+    ok(ctxLight.backend.ops.indexOf('light.night.set') < 0, '点击保存并应用音乐灯效不影响纯夜灯参数');
+  }
 
   const ctxInfo = boot({});
   openMenuItem(ctxInfo, '关于');

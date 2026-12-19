@@ -21,6 +21,7 @@ import java.util.UUID;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
 
@@ -381,7 +382,7 @@ final class DoubaoClient {
         private volatile String latestText = "";
         private volatile String errorMsg = "";
         private volatile boolean finalPacketAcked = false;
-        private volatile long finalDurationMs = 0L;
+        private final AtomicLong finalDurationMs = new AtomicLong(0L);
         private final ByteArrayOutputStream capturedMono = new ByteArrayOutputStream(65536);
 
         private StreamingSession(String appId, String token, String resourceId,
@@ -463,106 +464,42 @@ final class DoubaoClient {
             }
         }
 
-        private void streamLivePcmFile(WsClient client) throws Exception {
-            File activeFile = null;
-            long readOffset = 0L;
-            long firstDataAtMs = 0L;
-            int detectedChannels = 0;
-            int bestChannel = 0;
-            ByteArrayOutputStream pendingRaw = new ByteArrayOutputStream(32768);
-            ByteArrayOutputStream pendingMono = new ByteArrayOutputStream(16384);
-            boolean lastSent = false;
-
-            while (!aborted.get()) {
-                boolean stopped = stopSignaled.get();
-                if (activeFile == null) {
-                    activeFile = findGrowingPcmFile(recordDir, preSnapshot, startMs);
-                }
-
-                boolean readAny = false;
-                if (activeFile != null && activeFile.exists()) {
-                    long len = activeFile.length();
-                    if (len > readOffset) {
-                        byte[] delta = readRange(activeFile, readOffset, (int) Math.min(262144L, len - readOffset));
-                        if (delta.length > 0) {
-                            if (firstDataAtMs == 0L) firstDataAtMs = System.currentTimeMillis();
-                            readOffset += delta.length;
-                            pendingRaw.write(delta);
-                            readAny = true;
-                        }
-                    }
-                }
-
-                // 通道探测：拿到足够时长样本后锁定最佳声道（1/2/4 麦）
-                if (detectedChannels == 0 && pendingRaw.size() > 0) {
-                    long elapsed = stopped
-                            ? Math.max(400L, finalDurationMs > 0 ? finalDurationMs : (System.currentTimeMillis() - startMs))
-                            : (firstDataAtMs > 0L ? (System.currentTimeMillis() - firstDataAtMs) : 0L);
-                    if ((elapsed >= 380L && pendingRaw.size() >= 12800) || (stopped && pendingRaw.size() >= 200)) {
-                        long totalBytes = Math.max(readOffset, pendingRaw.size());
-                        long bytesPerSec = (totalBytes * 1000L) / Math.max(350L, elapsed);
-                        if (bytesPerSec < 48000L) {
-                            detectedChannels = 1;
-                            bestChannel = 0;
-                        } else {
-                            detectedChannels = bytesPerSec >= 80000L ? 4 : 2;
-                            bestChannel = pickBestChannelIndex(pendingRaw.toByteArray(), detectedChannels);
-                        }
-                        L.i("[doubao] 流式声道锁定: channels=" + detectedChannels
-                                + " bestCh=" + bestChannel + " bps=" + bytesPerSec);
-                    }
-                }
-
-                // 从 pendingRaw 抽取单声道并立即按 200ms 块发送
-                if (detectedChannels > 0 && pendingRaw.size() >= detectedChannels * 2) {
-                    byte[] rawBuf = pendingRaw.toByteArray();
-                    int frameBytes = detectedChannels * 2;
-                    int completeFrames = rawBuf.length / frameBytes;
-                    int consumeBytes = completeFrames * frameBytes;
-                    byte[] monoSlice = extractSingleChannel(rawBuf, completeFrames, detectedChannels, bestChannel);
-                    pendingRaw.reset();
-                    if (rawBuf.length > consumeBytes) {
-                        pendingRaw.write(rawBuf, consumeBytes, rawBuf.length - consumeBytes);
-                    }
-                    if (monoSlice.length > 0) {
-                        capturedMono.write(monoSlice);
-                        pendingMono.write(monoSlice);
-                    }
-                    while (!aborted.get() && pendingMono.size() >= CHUNK_MONO_BYTES + (stopped ? 0 : 1)) {
-                        byte[] all = pendingMono.toByteArray();
-                        byte[] pkt = new byte[CHUNK_MONO_BYTES];
-                        System.arraycopy(all, 0, pkt, 0, CHUNK_MONO_BYTES);
-                        pendingMono.reset();
-                        pendingMono.write(all, CHUNK_MONO_BYTES, all.length - CHUNK_MONO_BYTES);
-                        client.sendBinary(encodeClientFrame(
-                                MSG_AUDIO_ONLY_REQ, FLAG_NONE, SER_RAW, COMP_GZIP, pkt));
-                    }
-                }
-
-                if (stopped) {
-                    // 等最后一批文件落盘（最多 80ms）后发尾帧
-                    if (!readAny) {
-                        if (pendingMono.size() > 0) {
-                            byte[] tail = pendingMono.toByteArray();
-                            pendingMono.reset();
+        private void streamLivePcmFile(final WsClient client) throws Exception {
+            final boolean[] lastSent = new boolean[]{false};
+            LivePcmTailer.tailLoop(
+                    recordDir,
+                    preSnapshot,
+                    startMs,
+                    CHUNK_MONO_BYTES,
+                    aborted,
+                    stopSignaled,
+                    finalDurationMs,
+                    capturedMono,
+                    new LivePcmTailer.ChunkConsumer() {
+                        @Override
+                        public void onChunk(byte[] pkt) throws Exception {
                             client.sendBinary(encodeClientFrame(
-                                    MSG_AUDIO_ONLY_REQ, FLAG_LAST_NO_SEQ, SER_RAW, COMP_GZIP, tail));
-                            lastSent = true;
-                        } else if (!lastSent) {
-                            client.sendBinary(encodeClientFrame(
-                                    MSG_AUDIO_ONLY_REQ, FLAG_LAST_NO_SEQ, SER_RAW, COMP_NONE, new byte[0]));
-                            lastSent = true;
+                                    MSG_AUDIO_ONLY_REQ, FLAG_NONE, SER_RAW, COMP_GZIP, pkt));
                         }
-                        break;
-                    }
-                }
 
-                Thread.sleep(stopped ? 25L : 45L);
-            }
+                        @Override
+                        public void onTail(byte[] tail) throws Exception {
+                            if (lastSent[0]) return;
+                            if (tail != null && tail.length > 0) {
+                                client.sendBinary(encodeClientFrame(
+                                        MSG_AUDIO_ONLY_REQ, FLAG_LAST_NO_SEQ, SER_RAW, COMP_GZIP, tail));
+                            } else {
+                                client.sendBinary(encodeClientFrame(
+                                        MSG_AUDIO_ONLY_REQ, FLAG_LAST_NO_SEQ, SER_RAW, COMP_NONE, new byte[0]));
+                            }
+                            lastSent[0] = true;
+                        }
+                    },
+                    "[doubao]");
         }
 
         void signalStop(long durationMs) {
-            finalDurationMs = Math.max(400L, durationMs);
+            finalDurationMs.set(Math.max(400L, durationMs));
             stopSignaled.set(true);
         }
 
@@ -596,37 +533,7 @@ final class DoubaoClient {
     }
 
     static Map<String, Long> snapshotPcmFiles(File dir) {
-        Map<String, Long> map = new LinkedHashMap<String, Long>();
-        if (dir == null || !dir.isDirectory()) return map;
-        File[] fs = dir.listFiles();
-        if (fs == null) return map;
-        for (int i = 0; i < fs.length; i++) {
-            File f = fs[i];
-            if (f.isFile() && f.getName().endsWith(".pcm")) {
-                map.put(f.getName(), Long.valueOf(f.lastModified() ^ (f.length() << 20)));
-            }
-        }
-        return map;
-    }
-
-    private static File findGrowingPcmFile(File dir, Map<String, Long> snapshot, long startMs) {
-        if (dir == null || !dir.isDirectory()) return null;
-        File[] fs = dir.listFiles();
-        if (fs == null) return null;
-        File best = null;
-        for (int i = 0; i < fs.length; i++) {
-            File f = fs[i];
-            if (!f.isFile() || !f.getName().endsWith(".pcm")) continue;
-            long sig = f.lastModified() ^ (f.length() << 20);
-            Long prev = snapshot.get(f.getName());
-            if ((prev == null || prev.longValue() != sig || f.lastModified() >= startMs - 500L)
-                    && f.length() > 0) {
-                if (best == null || f.lastModified() > best.lastModified()) {
-                    best = f;
-                }
-            }
-        }
-        return best;
+        return LivePcmTailer.snapshotPcmFiles(dir);
     }
 
     // ==================== 豆包 V3 单向流式 TTS ====================
@@ -698,13 +605,16 @@ final class DoubaoClient {
         try {
             if (code < 200 || code >= 300) {
                 String errBody = is == null ? "" : new String(readStreamBytes(is), "UTF-8");
+                conn.disconnect();
                 throw new IOException("HTTP " + code + (errBody.isEmpty() ? "" : ": " + errBody));
             }
             if (is == null) throw new IOException("豆包 TTS 空响应");
             return parseV3TtsNdjson(is);
+        } catch (IOException e) {
+            conn.disconnect();
+            throw e;
         } finally {
             if (is != null) try { is.close(); } catch (Throwable ignore) { }
-            conn.disconnect();
         }
     }
 
@@ -784,7 +694,9 @@ final class DoubaoClient {
         return hdr;
     }
 
-    private static boolean shouldFallbackAsrResource(String lowMsg) {
+    static boolean shouldFallbackAsrResource(String rawMsg) {
+        if (rawMsg == null || rawMsg.isEmpty()) return false;
+        String lowMsg = rawMsg.toLowerCase(Locale.ROOT);
         return lowMsg.contains("resource") || lowMsg.contains("permission")
                 || lowMsg.contains("auth") || lowMsg.contains("403")
                 || lowMsg.contains("not found") || lowMsg.contains("450000");
@@ -821,12 +733,15 @@ final class DoubaoClient {
         try {
             byte[] resp = is == null ? new byte[0] : readStreamBytes(is);
             if (code < 200 || code >= 300) {
+                conn.disconnect();
                 throw new IOException("HTTP " + code + ": " + new String(resp, "UTF-8"));
             }
             return resp;
+        } catch (IOException e) {
+            conn.disconnect();
+            throw e;
         } finally {
             if (is != null) try { is.close(); } catch (Throwable ignore) { }
-            conn.disconnect();
         }
     }
 
@@ -836,76 +751,6 @@ final class DoubaoClient {
         int n;
         while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
         return bos.toByteArray();
-    }
-
-    private static byte[] readRange(File f, long off, int len) throws IOException {
-        FileInputStream fis = new FileInputStream(f);
-        try {
-            long skipped = 0;
-            while (skipped < off) {
-                long s = fis.skip(off - skipped);
-                if (s <= 0) break;
-                skipped += s;
-            }
-            byte[] buf = new byte[len];
-            int total = 0;
-            while (total < len) {
-                int r = fis.read(buf, total, len - total);
-                if (r <= 0) break;
-                total += r;
-            }
-            if (total == len) return buf;
-            byte[] trim = new byte[total];
-            System.arraycopy(buf, 0, trim, 0, total);
-            return trim;
-        } finally {
-            fis.close();
-        }
-    }
-
-    private static int pickBestChannelIndex(byte[] raw, int channels) {
-        if (channels <= 1) return 0;
-        int frameBytes = channels * 2;
-        int frames = raw.length / frameBytes;
-        if (frames <= 0) return 0;
-        int bestCh = 0;
-        double bestRms = -1.0;
-        int step = Math.max(1, frames / 1000);
-        for (int ch = 0; ch < channels; ch++) {
-            double sum = 0.0;
-            int cnt = 0;
-            for (int i = 0; i < frames; i += step) {
-                int idx = i * frameBytes + ch * 2;
-                int lo = raw[idx] & 0xFF;
-                int hi = raw[idx + 1];
-                short s = (short) ((hi << 8) | lo);
-                sum += (double) s * (double) s;
-                cnt++;
-            }
-            double rms = cnt > 0 ? Math.sqrt(sum / cnt) : 0.0;
-            if (rms > bestRms) {
-                bestRms = rms;
-                bestCh = ch;
-            }
-        }
-        return bestCh;
-    }
-
-    private static byte[] extractSingleChannel(byte[] raw, int frames, int channels, int ch) {
-        if (frames <= 0) return new byte[0];
-        if (channels <= 1) {
-            byte[] out = new byte[frames * 2];
-            System.arraycopy(raw, 0, out, 0, out.length);
-            return out;
-        }
-        int frameBytes = channels * 2;
-        byte[] out = new byte[frames * 2];
-        for (int i = 0; i < frames; i++) {
-            int src = i * frameBytes + ch * 2;
-            out[i * 2] = raw[src];
-            out[i * 2 + 1] = raw[src + 1];
-        }
-        return out;
     }
 
     private static byte[] gzipCompress(byte[] data) throws IOException {

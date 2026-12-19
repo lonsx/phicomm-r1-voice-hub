@@ -75,9 +75,20 @@ r1-voice-hub/
 
 | 组件 | 版本 | 文件名 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.68` | `EchoService_MOD_v68.apk` | `7,264,427 B` | `e3a0ef8603374d7df533a54f636917d0` |
-| **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v30` | `Unisound_MOD_v30.apk` | `31,320,127 B` | `a7f293b611f9ba98a90baa9d2af60263` |
-| **R1Console**（Android 手机伴侣 APP） | `v1.5.10` | `R1Console_1.5.10.apk` | `139,422 B` | `ebef6ce81161820a51a9e286f8986a3c652` |
+| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.71` | `EchoService_MOD_v71.apk` | `7,284,063 B` | `4ca26f7a438d7c143cc23b34f6636a69` |
+| **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v32` | `Unisound_MOD_v32.apk` | `31,342,703 B` | `efba157c0951f0964487da0513ce2909` |
+| **R1Console**（Android 手机伴侣 APP） | `v1.5.10` | `R1Console_1.5.10.apk` | `139,422 B` | `ebef6ce81161820a51a9e48696a3c652` |
+
+### 在线 Docker 镜像（GitHub Actions 自动构建 · `amd64` + `arm64`）
+
+| 服务 | 在线镜像 | 默认端口 |
+| :--- | :--- | :--- |
+| **R1 语音网关**（5 路 ASR + 4 路 TTS + NLU + LLM + Web 后台） | `ghcr.io/lonsx/r1-gateway:latest` | `8090` |
+| **QQ 音乐服务**（基于 `L-1124/QQMusicApi`） | `ghcr.io/lonsx/r1-qq-api:latest` | `3300` |
+| **酷我音乐代理**（QQ/微信双扫码 + 高音质解析） | `ghcr.io/lonsx/r1-kuwo-api:latest` | `3301` |
+| **聚合音乐 API**（基于 `guohuiyuan/go-music-api`） | `ghcr.io/lonsx/r1-go-music-api:latest` | `3302` |
+
+> 完整部署命令、环境变量与本地源码构建说明见 [05 - 配套 Docker 服务部署指南](docs/05-配套Docker服务部署指南.md)。
 
 ---
 
@@ -105,6 +116,7 @@ r1-voice-hub/
 | **QQMusicApi** ([L-1124/QQMusicApi](https://github.com/L-1124/QQMusicApi)) | QQ 音乐官方协议级容器引擎（`zzc` 签名、QIMEI 设备指纹、QRC 解密、凭证自动刷新与 QQ/微信/App 扫码；[docker/r1-qq-api](docker/r1-qq-api/) 已切换为其核心驱动并保留 R1 兼容层） |
 | **Navidrome** ([navidrome/navidrome](https://github.com/navidrome/navidrome)) | NAS 私有无损曲库与 Subsonic 转流服务（对应 [docker/r1-navidrome](docker/r1-navidrome/)） |
 | **其他多源聚合参考** | [MoTeam-cn/Music-Api](https://github.com/MoTeam-cn/Music-Api)、[cdyUuu/kuwo-music-relay](https://github.com/cdyUuu/kuwo-music-relay)（酷我/多平台代理与流转设计参考） |
+| **豆包免费 ASR / TTS 生态参考** | [RayMorTwinkle/doubao-asr-free](https://github.com/RayMorTwinkle/doubao-asr-free)（豆包输入法免配置 Protobuf+Opus ASR）、[quanru/doubao-say](https://github.com/quanru/doubao-say)（豆包网页账号 PCM 流式 ASR）、[callmerio/doubao-tts](https://github.com/callmerio/doubao-tts) & [VanillaNahida/doubao-tts-webui](https://github.com/VanillaNahida/doubao-tts-webui)（豆包网页账号 TTS）、[LonePheasantWarrior/TalkifyTTS](https://github.com/LonePheasantWarrior/TalkifyTTS)（微软 TTS 中文音色目录参考） |
 
 ---
 

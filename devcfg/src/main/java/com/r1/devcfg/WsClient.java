@@ -335,6 +335,10 @@ final class WsClient {
                 }
                 SSLContext sc = SSLContext.getInstance("TLSv1.2");
                 sc.init(null, tms, null);
+                try {
+                    sc.getClientSessionContext().setSessionCacheSize(32);
+                    sc.getClientSessionContext().setSessionTimeout(3600);
+                } catch (Throwable ignore) { }
                 cachedFactory = sc.getSocketFactory();
                 return cachedFactory;
             } catch (Throwable ignore) {

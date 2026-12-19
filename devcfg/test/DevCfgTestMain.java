@@ -37,6 +37,7 @@ public final class DevCfgTestMain {
         checkGatewayDsp();
         checkIntentRouter();
         checkPlaybackWakeupSync();
+        checkLatencyAndDockerGateway();
         checkServer();
 
         System.out.println();
@@ -853,10 +854,110 @@ public final class DevCfgTestMain {
             eq("配置写入 doubao ASR/TTS 链顺序生效", "[doubao, sf_direct]|[doubao, edge, local]",
                     VoiceGateway.effectiveAsrChain().toString() + "|" + VoiceGateway.effectiveTtsChain().toString());
             eq("ai_stream 配置开关回显 false", false, VoiceGateway.readConfig(null).optBoolean("ai_stream", true));
+            eq("流式 TTS 失败回退跳过已失败在线引擎直接从 local 开始", 2,
+                    VoiceGateway.streamingFallbackStartIndex(VoiceGateway.effectiveTtsChain(), true));
+            eq("流式 TTS 无 local 时回退索引越过在线引擎直接兜底本地", 2,
+                    VoiceGateway.streamingFallbackStartIndex(java.util.Arrays.asList("doubao", "edge"), true));
+
+            org.json.JSONObject dbLegacyTts = new org.json.JSONObject();
+            dbLegacyTts.put("gw_enabled", true);
+            dbLegacyTts.put("gw_tts_chain", "");
+            dbLegacyTts.put("gw_tts_engine", "doubao");
+            VoiceGateway.writeConfig(null, dbLegacyTts);
+            eq("旧字段 gw_tts_engine=doubao 自动展开主备 TTS 链", "[doubao, edge, xf, local]",
+                    VoiceGateway.effectiveTtsChain().toString());
+
+            Object fakeCtx = FakeContext.create();
+            eq("在线 TTS 为首选时 shouldTakeOverStockPlayTts=true", true,
+                    VoiceGateway.shouldTakeOverStockPlayTts(fakeCtx));
+            VoiceGateway.writeConfig(fakeCtx, new org.json.JSONObject("{\"gw_tts_chain\":\"local,doubao\"}"));
+            eq("local 为首选时 shouldTakeOverStockPlayTts=false", false,
+                    VoiceGateway.shouldTakeOverStockPlayTts(fakeCtx));
+
+            VoiceGateway.markLocalTtsPassThroughForTest("本地兜底透传");
+            eq("consumeLocalTtsPassThrough 首次消费放行", true,
+                    VoiceGateway.consumeLocalTtsPassThrough("本地兜底透传"));
+            eq("consumeLocalTtsPassThrough 不可重复消费", false,
+                    VoiceGateway.consumeLocalTtsPassThrough("本地兜底透传"));
+
+            VoiceGateway.onFactoryWakeup(null, null, fakeCtx);
+            VoiceGateway.onFactoryTtsPlayingEnd(null, null);
+            Thread.sleep(30);
+            VoiceGateway.onFactoryRecordingStop();
+            eq("原厂 TTS 结束进入拾音至录音停止打点供备选 ASR 检测声道", true, VoiceGateway.lastRecordedDurationMs() >= 15L);
+
+            eq("Doubao 2.0 鉴权/资源报错触发 1.0 降级", true,
+                    DoubaoClient.shouldFallbackAsrResource("HTTP 403 resource permission denied"));
+            eq("Doubao 普通超时不触发 1.0 降级", false,
+                    DoubaoClient.shouldFallbackAsrResource("SocketTimeoutException"));
+
+            // AI 主备配置解析 & 阻塞模式主模型抛异常时自动故障转移到备模型
+            org.json.JSONObject bkDisCfg = new org.json.JSONObject(
+                    "{\"ai_backup_enabled\":false,\"ai_backup_base_url\":\"http://127.0.0.1:9999/v1\",\"ai_backup_model\":\"bk\"}");
+            eq("ai_backup_enabled=false 禁用备用模型", true,
+                    VoiceGateway.resolveAiBackupConfig(bkDisCfg, "http://127.0.0.1:8888/v1", "k1", "m1") == null);
+
+            org.json.JSONObject bkInheritCfg = new org.json.JSONObject(
+                    "{\"ai_backup_enabled\":true,\"ai_backup_base_url\":\"\",\"ai_backup_api_key\":\"\",\"ai_backup_model\":\"Qwen/Qwen3-8B\"}");
+            String[] resolvedBk = VoiceGateway.resolveAiBackupConfig(
+                    bkInheritCfg, "https://api.example.com/v1", "k-main", "deepseek-chat");
+            eq("备用地址/密钥留空时复用主模型配置并切换备用模型名",
+                    "https://api.example.com/v1|k-main|Qwen/Qwen3-8B",
+                    resolvedBk == null ? "null" : (resolvedBk[0] + "|" + resolvedBk[1] + "|" + resolvedBk[2]));
+
+            com.sun.net.httpserver.HttpServer aiMock = com.sun.net.httpserver.HttpServer.create(
+                    new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+            final int aiPort = aiMock.getAddress().getPort();
+            final java.util.List<String> seenModels = new java.util.ArrayList<String>();
+            aiMock.createContext("/v1/chat/completions", new com.sun.net.httpserver.HttpHandler() {
+                @Override
+                public void handle(com.sun.net.httpserver.HttpExchange ex) throws IOException {
+                    String body = readAll(ex.getRequestBody());
+                    String m;
+                    try {
+                        org.json.JSONObject req = new org.json.JSONObject(body);
+                        m = req.optString("model", "");
+                    } catch (org.json.JSONException je) {
+                        throw new IOException(je);
+                    }
+                    seenModels.add(m);
+                    if ("primary-bad".equals(m)) {
+                        byte[] err = "{\"error\":\"rate_limit\"}".getBytes("UTF-8");
+                        ex.sendResponseHeaders(429, err.length);
+                        ex.getResponseBody().write(err);
+                        ex.close();
+                        return;
+                    }
+                    byte[] ok = "{\"choices\":[{\"message\":{\"content\":\"备用模型已接管\"}}]}".getBytes("UTF-8");
+                    ex.sendResponseHeaders(200, ok.length);
+                    ex.getResponseBody().write(ok);
+                    ex.close();
+                }
+            });
+            aiMock.start();
+            try {
+                org.json.JSONObject wcVals = new org.json.JSONObject();
+                wcVals.put("ai_enabled", true);
+                wcVals.put("ai_base_url", "http://127.0.0.1:" + aiPort + "/v1");
+                wcVals.put("ai_api_key", "sk-main");
+                wcVals.put("ai_model", "primary-bad");
+                wcVals.put("ai_backup_enabled", true);
+                wcVals.put("ai_backup_base_url", "");
+                wcVals.put("ai_backup_api_key", "");
+                wcVals.put("ai_backup_model", "backup-ok");
+                WebConfigBridge.write(fakeCtx, wcVals);
+                java.util.concurrent.atomic.AtomicBoolean aiFailed = new java.util.concurrent.atomic.AtomicBoolean(false);
+                String aiReply = VoiceGateway.callDirectLlm(fakeCtx, "测试主备切换", aiFailed);
+                eq("阻塞模式主模型 429 自动故障转移到备用模型", "备用模型已接管", aiReply);
+                eq("阻塞模式先尝试主模型再尝试备模型", "[primary-bad, backup-ok]", seenModels.toString());
+            } finally {
+                aiMock.stop(0);
+            }
 
             org.json.JSONObject restoreOff = new org.json.JSONObject();
             restoreOff.put("gw_enabled", false);
             restoreOff.put("ai_stream", true);
+            restoreOff.put("ai_backup_enabled", false);
             restoreOff.put("gw_asr_chain", "");
             restoreOff.put("gw_tts_chain", "");
             VoiceGateway.writeConfig(null, restoreOff);
@@ -998,6 +1099,282 @@ public final class DevCfgTestMain {
         eq("VoiceGateway alarm_volume 同步", 55, AlarmBridge.getAlarmVolume());
         VoiceGateway.writeConfig(null, new JSONObject("{\"night_light_enabled\":false}"));
         eq("TopKeyController 非响铃单击放行", false, TopKeyController.onClick());
+    }
+
+    private static void checkLatencyAndDockerGateway() throws Exception {
+        // 1. LivePcmTailer 声道缓存、160ms 快速锁定与飘移重校准测试
+        LivePcmTailer.resetChannelCache();
+        eq("detectChannelCount 1ch", 1, LivePcmTailer.detectChannelCount(32000L, 1000L));
+        eq("detectChannelCount 2ch", 2, LivePcmTailer.detectChannelCount(64000L, 1000L));
+        eq("detectChannelCount 4ch", 4, LivePcmTailer.detectChannelCount(128000L, 1000L));
+
+        java.io.File tmpDir = java.nio.file.Files.createTempDirectory("r1-pcm-tailer-test").toFile();
+        try {
+            final java.io.File pcm1 = new java.io.File(tmpDir, "turn1.pcm");
+            java.io.FileOutputStream fos1 = new java.io.FileOutputStream(pcm1);
+            // 写入 4160 帧 4声道（33280B = 260ms 真实 4ch 16kHz 16-bit 语音数据），只在 ch2 写强信号
+            byte[] buf1 = new byte[4160 * 8];
+            for (int f = 0; f < 4160; f++) {
+                short s = (short) ((f % 32 < 16) ? 3000 : -3000);
+                int off = f * 8 + 2 * 2;
+                buf1[off] = (byte) (s & 0xFF);
+                buf1[off + 1] = (byte) ((s >>> 8) & 0xFF);
+            }
+            fos1.write(buf1);
+            fos1.close();
+
+            java.util.concurrent.atomic.AtomicBoolean aborted1 = new java.util.concurrent.atomic.AtomicBoolean(false);
+            java.util.concurrent.atomic.AtomicBoolean stop1 = new java.util.concurrent.atomic.AtomicBoolean(true);
+            java.util.concurrent.atomic.AtomicLong dur1 = new java.util.concurrent.atomic.AtomicLong(260L);
+            java.io.ByteArrayOutputStream cap1 = new java.io.ByteArrayOutputStream();
+            final java.io.ByteArrayOutputStream emitted1 = new java.io.ByteArrayOutputStream();
+            LivePcmTailer.tailLoop(
+                    tmpDir,
+                    new java.util.HashMap<String, Long>(),
+                    System.currentTimeMillis() - 100L,
+                    1280,
+                    aborted1,
+                    stop1,
+                    dur1,
+                    cap1,
+                    new LivePcmTailer.ChunkConsumer() {
+                        @Override
+                        public void onChunk(byte[] monoPcmChunk) {
+                            emitted1.write(monoPcmChunk, 0, monoPcmChunk.length);
+                        }
+
+                        @Override
+                        public void onTail(byte[] monoPcmTail) {
+                            if (monoPcmTail != null && monoPcmTail.length > 0) {
+                                emitted1.write(monoPcmTail, 0, monoPcmTail.length);
+                            }
+                        }
+                    },
+                    "[test-pcm1]");
+            eq("LivePcmTailer 轮1 提取 4ch ch2 单声道输出非空", true, emitted1.size() >= 1600);
+            eq("LivePcmTailer 轮1 缓存声道数=4", 4, LivePcmTailer.cachedChannels());
+            eq("LivePcmTailer 轮1 缓存最佳通道=2", 2, LivePcmTailer.cachedBestChannel());
+
+            // 轮2：直接命中缓存，零等待快速推流
+            java.util.Map<String, Long> snap2 = LivePcmTailer.snapshotPcmFiles(tmpDir);
+            final java.io.File pcm2 = new java.io.File(tmpDir, "turn2.pcm");
+            java.io.FileOutputStream fos2 = new java.io.FileOutputStream(pcm2);
+            fos2.write(buf1);
+            fos2.close();
+            java.util.concurrent.atomic.AtomicBoolean stop2 = new java.util.concurrent.atomic.AtomicBoolean(true);
+            java.util.concurrent.atomic.AtomicLong dur2 = new java.util.concurrent.atomic.AtomicLong(260L);
+            java.io.ByteArrayOutputStream cap2 = new java.io.ByteArrayOutputStream();
+            final java.io.ByteArrayOutputStream emitted2 = new java.io.ByteArrayOutputStream();
+            LivePcmTailer.tailLoop(
+                    tmpDir, snap2, System.currentTimeMillis() - 100L, 1280,
+                    new java.util.concurrent.atomic.AtomicBoolean(false), stop2, dur2, cap2,
+                    new LivePcmTailer.ChunkConsumer() {
+                        @Override
+                        public void onChunk(byte[] c) { emitted2.write(c, 0, c.length); }
+                        @Override
+                        public void onTail(byte[] t) { if (t != null) emitted2.write(t, 0, t.length); }
+                    },
+                    "[test-pcm2]");
+            eq("LivePcmTailer 轮2 命中缓存秒锁出流", true, emitted2.size() == emitted1.size());
+            LivePcmTailer.resetChannelCache();
+        } finally {
+            java.io.File[] fs = tmpDir.listFiles();
+            if (fs != null) {
+                for (int i = 0; i < fs.length; i++) fs[i].delete();
+            }
+            tmpDir.delete();
+        }
+
+        // 2. XunfeiClient 流式帧构造与结果结构测试
+        String f0 = XunfeiClient.buildIatFrame("xf_app_1", 0, new byte[]{1, 2, 3, 4});
+        JSONObject j0 = new JSONObject(f0);
+        eq("XunfeiClient 首帧 status=0 & app_id 正确", "0:xf_app_1",
+                j0.getJSONObject("data").optInt("status") + ":" + j0.getJSONObject("common").optString("app_id"));
+        String f2 = XunfeiClient.buildIatFrame("xf_app_1", 2, new byte[0]);
+        eq("XunfeiClient 尾帧 status=2", 2, new JSONObject(f2).getJSONObject("data").optInt("status"));
+        XunfeiClient.StreamingResult xsr = new XunfeiClient.StreamingResult("今天天气", new byte[]{9, 8}, "");
+        eq("XunfeiClient StreamingResult 字段可读", "今天天气:2:", xsr.text + ":" + xsr.monoPcm.length + ":" + xsr.error);
+
+        // 3. Docker R1 语音网关 + OpenAI 兼容网关本地真 HTTP 联测
+        com.sun.net.httpserver.HttpServer gwSrv = com.sun.net.httpserver.HttpServer.create(
+                new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        final int gwPort = gwSrv.getAddress().getPort();
+        final byte[] fakeMp3 = new byte[128];
+        fakeMp3[0] = 'I'; fakeMp3[1] = 'D'; fakeMp3[2] = '3';
+
+        gwSrv.createContext("/r1/health", new com.sun.net.httpserver.HttpHandler() {
+            @Override
+            public void handle(com.sun.net.httpserver.HttpExchange ex) throws IOException {
+                byte[] b = "{\"sf_asr\":true,\"ack_cached\":3}".getBytes("UTF-8");
+                ex.getResponseHeaders().add("Content-Type", "application/json");
+                ex.sendResponseHeaders(200, b.length);
+                ex.getResponseBody().write(b);
+                ex.close();
+            }
+        });
+        gwSrv.createContext("/r1/asr", new com.sun.net.httpserver.HttpHandler() {
+            @Override
+            public void handle(com.sun.net.httpserver.HttpExchange ex) throws IOException {
+                readAll(ex.getRequestBody());
+                byte[] b = "{\"text\":\"R1网关识别结果\",\"engine\":\"sf\"}".getBytes("UTF-8");
+                ex.getResponseHeaders().add("Content-Type", "application/json");
+                ex.sendResponseHeaders(200, b.length);
+                ex.getResponseBody().write(b);
+                ex.close();
+            }
+        });
+        gwSrv.createContext("/r1/tts", new com.sun.net.httpserver.HttpHandler() {
+            @Override
+            public void handle(com.sun.net.httpserver.HttpExchange ex) throws IOException {
+                readAll(ex.getRequestBody());
+                ex.getResponseHeaders().add("Content-Type", "audio/mpeg");
+                ex.sendResponseHeaders(200, fakeMp3.length);
+                ex.getResponseBody().write(fakeMp3);
+                ex.close();
+            }
+        });
+        gwSrv.createContext("/oai/v1/models", new com.sun.net.httpserver.HttpHandler() {
+            @Override
+            public void handle(com.sun.net.httpserver.HttpExchange ex) throws IOException {
+                String auth = String.valueOf(ex.getRequestHeaders().getFirst("Authorization"));
+                if (!"Bearer sk-gw-test".equals(auth)) {
+                    byte[] eb = "{\"error\":\"unauth\"}".getBytes("UTF-8");
+                    ex.sendResponseHeaders(401, eb.length);
+                    ex.getResponseBody().write(eb);
+                    ex.close();
+                    return;
+                }
+                byte[] b = "{\"data\":[{\"id\":\"whisper-1\"}]}".getBytes("UTF-8");
+                ex.getResponseHeaders().add("Content-Type", "application/json");
+                ex.sendResponseHeaders(200, b.length);
+                ex.getResponseBody().write(b);
+                ex.close();
+            }
+        });
+        gwSrv.createContext("/oai/v1/audio/transcriptions", new com.sun.net.httpserver.HttpHandler() {
+            @Override
+            public void handle(com.sun.net.httpserver.HttpExchange ex) throws IOException {
+                String reqBody = readAll(ex.getRequestBody());
+                String auth = String.valueOf(ex.getRequestHeaders().getFirst("Authorization"));
+                boolean ok = "Bearer sk-gw-test".equals(auth) && reqBody.contains("whisper-1");
+                byte[] b = (ok ? "{\"text\":\"OpenAI兼容识别成功\"}" : "{\"text\":\"\"}").getBytes("UTF-8");
+                ex.getResponseHeaders().add("Content-Type", "application/json");
+                ex.sendResponseHeaders(200, b.length);
+                ex.getResponseBody().write(b);
+                ex.close();
+            }
+        });
+        gwSrv.createContext("/oai/v1/audio/speech", new com.sun.net.httpserver.HttpHandler() {
+            @Override
+            public void handle(com.sun.net.httpserver.HttpExchange ex) throws IOException {
+                String reqBody = readAll(ex.getRequestBody());
+                String auth = String.valueOf(ex.getRequestHeaders().getFirst("Authorization"));
+                if (!"Bearer sk-gw-test".equals(auth) || !reqBody.contains("\"voice\":\"nova\"")) {
+                    ex.sendResponseHeaders(400, -1);
+                    ex.close();
+                    return;
+                }
+                ex.getResponseHeaders().add("Content-Type", "audio/mpeg");
+                ex.sendResponseHeaders(200, fakeMp3.length);
+                ex.getResponseBody().write(fakeMp3);
+                ex.close();
+            }
+        });
+        gwSrv.createContext("/oai-compat/health", new com.sun.net.httpserver.HttpHandler() {
+            @Override
+            public void handle(com.sun.net.httpserver.HttpExchange ex) throws IOException {
+                ex.sendResponseHeaders(404, -1);
+                ex.close();
+            }
+        });
+        gwSrv.start();
+        try {
+            String r1Url = "http://127.0.0.1:" + gwPort + "/r1";
+            String oaiUrl = "http://127.0.0.1:" + gwPort + "/oai/v1";
+            String probeUrl = "http://127.0.0.1:" + gwPort + "/oai-compat";
+
+            JSONObject gwCfg = new JSONObject();
+            gwCfg.put("gw_url", r1Url);
+            gwCfg.put("gw_protocol", "auto");
+            gwCfg.put("gw_api_key", "sk-gw-test");
+            gwCfg.put("gw_openai_asr_model", "whisper-1");
+            gwCfg.put("gw_tts_model", "tts-1");
+            gwCfg.put("gw_tts_voice", "nova");
+            gwCfg.put("gw_llm_route", "gateway");
+            gwCfg.put("gw_asr_chain", "gw,sf_direct");
+            gwCfg.put("gw_tts_chain", "gw,edge,local");
+            VoiceGateway.writeConfig(null, gwCfg);
+
+            JSONObject readBack = VoiceGateway.readConfig(null);
+            eq("VoiceGateway readConfig 保留 gw_url", r1Url, readBack.optString("gw_url"));
+            eq("VoiceGateway readConfig 保留 gw_llm_route", "gateway", readBack.optString("gw_llm_route"));
+            eq("VoiceGateway readConfig 保留 gw_tts_voice", "nova", readBack.optString("gw_tts_voice"));
+
+            JSONObject pingR1 = VoiceGateway.testGateway(null, new JSONObject("{\"url\":\"" + r1Url + "\"}"));
+            eq("testGateway 自动识别 R1 Docker 网关", "true:r1_gateway",
+                    pingR1.optBoolean("ok") + ":" + pingR1.getJSONObject("data").optString("protocol"));
+
+            JSONObject pingOai = VoiceGateway.testGateway(null, new JSONObject(
+                    "{\"url\":\"" + oaiUrl + "\",\"gw_api_key\":\"sk-gw-test\"}"));
+            eq("testGateway 自动识别 OpenAI 兼容网关", "true:openai",
+                    pingOai.optBoolean("ok") + ":" + pingOai.getJSONObject("data").optString("protocol"));
+
+            eq("detectGatewayProtocol /health 404 推断 openai", "openai",
+                    VoiceGateway.detectGatewayProtocol(probeUrl));
+
+            byte[] dummyWav = new byte[]{82, 73, 70, 70, 36, 0, 0, 0, 87, 65, 86, 69, 102, 109, 116, 32};
+            eq("R1 Docker 网关 /asr 识别返回", "R1网关识别结果",
+                    VoiceGateway.transcribeViaGatewayChain(null, dummyWav, new boolean[1]));
+            byte[] r1Audio = VoiceGateway.synthesizeViaGatewaySingle(null, r1Url, "auto", "", "tts-1", "测试", "zh-CN-XiaoxiaoNeural", 3000);
+            eq("R1 Docker 网关 /tts 合成返回 MP3", 128, r1Audio == null ? -1 : r1Audio.length);
+
+            JSONObject oaiCfg = new JSONObject();
+            oaiCfg.put("gw_url", oaiUrl);
+            VoiceGateway.writeConfig(null, oaiCfg);
+            eq("OpenAI 兼容网关 /v1/audio/transcriptions 识别返回", "OpenAI兼容识别成功",
+                    VoiceGateway.transcribeViaGatewayChain(null, dummyWav, new boolean[1]));
+            byte[] oaiAudio = VoiceGateway.synthesizeViaGatewaySingle(null, oaiUrl, "auto", "sk-gw-test", "tts-1", "你好", "nova", 3000);
+            eq("OpenAI 兼容网关 /v1/audio/speech 合成返回 MP3", 128, oaiAudio == null ? -1 : oaiAudio.length);
+
+            // 验证网关全量 NLU /nlu 返回映射覆盖 HUB_OP / LIGHT / ALARM_ADD / SLEEP_TIMER / BOOK / MUSIC / WEATHER
+            IntentRouter.Decision dHub = VoiceGateway.decisionFromGatewayJson(
+                    new JSONObject("{\"route\":\"HUB_OP\",\"type\":\"hub_op\",\"action\":\"music.play.artist\",\"args\":{\"artist\":\"周杰伦\",\"count\":5}}"),
+                    "放5首周杰伦");
+            eq("decisionFromGatewayJson HUB_OP", "HUB_OP:music.play.artist:周杰伦",
+                    dHub.route + ":" + dHub.action + ":" + dHub.args.optString("artist"));
+            IntentRouter.Decision dLight = VoiceGateway.decisionFromGatewayJson(
+                    new JSONObject("{\"route\":\"LIGHT\",\"type\":\"light\",\"action\":\"light.night.set\",\"args\":{\"enabled\":true,\"part\":\"bottom\"}}"),
+                    "开夜灯");
+            eq("decisionFromGatewayJson LIGHT", "LIGHT:light.night.set:bottom",
+                    dLight.route + ":" + dLight.action + ":" + dLight.args.optString("part"));
+            IntentRouter.Decision dLegacyRemind = VoiceGateway.decisionFromGatewayJson(
+                    new JSONObject("{\"type\":\"action\",\"action\":\"remind\",\"args\":{\"hour\":8,\"minute\":30},\"text\":\"好的\"}"),
+                    "8点半提醒我");
+            eq("decisionFromGatewayJson 兼容旧 remind -> ALARM_ADD", "ALARM_ADD:add:8:30",
+                    dLegacyRemind.route + ":" + dLegacyRemind.action + ":" + dLegacyRemind.args.optInt("hour") + ":" + dLegacyRemind.args.optInt("minute"));
+            IntentRouter.Decision dHa = VoiceGateway.decisionFromGatewayJson(
+                    new JSONObject("{\"route\":\"HOME_ASSISTANT\",\"type\":\"home_assistant\",\"query\":\"打开客厅空调\"}"),
+                    "打开客厅空调");
+            eq("decisionFromGatewayJson HOME_ASSISTANT 交回音箱执行", "HOME_ASSISTANT:打开客厅空调",
+                    dHa.route + ":" + dHa.query);
+            IntentRouter.Decision dWeather = VoiceGateway.decisionFromGatewayJson(
+                    new JSONObject("{\"route\":\"WEATHER\",\"type\":\"weather\",\"args\":{\"city\":\"徐州\",\"dayOffset\":1}}"),
+                    "明天徐州天气");
+            eq("decisionFromGatewayJson WEATHER 交回音箱执行", "WEATHER:徐州:1",
+                    dWeather.route + ":" + dWeather.args.optString("city") + ":" + dWeather.args.optInt("dayOffset"));
+
+            // 还原默认测试配置以免污染后续用例
+            JSONObject reset = new JSONObject();
+            reset.put("gw_url", "");
+            reset.put("gw_protocol", "auto");
+            reset.put("gw_api_key", "");
+            reset.put("gw_llm_route", "device");
+            reset.put("gw_asr_chain", "sf_direct,xf");
+            reset.put("gw_tts_chain", "edge,xf,local");
+            VoiceGateway.writeConfig(null, reset);
+        } finally {
+            gwSrv.stop(0);
+        }
     }
 
     private static boolean isLoopbackOnly() {

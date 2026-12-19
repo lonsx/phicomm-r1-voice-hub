@@ -33,6 +33,19 @@ final class EdgeTtsClient {
     private static final int MAX_CHUNK_CHARS = 900;
 
     private static volatile long clockSkewMs = 0L;
+    private static final long WS_POOL_TTL_MS = 20000L;
+    private static final int WS_POOL_MAX = 2;
+    private static final java.util.ArrayDeque<PooledWs> WS_POOL = new java.util.ArrayDeque<PooledWs>();
+
+    private static final class PooledWs {
+        final WsClient ws;
+        final long returnedAtMs;
+
+        PooledWs(WsClient ws, long returnedAtMs) {
+            this.ws = ws;
+            this.returnedAtMs = returnedAtMs;
+        }
+    }
 
     private EdgeTtsClient() { }
 
@@ -83,7 +96,23 @@ final class EdgeTtsClient {
         return statusCode == 429 || statusCode == 503;
     }
 
-    private static byte[] synthesizeOne(String text, String ssmlVoice, int timeoutMs) throws Exception {
+    private static void returnOrCloseWs(WsClient ws, boolean reusable) {
+        if (ws == null) return;
+        if (!reusable) {
+            ws.close();
+            return;
+        }
+        long now = System.currentTimeMillis();
+        synchronized (WS_POOL) {
+            if (WS_POOL.size() < WS_POOL_MAX) {
+                WS_POOL.offerFirst(new PooledWs(ws, now));
+                return;
+            }
+        }
+        ws.close();
+    }
+
+    private static WsClient connectFreshWs(int timeoutMs) throws Exception {
         String connId = WsClient.randomHexLower(16);
         String gec = generateSecMsGec(System.currentTimeMillis() + clockSkewMs);
         String pathAndQuery = WS_PATH
@@ -103,53 +132,92 @@ final class EdgeTtsClient {
                 + "Edg/" + CHROMIUM_MAJOR_VERSION + ".0.0.0");
 
         WsClient ws = WsClient.connect(HOST, 443, pathAndQuery, hdr, Math.max(5000, timeoutMs));
-        try {
-            String ts = edgeTimestamp(new Date(System.currentTimeMillis() + clockSkewMs));
-            String cmdMsg = "X-Timestamp:" + ts + "\r\n"
-                    + "Content-Type:application/json; charset=utf-8\r\n"
-                    + "Path:speech.config\r\n\r\n"
-                    + "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{"
-                    + "\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"true\""
-                    + "},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}\r\n";
-            ws.sendText(cmdMsg);
+        String ts = edgeTimestamp(new Date(System.currentTimeMillis() + clockSkewMs));
+        String cmdMsg = "X-Timestamp:" + ts + "\r\n"
+                + "Content-Type:application/json; charset=utf-8\r\n"
+                + "Path:speech.config\r\n\r\n"
+                + "{\"context\":{\"synthesis\":{\"audio\":{\"metadataoptions\":{"
+                + "\"sentenceBoundaryEnabled\":\"false\",\"wordBoundaryEnabled\":\"true\""
+                + "},\"outputFormat\":\"audio-24khz-48kbitrate-mono-mp3\"}}}}\r\n";
+        ws.sendText(cmdMsg);
+        return ws;
+    }
 
-            String reqId = WsClient.randomHexLower(16);
-            String ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>"
-                    + "<voice name='" + escapeXml(ssmlVoice) + "'>"
-                    + "<prosody pitch='+0Hz' rate='+0%' volume='+0%'>"
-                    + escapeXml(text)
-                    + "</prosody></voice></speak>";
-            String ssmlMsg = "X-RequestId:" + reqId + "\r\n"
-                    + "Content-Type:application/ssml+xml\r\n"
-                    + "X-Timestamp:" + ts + "Z\r\n"
-                    + "Path:ssml\r\n\r\n"
-                    + ssml;
-            ws.sendText(ssmlMsg);
-
-            ByteArrayOutputStream audioOut = new ByteArrayOutputStream(16384);
-            long deadline = System.currentTimeMillis() + Math.max(6000, timeoutMs);
-            while (System.currentTimeMillis() < deadline) {
-                WsClient.Frame f = ws.readFrame();
-                if (f == null) break;
-                if (f.opcode == 0x2) {
-                    byte[] audioPart = extractAudioFromBinaryFrame(f.data);
-                    if (audioPart.length > 0) {
-                        audioOut.write(audioPart);
+    private static byte[] synthesizeOne(String text, String ssmlVoice, int timeoutMs) throws Exception {
+        for (int pass = 0; pass < 2; pass++) {
+            boolean fromPool = false;
+            WsClient ws;
+            if (pass == 0) {
+                long now = System.currentTimeMillis();
+                synchronized (WS_POOL) {
+                    WsClient popped = null;
+                    while (!WS_POOL.isEmpty()) {
+                        PooledWs p = WS_POOL.pollFirst();
+                        if (now - p.returnedAtMs <= WS_POOL_TTL_MS) {
+                            popped = p.ws;
+                            fromPool = true;
+                            break;
+                        }
+                        p.ws.close();
                     }
-                } else if (f.opcode == 0x1) {
-                    if (isTurnEndTextFrame(f.text())) {
-                        break;
+                    ws = popped;
+                }
+                if (ws == null) ws = connectFreshWs(timeoutMs);
+            } else {
+                ws = connectFreshWs(timeoutMs);
+            }
+            boolean turnDone = false;
+            try {
+                String ts = edgeTimestamp(new Date(System.currentTimeMillis() + clockSkewMs));
+                String reqId = WsClient.randomHexLower(16);
+                String ssml = "<speak version='1.0' xmlns='http://www.w3.org/2001/10/synthesis' xml:lang='en-US'>"
+                        + "<voice name='" + escapeXml(ssmlVoice) + "'>"
+                        + "<prosody pitch='+0Hz' rate='+0%' volume='+0%'>"
+                        + escapeXml(text)
+                        + "</prosody></voice></speak>";
+                String ssmlMsg = "X-RequestId:" + reqId + "\r\n"
+                        + "Content-Type:application/ssml+xml\r\n"
+                        + "X-Timestamp:" + ts + "Z\r\n"
+                        + "Path:ssml\r\n\r\n"
+                        + ssml;
+                ws.sendText(ssmlMsg);
+
+                ByteArrayOutputStream audioOut = new ByteArrayOutputStream(16384);
+                long deadline = System.currentTimeMillis() + Math.max(6000, timeoutMs);
+                while (System.currentTimeMillis() < deadline) {
+                    WsClient.Frame f = ws.readFrame();
+                    if (f == null) break;
+                    if (f.opcode == 0x2) {
+                        byte[] audioPart = extractAudioFromBinaryFrame(f.data);
+                        if (audioPart.length > 0) {
+                            audioOut.write(audioPart);
+                        }
+                    } else if (f.opcode == 0x1) {
+                        if (isTurnEndTextFrame(f.text())) {
+                            turnDone = true;
+                            break;
+                        }
                     }
                 }
+                byte[] mp3 = audioOut.toByteArray();
+                if (mp3.length < 64) {
+                    if (fromPool && pass == 0) {
+                        ws.close();
+                        continue;
+                    }
+                    throw new IOException("Edge-TTS 未返回有效音频");
+                }
+                returnOrCloseWs(ws, turnDone);
+                return mp3;
+            } catch (Exception e) {
+                ws.close();
+                if (fromPool && pass == 0 && !(e instanceof WsClient.HttpErrorException)) {
+                    continue;
+                }
+                throw e;
             }
-            byte[] mp3 = audioOut.toByteArray();
-            if (mp3.length < 64) {
-                throw new IOException("Edge-TTS 未返回有效音频");
-            }
-            return mp3;
-        } finally {
-            ws.close();
         }
+        throw new IOException("Edge-TTS 合成失败");
     }
 
     static String generateSecMsGec(long unixTimeMs) throws Exception {

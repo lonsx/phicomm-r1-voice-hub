@@ -56,10 +56,16 @@ public final class ConfigAgent {
         //   xf_voice / tts_engine / chat_rounds），这样"复刻"是逐字段对齐的，
         //   以后要接老汪那套后端也不用改前端。
         DEFAULTS.put("gw.enabled", Boolean.FALSE);
-        DEFAULTS.put("gw.mode", "direct_ai");                    // direct_ai | xiaoai（已免容器直连）
-        DEFAULTS.put("gw.asrChain", "");                         // 逗号分隔: unisound,doubao,sf_direct,xf
-        DEFAULTS.put("gw.ttsChain", "");                         // 逗号分隔: local,doubao,edge,xf
+        DEFAULTS.put("gw.mode", "direct_ai");                    // direct_ai | gateway | xiaoai
+        DEFAULTS.put("gw.asrChain", "");                         // 逗号分隔: unisound,gw,doubao,sf_direct,xf
+        DEFAULTS.put("gw.ttsChain", "");                         // 逗号分隔: local,gw,doubao,edge,xf
         DEFAULTS.put("gw.url", "");
+        DEFAULTS.put("gw.gatewayFormat", "auto");                // auto | r1_gateway | openai
+        DEFAULTS.put("gw.gatewayApiKey", "");                    // OpenAI 兼容网关可选 Bearer Key
+        DEFAULTS.put("gw.gatewayAsrModel", "whisper-1");         // OpenAI 兼容 /v1/audio/transcriptions model
+        DEFAULTS.put("gw.gatewayTtsModel", "tts-1");             // OpenAI 兼容 /v1/audio/speech model
+        DEFAULTS.put("gw.gatewayTtsVoice", "alloy");             // OpenAI 兼容 /v1/audio/speech voice
+        DEFAULTS.put("gw.llmRoute", "device");                   // device (本地NLU+直连LLM) | gateway (网关/nlu转交)
         DEFAULTS.put("gw.asrModel", "FunAudioLLM/SenseVoiceSmall");
         DEFAULTS.put("gw.doubaoAppId", "");
         DEFAULTS.put("gw.doubaoToken", "");
@@ -722,6 +728,7 @@ public final class ConfigAgent {
         J.put(w, "ai_max_tokens", Integer.valueOf(s.optInt("ai.maxTokens", 1024)));
         J.put(w, "ai_prompt", s.optString("ai.prompt", ""));
         boolean bkOn = s.optBoolean("ai.backupEnabled", false);
+        J.put(w, "ai_backup_enabled", Boolean.valueOf(bkOn));
         J.put(w, "ai_backup_base_url", bkOn ? s.optString("ai.backupBaseUrl", "") : "");
         J.put(w, "ai_backup_api_key", bkOn ? s.optString("ai.backupApiKey", "") : "");
         J.put(w, "ai_backup_model", bkOn ? s.optString("ai.backupModel", "") : "");
@@ -773,12 +780,18 @@ public final class ConfigAgent {
         J.put(w, "music_order", s.optString("music.order", "netease,qq,kuwo,navidrome"));
         J.put(w, "wakeup_sens_offset", s.optString("voice.wakeupSens", "0"));
 
-        // 自建语音引擎配置（全部由 R1 端侧原生直连，无需自建容器）
+        // 自建语音引擎与 Docker/OpenAI 兼容网关配置
         J.put(w, "gw_enabled", Boolean.valueOf(s.optBoolean("gw.enabled", false)));
         J.put(w, "gw_mode", s.optString("gw.mode", "direct_ai"));
         J.put(w, "gw_asr_chain", s.optString("gw.asrChain", ""));
         J.put(w, "gw_tts_chain", s.optString("gw.ttsChain", ""));
-        J.put(w, "gw_url", "");
+        J.put(w, "gw_url", normBaseUrlList(s.optString("gw.url", "")));
+        J.put(w, "gw_protocol", s.optString("gw.gatewayFormat", "auto"));
+        J.put(w, "gw_api_key", s.optString("gw.gatewayApiKey", ""));
+        J.put(w, "gw_openai_asr_model", s.optString("gw.gatewayAsrModel", "whisper-1"));
+        J.put(w, "gw_tts_model", s.optString("gw.gatewayTtsModel", "tts-1"));
+        J.put(w, "gw_tts_voice", s.optString("gw.gatewayTtsVoice", "alloy"));
+        J.put(w, "gw_llm_route", s.optString("gw.llmRoute", "device"));
         J.put(w, "gw_asr_model", s.optString("gw.asrModel", "FunAudioLLM/SenseVoiceSmall"));
         J.put(w, "gw_doubao_app_id", s.optString("gw.doubaoAppId", ""));
         J.put(w, "gw_doubao_token", s.optString("gw.doubaoToken", ""));

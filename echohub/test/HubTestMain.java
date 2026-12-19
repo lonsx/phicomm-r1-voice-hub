@@ -558,12 +558,12 @@ public final class HubTestMain {
         JSONObject of3 = new JSONObject(readFrame(in));
         check("fav.remove 成功", of3.optBoolean("ok") && of3.getJSONObject("data").optBoolean("removed"));
 
-        // 网关字段映射到 WebConfig（已免容器直连）
-        sendText(out, "{\"id\":\"g1\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"gw.enabled\":true}}}");
+        // 网关字段映射到 WebConfig（gw.url 置空即为免容器直连，填写即同步至 device）
+        sendText(out, "{\"id\":\"g1\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"gw.enabled\":true,\"gw.url\":\"\"}}}");
         readFrame(in);
         JSONObject gwc = com.r1.hub.ops.ConfigAgent.toWebCfgPayload();
         check("WebConfig 同步 gw_enabled=true", gwc.optBoolean("gw_enabled"));
-        check("WebConfig gw_url 已清空免容器", "".equals(gwc.optString("gw_url")));
+        check("WebConfig gw_url 置空即默认免容器", "".equals(gwc.optString("gw_url")));
 
         // 15fps screen.stream.start 上限验证
         sendText(out, "{\"id\":\"sc1\",\"op\":\"screen.stream.start\",\"args\":{\"fps\":15}}");
@@ -621,9 +621,30 @@ public final class HubTestMain {
                 "E_DEV_OFFLINE".equals(xa1.optString("err"))
                         || (xa1.optBoolean("ok") && !xa1.getJSONObject("data").optBoolean("installed", true)));
 
+        sendText(out, "{\"id\":\"gw1b\",\"op\":\"gateway.set\",\"args\":{\"gw_mode\":\"direct_ai\",\"gw_url\":\"http://192.168.1.9:8000/v1\",\"gw_protocol\":\"openai\",\"gw_api_key\":\"sk-oai\",\"gw_openai_asr_model\":\"whisper-large-v3\",\"gw_tts_model\":\"tts-1-hd\",\"gw_tts_voice\":\"nova\",\"asr_chain\":\"gw,sf_direct\",\"tts_chain\":\"gw,edge,local\"}}");
+        JSONObject gw1b = readReply(in, "gw1b");
+        check("gateway.set 支持保存 Docker/OpenAI 网关参数与 gw 链路",
+                gw1b.optBoolean("ok")
+                        && "http://192.168.1.9:8000/v1".equals(gw1b.getJSONObject("data").optString("gw_url"))
+                        && "openai".equals(gw1b.getJSONObject("data").optString("gw_protocol"))
+                        && "gw,sf_direct".equals(gw1b.getJSONObject("data").optString("asr_chain"))
+                        && "gw,edge,local".equals(gw1b.getJSONObject("data").optString("tts_chain")));
+
+        sendText(out, "{\"id\":\"gw1c\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"gw.llmRoute\":\"gateway\"}}}");
+        readReply(in, "gw1c");
+        JSONObject gwc2 = com.r1.hub.ops.ConfigAgent.toWebCfgPayload();
+        check("WebConfig 同步 gw_url/gw_protocol/gw_llm_route",
+                "http://192.168.1.9:8000/v1".equals(gwc2.optString("gw_url"))
+                        && "openai".equals(gwc2.optString("gw_protocol"))
+                        && "gateway".equals(gwc2.optString("gw_llm_route")));
+
         // 恢复默认关闭状态以免污染本地配置
         sendText(out, "{\"id\":\"gw3\",\"op\":\"gateway.toggle\",\"args\":{\"enabled\":false,\"gw_mode\":\"gateway\"}}");
         readReply(in, "gw3");
+        sendText(out, "{\"id\":\"gw3b\",\"op\":\"gateway.set\",\"args\":{\"gw_mode\":\"direct_ai\",\"gw_url\":\"\",\"gw_protocol\":\"auto\",\"gw_api_key\":\"\",\"asr_chain\":\"sf_direct,xf\",\"tts_chain\":\"edge,xf,local\"}}");
+        readReply(in, "gw3b");
+        sendText(out, "{\"id\":\"gw3c\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"gw.llmRoute\":\"device\"}}}");
+        readReply(in, "gw3c");
 
         // 灯光：关灯状态改亮度不开启/覆盖 effect，且 LightAgent.brightness 不覆盖 lastEffect
         sendText(out, "{\"id\":\"lg1\",\"op\":\"light.effect\",\"args\":{\"effect\":\"off\"}}");
@@ -1447,6 +1468,40 @@ public final class HubTestMain {
                             "[\"继续播放\",\"暂停播放\",\"小讯小讯\",\"停止播放\"]");
                     check("VoiceAgent.pickWord 跳过免唤醒词直接取出主唤醒词",
                             "小讯小讯".equals(com.r1.hub.ops.VoiceAgent.pickWord(mixedWake)));
+
+                    // 验证 ai.backupEnabled 同步到 WebConfig + gateway.set doubao 默认链 + fav.play/book.play 播放器不可用返回错误
+                    sendText(out, "{\"id\":\"bk_on\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"ai.backupEnabled\":true,\"ai.backupModel\":\"Qwen/Qwen3-8B\",\"ai.backupBaseUrl\":\"\"}}}");
+                    readReply(in, "bk_on");
+                    org.json.JSONObject bkWc = com.r1.hub.ops.ConfigAgent.toWebCfgPayload();
+                    check("toWebCfgPayload 透传 ai_backup_enabled=true 与备用模型",
+                            bkWc.optBoolean("ai_backup_enabled") && "Qwen/Qwen3-8B".equals(bkWc.optString("ai_backup_model")));
+                    sendText(out, "{\"id\":\"bk_off\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"ai.backupEnabled\":false,\"ai.backupModel\":\"\"}}}");
+                    readReply(in, "bk_off");
+                    check("toWebCfgPayload ai.backupEnabled=false 同步关闭标记",
+                            !com.r1.hub.ops.ConfigAgent.toWebCfgPayload().optBoolean("ai_backup_enabled", true));
+
+                    sendText(out, "{\"id\":\"db_tts_clr\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"gw.ttsChain\":\"\"}}}");
+                    readReply(in, "db_tts_clr");
+                    sendText(out, "{\"id\":\"db_tts\",\"op\":\"gateway.set\",\"args\":{\"tts_engine\":\"doubao\",\"edge_voice\":\"zh-CN-YunxiNeural\"}}");
+                    org.json.JSONObject odbTts = readReply(in, "db_tts");
+                    check("gateway.set tts_engine=doubao 空链展开豆包主备链且同步 voice.ttsVoice",
+                            odbTts.optBoolean("ok")
+                                    && "doubao,edge,xf,local".equals(odbTts.getJSONObject("data").optString("tts_chain"))
+                                    && "zh-CN-YunxiNeural".equals(com.r1.hub.ops.ConfigAgent.getStr("voice.ttsVoice")));
+
+                    sendText(out, "{\"id\":\"fav_add_np\",\"op\":\"fav.add\",\"args\":{\"title\":\"红豆\",\"artist\":\"王菲\",\"url\":\"http://127.0.0.1/a.mp3\"}}");
+                    readReply(in, "fav_add_np");
+                    sendText(out, "{\"id\":\"fav_play_np\",\"op\":\"fav.play\",\"args\":{}}");
+                    org.json.JSONObject favPlayErr = readReply(in, "fav_play_np");
+                    check("fav.play 无播放器时返回 E_NO_PLAYER 而非假成功",
+                            !favPlayErr.optBoolean("ok") && "E_NO_PLAYER".equals(favPlayErr.optString("err")));
+                    sendText(out, "{\"id\":\"fav_rm_np\",\"op\":\"fav.remove\",\"args\":{\"title\":\"红豆\",\"artist\":\"王菲\"}}");
+                    readReply(in, "fav_rm_np");
+
+                    sendText(out, "{\"id\":\"bk_play_np\",\"op\":\"book.play\",\"args\":{\"title\":\"三体\",\"url\":\"http://127.0.0.1/b.m4a\"}}");
+                    org.json.JSONObject bkPlayErr = readReply(in, "bk_play_np");
+                    check("book.play 无播放器时返回 E_NO_PLAYER 而非假成功",
+                            !bkPlayErr.optBoolean("ok") && "E_NO_PLAYER".equals(bkPlayErr.optString("err")));
                 } finally {
                     redirSrv.stop(0);
                 }

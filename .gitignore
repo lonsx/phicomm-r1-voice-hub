@@ -8,3 +8,10 @@ __pycache__/
 orig_apks/
 tools/vendor/
 releases/*.apk
+docker/**/data/
+docker/**/qq-data/
+docker/**/kuwo-data/
+docker/**/navidrome-data/
+*gateway_config.json
+*doubao_ime_creds.json
+*doubao_web_session.json

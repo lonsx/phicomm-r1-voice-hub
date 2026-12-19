@@ -1,6 +1,8 @@
 FROM python:3.11-slim
 
-RUN pip install --no-cache-dir -i https://mirrors.aliyun.com/pypi/simple/ \
+ARG PYPI_MIRROR=https://mirrors.aliyun.com/pypi/simple/
+
+RUN pip install --no-cache-dir -i "${PYPI_MIRROR}" \
     fastapi "uvicorn[standard]" httpx
 
 WORKDIR /app

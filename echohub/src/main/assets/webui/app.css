@@ -300,26 +300,30 @@ body { overflow-x: hidden; }
 }
 .lrcLine.on { color: var(--text); font-size: 15px; font-weight: 600; }
 .lrcEmpty { color: #7D8798; font-size: 12.5px; padding-top: 68px; }
-/* 播放时唱臂压下去（下移 + 加深），兄弟选择器跨不过 .disc-wrap，改用父级标记 */
-.disc-wrap.playing .tonearm { top: 26px; opacity: .9; }
-.tonearm { transition: top .3s, opacity .3s; }
-
-/* 唱臂：从唱片右上方斜插进盘面，模拟唱针搭在唱片上的样子。
-   ★ 基准是 .disc-wrap，用百分比 + 负偏移让它与 200px 唱片咬合，
-     不能像之前那样 margin-right:-128px 飘在盘外。 */
+/* 唱臂：从唱片右上方枢轴连出；未播放时向右外摆远离唱片，播放时向内旋转落针压上黑胶盘面 */
 .tonearm {
   position: absolute;
   left: 50%; top: 50%;
-  width: 78px; height: 44px;
-  margin-left: 10px;     /* 从盘心往右 */
-  margin-top: -118px;    /* 从盘心往上，落在唱片右上象限 */
+  width: 18px; height: 82px;
+  margin-left: 78px;     /* 枢轴落在唱片外缘右上方 */
+  margin-top: -108px;
   border-right: 3px solid #9098A3;
   border-top: 3px solid transparent;
   border-radius: 0 12px 0 0;
-  transform: rotate(28deg);
+  -webkit-transform: rotate(-18deg);
+  transform: rotate(-18deg);
+  -webkit-transform-origin: right top;
   transform-origin: right top;
-  opacity: .6;
+  -webkit-transition: -webkit-transform .35s ease, opacity .35s ease;
+  transition: transform .35s ease, opacity .35s ease;
+  opacity: .72;
+  z-index: 4;
   pointer-events: none;
+}
+.disc-wrap.playing .tonearm {
+  -webkit-transform: rotate(26deg);
+  transform: rotate(26deg);
+  opacity: .96;
 }
 .tonearm:before {
   content: ""; position: absolute; right: -8px; top: -8px;
@@ -429,6 +433,7 @@ body { overflow-x: hidden; }
 .btn.danger { background: rgba(255,59,48,.16); color: #E53935; }
 .btn.danger:active { background: rgba(255,59,48,.28); }
 .btn:disabled { opacity: .4; }
+.btn.block { width: 100%; display: block; margin-top: 12px; }
 .field input[type=time] {
   width: 100%; background: var(--surface-2); border: 1px solid var(--border);
   color: var(--text); border-radius: 10px; padding: 9px 11px;
@@ -1047,6 +1052,7 @@ body { overflow-x: hidden; }
   }
   .musicStage .disc { width: 236px; height: 236px; }
   .musicStage .disc-cover { width: 124px; height: 124px; }
+  .musicStage .tonearm { width: 18px; height: 96px; margin-left: 94px; margin-top: -124px; }
   .musicStage .np {
     -webkit-box-flex: 1; flex: 1; max-width: 460px;
     text-align: center;

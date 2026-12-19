@@ -283,7 +283,7 @@ final class DevCfgServer {
         JSONObject r = safeObj(body);
         String act = r.optString("action", "status").trim();
         if ("ping".equals(act)) {
-            HttpResp.json(out, 200, VoiceGateway.testGateway(ctx, r.optString("url", "")).toString(), false);
+            HttpResp.json(out, 200, VoiceGateway.testGateway(ctx, r).toString(), false);
             return;
         }
         if ("ttsPreview".equals(act)) {

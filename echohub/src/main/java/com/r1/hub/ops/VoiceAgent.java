@@ -837,8 +837,9 @@ public final class VoiceAgent {
                 if (engine.isEmpty()) engine = cfgStr("voice.ttsEngine", "edge");
                 String voice = args.optString("voice",
                         "doubao".equals(engine) ? cfgStr("gw.doubaoVoice", "zh_female_vv_uranus_bigtts")
-                                : ("edge".equals(engine) ? cfgStr("voice.ttsVoice", "zh-CN-XiaoxiaoNeural")
-                                        : ("xf".equals(engine) ? cfgStr("voice.xfVoice", "") : ""))).trim();
+                                : ("gw".equals(engine) ? cfgStr("gw.gatewayTtsVoice", "alloy")
+                                        : ("edge".equals(engine) ? cfgStr("voice.ttsVoice", "zh-CN-XiaoxiaoNeural")
+                                                : ("xf".equals(engine) ? cfgStr("voice.xfVoice", "") : "")))).trim();
                 String text = args.optString("text", "你好，我是斐讯音箱，这是音色试听");
 
                 JSONObject d = J.obj();
@@ -852,7 +853,8 @@ public final class VoiceAgent {
                 J.put(q, "voice", voice);
                 J.put(q, "text", text);
                 String[] optKeys = {"sf_key", "app_id", "api_key", "api_secret", "edge_voice", "xf_voice",
-                        "doubao_app_id", "doubao_token", "doubao_voice", "doubao_tts_resource"};
+                        "doubao_app_id", "doubao_token", "doubao_voice", "doubao_tts_resource",
+                        "gw_url", "gw_protocol", "gw_api_key", "gw_tts_model", "gw_tts_voice"};
                 for (String k : optKeys) {
                     if (args.has(k)) J.put(q, k, args.optString(k, ""));
                 }
@@ -873,6 +875,17 @@ public final class VoiceAgent {
             public JSONObject handle(String op, JSONObject args) {
                 JSONObject q = J.obj();
                 J.put(q, "action", "ping");
+                if (args != null) {
+                    if (args.has("url") || args.has("gw_url")) {
+                        J.put(q, "url", args.optString("url", args.optString("gw_url", "")));
+                    }
+                    if (args.has("gw_protocol") || args.has("protocol")) {
+                        J.put(q, "gw_protocol", args.optString("gw_protocol", args.optString("protocol", "")));
+                    }
+                    if (args.has("gw_api_key") || args.has("api_key")) {
+                        J.put(q, "gw_api_key", args.optString("gw_api_key", args.optString("api_key", "")));
+                    }
+                }
                 return DevProxy.forward("dev.gateway.ping", q);
             }
         });
@@ -1155,6 +1168,22 @@ public final class VoiceAgent {
                         J.put(vals, "gw.mode", "direct_ai");
                     }
                 }
+                mapStr(vals, args, "gw.url", "gw_url", "url");
+                if (args.has("gw_protocol") || args.has("gw_gateway_format") || args.has("protocol")) {
+                    String proto = args.optString("gw_protocol",
+                            args.optString("gw_gateway_format", args.optString("protocol", "auto"))).trim();
+                    if (!"r1_gateway".equals(proto) && !"openai".equals(proto)) proto = "auto";
+                    J.put(vals, "gw.gatewayFormat", proto);
+                }
+                mapStr(vals, args, "gw.gatewayApiKey", "gw_api_key", "gatewayApiKey");
+                mapStr(vals, args, "gw.gatewayAsrModel", "gw_openai_asr_model", "gatewayAsrModel");
+                mapStr(vals, args, "gw.gatewayTtsModel", "gw_tts_model", "gatewayTtsModel");
+                mapStr(vals, args, "gw.gatewayTtsVoice", "gw_tts_voice", "gatewayTtsVoice");
+                if (args.has("gw_llm_route") || args.has("llmRoute")) {
+                    String lr = args.optString("gw_llm_route", args.optString("llmRoute", "device")).trim();
+                    if (!"gateway".equals(lr)) lr = "device";
+                    J.put(vals, "gw.llmRoute", lr);
+                }
                 mapStr(vals, args, "gw.sfKey", "sf_key", "sfKey");
                 mapStr(vals, args, "gw.doubaoAppId", "doubao_app_id", "doubaoAppId");
                 mapStr(vals, args, "gw.doubaoToken", "doubao_token", "doubaoToken");
@@ -1165,14 +1194,20 @@ public final class VoiceAgent {
                 mapStr(vals, args, "gw.xfApiKey", "api_key", "apiKey");
                 mapStr(vals, args, "gw.xfApiSecret", "api_secret", "apiSecret");
                 mapStr(vals, args, "gw.edgeVoice", "edge_voice", "edgeVoice");
+                if (vals.has("gw.edgeVoice")) J.put(vals, "voice.ttsVoice", vals.optString("gw.edgeVoice", ""));
                 mapStr(vals, args, "gw.xfVoice", "xf_voice", "xfVoice");
+                if (vals.has("gw.xfVoice")) J.put(vals, "voice.xfVoice", vals.optString("gw.xfVoice", ""));
                 mapStr(vals, args, "gw.asrModel", "asr_model", "asrModel");
                 if (args.has("tts_engine") || args.has("ttsEngine")) {
                     String e = args.optString("tts_engine", args.optString("ttsEngine", "edge"));
-                    if (!"doubao".equals(e) && !"edge".equals(e) && !"xf".equals(e) && !"local".equals(e)) {
-                        return J.err("", "E_BAD_ARG", "tts_engine 只能是 local、doubao、edge 或 xf");
+                    if (!"gw".equals(e) && !"doubao".equals(e) && !"edge".equals(e)
+                            && !"xf".equals(e) && !"local".equals(e)) {
+                        return J.err("", "E_BAD_ARG", "tts_engine 只能是 local、gw、doubao、edge 或 xf");
                     }
-                    if (!"local".equals(e)) J.put(vals, "gw.ttsEngine", e);
+                    if (!"local".equals(e)) {
+                        J.put(vals, "gw.ttsEngine", e);
+                        J.put(vals, "voice.ttsEngine", e);
+                    }
                 }
                 if (args.has("chat_rounds") || args.has("chatRounds")) {
                     int n = args.optInt("chat_rounds", args.optInt("chatRounds", 5));
@@ -1240,8 +1275,9 @@ public final class VoiceAgent {
                 JSONObject q = J.obj();
                 J.put(q, "action", "ttsPreview");
                 J.put(q, "engine", eng);
-                J.put(q, "voice", "doubao".equals(eng) ? cfgStr("gw.doubaoVoice", "zh_female_vv_uranus_bigtts")
-                        : ("xf".equals(eng) ? cfgStr("gw.xfVoice", "") : cfgStr("gw.edgeVoice", "")));
+                J.put(q, "voice", "gw".equals(eng) ? cfgStr("gw.gatewayTtsVoice", "alloy")
+                        : ("doubao".equals(eng) ? cfgStr("gw.doubaoVoice", "zh_female_vv_uranus_bigtts")
+                                : ("xf".equals(eng) ? cfgStr("gw.xfVoice", "") : cfgStr("gw.edgeVoice", ""))));
                 J.put(q, "text", text);
                 JSONObject r2 = DevProxy.forward("dev.gateway.ttsPreview", q);
                 if (r2 != null && r2.optBoolean("ok", false)) {
@@ -1357,8 +1393,8 @@ public final class VoiceAgent {
         return sb.toString();
     }
 
-    private static final String[] ASR_PROVIDERS = {"unisound", "doubao", "sf_direct", "xf"};
-    private static final String[] TTS_PROVIDERS = {"local", "doubao", "edge", "xf"};
+    private static final String[] ASR_PROVIDERS = {"unisound", "gw", "doubao", "sf_direct", "xf"};
+    private static final String[] TTS_PROVIDERS = {"local", "gw", "doubao", "edge", "xf"};
 
     private static String extractHttpErrorMessage(String raw) {
         if (raw == null) return "";
@@ -1455,7 +1491,14 @@ public final class VoiceAgent {
     private static java.util.List<String> configuredTtsChain() {
         java.util.List<String> parsed = parseChain(cfgStr("gw.ttsChain", ""), TTS_PROVIDERS);
         if (!parsed.isEmpty()) return parsed;
-        if ("xf".equalsIgnoreCase(cfgStr("gw.ttsEngine", "edge"))) {
+        String eng = cfgStr("gw.ttsEngine", "edge");
+        if ("gw".equalsIgnoreCase(eng)) {
+            return java.util.Arrays.asList("gw", "edge", "xf", "local");
+        }
+        if ("doubao".equalsIgnoreCase(eng)) {
+            return java.util.Arrays.asList("doubao", "edge", "xf", "local");
+        }
+        if ("xf".equalsIgnoreCase(eng)) {
             return java.util.Arrays.asList("xf", "edge", "local");
         }
         return java.util.Arrays.asList("edge", "xf", "local");
@@ -1479,6 +1522,13 @@ public final class VoiceAgent {
         JSONObject d = J.obj();
         J.put(d, "enabled", cfgRaw("gw.enabled"));
         J.put(d, "gw_mode", cfgStr("gw.mode", "direct_ai"));
+        J.put(d, "gw_url", cfgStr("gw.url", ""));
+        J.put(d, "gw_protocol", cfgStr("gw.gatewayFormat", "auto"));
+        J.put(d, "gw_api_key", cfgStr("gw.gatewayApiKey", ""));
+        J.put(d, "gw_openai_asr_model", cfgStr("gw.gatewayAsrModel", "whisper-1"));
+        J.put(d, "gw_tts_model", cfgStr("gw.gatewayTtsModel", "tts-1"));
+        J.put(d, "gw_tts_voice", cfgStr("gw.gatewayTtsVoice", "alloy"));
+        J.put(d, "gw_llm_route", cfgStr("gw.llmRoute", "device"));
         J.put(d, "asr_chain", joinList(configuredAsrChain()));
         J.put(d, "tts_chain", joinList(configuredTtsChain()));
         J.put(d, "sf_key", cfgStr("gw.sfKey", ""));

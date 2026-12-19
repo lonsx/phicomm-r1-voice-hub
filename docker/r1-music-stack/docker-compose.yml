@@ -30,8 +30,9 @@ services:
       NODE_ENV: production
 
   qq-api:
-    build: ../r1-qq-api/service
-    image: r1-qq-api:local
+    # 默认拉取在线多架构镜像；如需本地构建，取消下方 build 注释并执行 docker compose up -d --build
+    image: ghcr.io/lonsx/r1-qq-api:latest
+    # build: ../r1-qq-api/service
     container_name: r1-qq-api
     restart: unless-stopped
     ports:
@@ -45,8 +46,9 @@ services:
       - QQ_COOKIE=
 
   kuwo-api:
-    build: ../r1-kuwo-api/service
-    image: r1-kuwo-api:local
+    # 默认拉取在线多架构镜像；如需本地构建，取消下方 build 注释并执行 docker compose up -d --build
+    image: ghcr.io/lonsx/r1-kuwo-api:latest
+    # build: ../r1-kuwo-api/service
     container_name: r1-kuwo-api
     restart: unless-stopped
     ports:

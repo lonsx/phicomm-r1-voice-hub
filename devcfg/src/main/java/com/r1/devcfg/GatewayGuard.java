@@ -62,7 +62,7 @@ public final class GatewayGuard extends ANTDuplexHandler {
     protected boolean onTTSEventPlayingEnd(ANTHandlerContext ctx) {
         // 仅在录音结束点亮过加载灯后，于原厂 TTS 结束时调用 onTTSEnd() 灭加载灯（不碰唤醒白灯，且不误伤“我在”）。
         if (ctx != null && !VoiceGateway.isActive(ctx.androidContext()) && !VoiceGateway.isFactoryHandled()) {
-            VoiceGateway.turnOffLoadingLampIfActive(ctx, light);
+            VoiceGateway.onFactoryTtsPlayingEnd(ctx, light);
         }
         return super.onTTSEventPlayingEnd(ctx);
     }
@@ -129,6 +129,12 @@ public final class GatewayGuard extends ANTDuplexHandler {
                 && text.endsWith(".pcm</WAV>")) {
             L.i("[gw] 替换裸PCM唤醒提示为合成应答: " + text + " -> 我在");
             super.playTTS(ctx, "我在");
+            return;
+        }
+        if (text != null && !text.startsWith("<WAV>")
+                && !VoiceGateway.consumeLocalTtsPassThrough(text)
+                && ctx != null
+                && VoiceGateway.takeOverStockPlayTts(ctx, light, ctx.androidContext(), text)) {
             return;
         }
         super.playTTS(ctx, text);

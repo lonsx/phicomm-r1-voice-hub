@@ -281,7 +281,9 @@ public final class BookAgent {
                                 lastUrl = epObj.optString("url", lastUrl);
                                 lastTitle = epObj.optString("title", lastTitle);
                             }
-                            PCtl.playQueue(q, idx);
+                            if (!PCtl.playQueue(q, idx)) {
+                                return J.err("", "E_NO_PLAYER", "播放器不可用，有声书起播失败");
+                            }
                             saveLastBook(lastAid, lastAlbum, idx, lastTitle, lastUrl, lastPos);
                             scheduleSeekIfNeeded(lastPos);
                             JSONObject d = J.obj();
@@ -294,8 +296,13 @@ public final class BookAgent {
                             return J.ok("", d);
                         }
                     }
-                    PCtl.playUrl(lastTitle.length() > 0 ? lastTitle : "有声书", lastUrl,
-                            lastAlbum.length() > 0 ? lastAlbum : "喜马拉雅", "喜马拉雅有声书");
+                    if (lastUrl.length() == 0) {
+                        return J.err("", "E_NOT_FOUND", "有声书播放地址获取失败，请重新搜索点播");
+                    }
+                    if (!PCtl.playUrl(lastTitle.length() > 0 ? lastTitle : "有声书", lastUrl,
+                            lastAlbum.length() > 0 ? lastAlbum : "喜马拉雅", "喜马拉雅有声书")) {
+                        return J.err("", "E_NO_PLAYER", "播放器不可用，有声书起播失败");
+                    }
                     scheduleSeekIfNeeded(lastPos);
                     JSONObject d = J.obj();
                     J.put(d, "playing", Boolean.TRUE);
@@ -324,16 +331,20 @@ public final class BookAgent {
                         }
                     }
                     boolean queued = false;
+                    boolean played = false;
                     if (autoplay && passedEps != null && passedEps.length() > 1) {
                         JSONArray q = buildQueue(passedEps, album);
                         if (q.length() > 1) {
                             int idx = Math.max(0, Math.min(epIndex, q.length() - 1));
-                            PCtl.playQueue(q, idx);
+                            played = PCtl.playQueue(q, idx);
                             queued = true;
                         }
                     }
                     if (!queued) {
-                        PCtl.playUrl(title, url, author, "喜马拉雅有声书");
+                        played = PCtl.playUrl(title, url, author, "喜马拉雅有声书");
+                    }
+                    if (!played) {
+                        return J.err("", "E_NO_PLAYER", "播放器不可用，有声书起播失败");
                     }
                     saveLastBook(albumId, album, epIndex, title, url, seekMs);
                     scheduleSeekIfNeeded(seekMs);
@@ -381,10 +392,11 @@ public final class BookAgent {
                 String curTitle = curEp == null ? bookTitle : curEp.optString("title", bookTitle);
                 String curUrl = curEp == null ? "" : curEp.optString("url", "");
                 long seekMs = savedRawPos > 5000L ? savedRawPos - 5000L : savedRawPos;
-                if (autoplay && queue.length() > 1) {
-                    PCtl.playQueue(queue, startIdx);
-                } else {
-                    PCtl.playUrl(curTitle, curUrl, bookTitle, "喜马拉雅有声书");
+                boolean played = (autoplay && queue.length() > 1)
+                        ? PCtl.playQueue(queue, startIdx)
+                        : PCtl.playUrl(curTitle, curUrl, bookTitle, "喜马拉雅有声书");
+                if (!played) {
+                    return J.err("", "E_NO_PLAYER", "播放器不可用，有声书起播失败");
                 }
                 saveLastBook(aid, bookTitle, startIdx, curTitle, curUrl, seekMs);
                 scheduleSeekIfNeeded(seekMs);

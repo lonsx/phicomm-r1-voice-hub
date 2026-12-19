@@ -1,53 +1,102 @@
-"""NLU 纯规则回归测试；只加载规则 AST，不启动服务或访问网络。"""
-import ast
+"""NLU 全量规则与 [CMD:...] 回归测试（直接加载 nlu_engine，不启动网络服务）。"""
 import datetime
-import re
+import sys
 import unittest
 from pathlib import Path
 
-
-def load_rules():
-    source = Path(__file__).with_name("app.py").read_text(encoding="utf-8")
-    tree = ast.parse(source)
-    wanted = {"META_QUESTION_RE", "RULES", "ACTION_FEEDBACK"}
-    nodes = []
-    for node in tree.body:
-        if isinstance(node, ast.Assign) and any(
-                isinstance(target, ast.Name) and target.id in wanted for target in node.targets):
-            nodes.append(node)
-        elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in {
-                "_is_meta_question", "_cn2int", "_match_rule"}:
-            nodes.append(node)
-    namespace = {"re": re, "datetime": datetime}
-    exec(compile(ast.Module(body=nodes, type_ignores=[]), "app.py", "exec"), namespace)
-    return namespace
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import nlu_engine  # noqa: E402
 
 
 class NluRuleTest(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        cls.rules = load_rules()
 
     def test_general_questions_do_not_trigger_actions(self):
         questions = [
             "大模型是什么", "我想知道大模型是什么", "暂停播放是什么意思",
             "如何进入休眠模式", "电脑休眠是什么", "播放功能怎么用",
-            "蓝牙是什么", "大模型能做什么",
+            "蓝牙是什么", "大模型能做什么", "马能骑吗", "花为什么这样红",
         ]
         for text in questions:
             with self.subTest(text=text):
-                self.assertIsNone(self.rules["_match_rule"](text))
+                self.assertIsNone(nlu_engine.decide(text, has_ha=True, has_weather=True))
 
-    def test_explicit_controls_still_work(self):
-        pause = self.rules["_match_rule"]("暂停")
-        self.assertEqual("pause", pause["action"])
-        volume = self.rules["_match_rule"]("音量调大一点")
-        self.assertEqual("vol_up", volume["action"])
+    def test_playback_volume_and_alarm_vol(self):
+        self.assertEqual("pause", nlu_engine.decide("暂停")["action"])
+        self.assertEqual("resume", nlu_engine.decide("继续播放")["action"])
+        self.assertEqual("next", nlu_engine.decide("下一首")["action"])
+        self.assertEqual("volume_up", nlu_engine.decide("音量调大一点")["action"])
+        v = nlu_engine.decide("把音量调到六十")
+        self.assertEqual("set_volume", v["action"])
+        self.assertEqual(60, v["args"]["volume"])
+        av = nlu_engine.decide("闹钟音量调到75")
+        self.assertEqual("HUB_OP", av["route"])
+        self.assertEqual("cfg.set", av["action"])
+        self.assertEqual("alarm.volume", av["args"]["key"])
+        self.assertEqual(75, av["args"]["value"])
 
-    def test_music_requests_still_work(self):
-        result = self.rules["_match_rule"]("播放周杰伦的晴天")
-        self.assertEqual("music", result["type"])
-        self.assertEqual("周杰伦的晴天", result["query"])
+    def test_music_book_fm_news_fav(self):
+        m = nlu_engine.decide("播放周杰伦的晴天")
+        self.assertEqual("music", m["type"])
+        self.assertEqual("周杰伦的晴天", m["query"])
+
+        art = nlu_engine.decide("来5首邓丽君")
+        self.assertEqual("music.play.artist", art["action"])
+        self.assertEqual("邓丽君", art["args"]["artist"])
+        self.assertEqual(5, art["args"]["count"])
+
+        rnd = nlu_engine.decide("换一批")
+        self.assertEqual("music.random", rnd["action"])
+
+        bk = nlu_engine.decide("继续听三体")
+        self.assertEqual("book.play", bk["action"])
+        self.assertEqual("三体", bk["args"]["q"])
+        self.assertTrue(bk["args"]["resume"])
+
+        prg = nlu_engine.decide("收藏这本有声书")
+        self.assertEqual("prog.add", prg["action"])
+
+        fm = nlu_engine.decide("打开FM101.7")
+        self.assertEqual("radio.play", fm["action"])
+        self.assertIn("101.7", fm["args"]["q"])
+
+        fav = nlu_engine.decide("收藏这首歌")
+        self.assertEqual("FAV_CURRENT", fav["route"])
+        self.assertEqual("add", fav["action"])
+
+    def test_light_sleep_alarm_weather_ha(self):
+        now = datetime.datetime(2026, 12, 18, 10, 0, 0)
+        al = nlu_engine.decide("10分钟后提醒我喝水", now=now)
+        self.assertEqual("ALARM_ADD", al["route"])
+        self.assertEqual(10, al["args"]["hour"])
+        self.assertEqual(10, al["args"]["minute"])
+
+        slp = nlu_engine.decide("30分钟后停止播放")
+        self.assertEqual("SLEEP_TIMER", slp["route"])
+        self.assertEqual(30, slp["args"]["minutes"])
+
+        nl = nlu_engine.decide("夜灯只开下面的灯调成暖橙亮度20")
+        self.assertEqual("LIGHT", nl["route"])
+        self.assertEqual("light.night.set", nl["action"])
+        self.assertEqual("bottom", nl["args"]["part"])
+        self.assertEqual("#FF8C1A", nl["args"]["color"])
+        self.assertEqual(20, nl["args"]["brightness"])
+
+        wt = nlu_engine.decide("明天徐州天气怎么样", has_weather=True)
+        self.assertEqual("WEATHER", wt["route"])
+        self.assertEqual("徐州", wt["args"]["city"])
+        self.assertEqual(1, wt["args"]["dayOffset"])
+
+        ha = nlu_engine.decide("打开客厅空调", has_ha=True)
+        self.assertEqual("HOME_ASSISTANT", ha["route"])
+
+    def test_llm_cmd_tag_parsing(self):
+        r = nlu_engine.parse_llm_command("[CMD:music|十年]好的，这就为您播放。", "帮我放首歌")
+        self.assertEqual("MUSIC", r["command"]["route"])
+        self.assertEqual("十年", r["command"]["query"])
+        self.assertEqual("好的，这就为您播放。", r["clean_reply"])
+
+        meta_blocked = nlu_engine.parse_llm_command("[CMD:stop]暂停播放的意思是停止。", "暂停播放是什么意思")
+        self.assertIsNone(meta_blocked["command"])
 
 
 if __name__ == "__main__":

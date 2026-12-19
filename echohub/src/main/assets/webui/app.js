@@ -2916,6 +2916,10 @@
     cfgField(card, '系统提示词（System Prompt）', 'ai.prompt',
       '控制音箱说话风格，例如：用口语回答，100 字以内');
     cfgSwitch(card, 'AI 流式输出（边想边说 · 首句秒答）', 'ai.stream');
+    cfgSelect(card, '大模型与意图决策路径', 'gw.llmRoute', [
+      { v: 'device', t: '音箱本地决策直连大模型（推荐 · 本地 NLU → 未匹配送上方 AI → 本机 TTS 链 / Docker TTS）' },
+      { v: 'gateway', t: '由 Docker R1 网关 /nlu 托管对话（ASR 文本发往网关 /nlu，由网关转交大模型）' }
+    ], '选「音箱本地决策」时可搭配 OpenAI 兼容网关仅作 ASR/TTS，或直连所有语音；选「Docker 网关托管」需在「语音与唤醒」填写 R1 Docker 网关 URL。');
     aiApiWrap.appendChild(card);
 
     var bk = el('div', 'card');
@@ -4375,14 +4379,16 @@
     { v: 'unisound', t: '原厂云知声（实时流式 · 免配置）' },
     { v: 'doubao', t: '豆包双向流式识别（实时高精度 · 火山引擎）' },
     { v: 'sf_direct', t: '硅基流动（直连 API · 免费推荐）' },
-    { v: 'xf', t: '讯飞语音识别（直连官方 WSS）' }
+    { v: 'xf', t: '讯飞语音识别（直连官方 WSS）' },
+    { v: 'gw', t: '自建 Docker / OpenAI 兼容网关 ASR（需填下方 URL）' }
   ];
 
   var TTS_PROVIDERS = [
     { v: 'local', t: '原厂离线音色（本机内置 · 无网络依赖）' },
     { v: 'doubao', t: '豆包大模型语音（高拟真情感音色 · 火山引擎）' },
     { v: 'edge', t: '微软 Edge-TTS（直连官方 · 免费免密钥）' },
-    { v: 'xf', t: '讯飞在线语音（直连官方 WSS）' }
+    { v: 'xf', t: '讯飞在线语音（直连官方 WSS）' },
+    { v: 'gw', t: '自建 Docker / OpenAI 兼容网关 TTS（需填下方 URL）' }
   ];
 
   function splitVoiceTokens(raw) {
@@ -4662,13 +4668,13 @@
     box.appendChild(cXa);
 
     /* ============================================================
-     * 第三区：自建语音模式总开关（全原生直连 · 免网关容器）
+     * 第三区：自建语音模式总开关（纯原生直连 + 可选 Docker/OpenAI 网关）
      * ============================================================ */
     var cGw = el('div', 'card');
     cGw.id = 'gwCard';
     var hdGw = el('div', 'hd');
     hdGw.appendChild(el('span', 'srcCatTag', '分类 3'));
-    hdGw.appendChild(document.createTextNode('自建语音模式（全原生直连 · 免网关容器）'));
+    hdGw.appendChild(document.createTextNode('自建语音模式（纯原生直连 · 可选 Docker / OpenAI 网关）'));
     cGw.appendChild(hdGw);
 
     var gwRow = el('div', 'kv');
@@ -4683,11 +4689,62 @@
     cGw.appendChild(gwRow);
     var gwModeNote = effectiveNote(cGw, '关闭时：固定使用「原厂云知声识音」+「原厂离线音色」（仍支持意图决策与 AI 大模型兜底）。');
     cGw.appendChild(mkGuide(
-      '<b>全原生免容器直连说明：</b><br>'
-      + '· 硅基流动 ASR、微软 Edge-TTS、讯飞 ASR/TTS 均已由音箱纯 Java 原生直连实现，<b>无需部署任何 Docker 语音网关容器</b>。<br>'
-      + '· 下方 <b>ASR（分类 4）</b> 与 <b>TTS（分类 5）</b> 可独立自由组合并调整主备顺序。',
+      '<b>原生直连与自建网关混合架构说明：</b><br>'
+      + '· 豆包双向流式、硅基流动 ASR、微软 Edge-TTS、讯飞 ASR/TTS 均已支持音箱纯 Java 原生直连，<b>不填网关地址也可全部运行</b>。<br>'
+      + '· 若你在 NAS 部署了 <b>R1 Docker 语音网关</b>（如 <code>http://192.168.1.10:8899</code>）或 <b>OpenAI 兼容语音服务</b>（如 Faster-Whisper / Kokoro / OneAPI <code>http://192.168.1.10:8000/v1</code>），填写下方地址后即可在 <b>ASR（分类 4）</b> 与 <b>TTS（分类 5）</b> 中勾选「网关」项参与主备排序。',
       false
     ));
+
+    var gwEndpointWrap = el('div', '');
+    gwEndpointWrap.id = 'gwEndpointWrap';
+    gwEndpointWrap.appendChild(el('div', 'subhd', 'Docker / OpenAI 兼容语音网关设置（可选 · 逗号分隔支持主备）'));
+    var gwUrlIn = mkInput('text', 'gw-url', '留空=纯端侧直连；例 http://192.168.1.10:8899 或 OpenAI http://.../v1');
+    gwEndpointWrap.appendChild(labelWithInput('语音网关 URL（NAS Docker 网关或 OpenAI 兼容接口地址）', gwUrlIn));
+    var gwProtoSel = mkSelect('gw-protocol', [
+      { v: 'auto', t: '自动识别（含 /v1 或无 /health 时走 OpenAI 兼容，否则 R1 Docker 网关）' },
+      { v: 'r1_gateway', t: 'R1 Docker 语音网关（/asr · /tts · /nlu · /ack · /health）' },
+      { v: 'openai', t: 'OpenAI 兼容接口（/v1/audio/transcriptions · /v1/audio/speech）' }
+    ]);
+    gwEndpointWrap.appendChild(labelWithInput('网关协议格式', gwProtoSel));
+
+    var gwOpenAiWrap = el('div', '');
+    gwOpenAiWrap.id = 'gwOpenAiWrap';
+    var gwApiKeyIn = mkInput('password', 'gw-api-key', '可选；OpenAI 兼容服务 Bearer API Key（内网无鉴权可留空）');
+    gwOpenAiWrap.appendChild(labelWithInput('网关 API Key（OpenAI 兼容服务可选）', gwApiKeyIn));
+    var gwModelRow = el('div', 'field2');
+    var gwAsrF = el('div', 'field');
+    var gwAsrModelIn = mkInput('text', 'gw-asr-model', 'whisper-1');
+    gwAsrF.appendChild(el('label', null, '网关 ASR 模型名（OpenAI）'));
+    gwAsrF.appendChild(gwAsrModelIn);
+    var gwTtsF = el('div', 'field');
+    var gwTtsModelIn = mkInput('text', 'gw-tts-model', 'tts-1');
+    gwTtsF.appendChild(el('label', null, '网关 TTS 模型名（OpenAI）'));
+    gwTtsF.appendChild(gwTtsModelIn);
+    gwModelRow.appendChild(gwAsrF);
+    gwModelRow.appendChild(gwTtsF);
+    gwOpenAiWrap.appendChild(gwModelRow);
+    var gwTtsVoiceIn = mkInput('text', 'gw-tts-voice', 'alloy');
+    gwOpenAiWrap.appendChild(labelWithInput('网关 TTS 发音人（OpenAI voice，如 alloy / nova）', gwTtsVoiceIn));
+    gwEndpointWrap.appendChild(gwOpenAiWrap);
+
+    var gwUrlHint = effectiveNote(gwEndpointWrap, '未填写网关地址：ASR/TTS 列表中的「网关」勾选项已锁定，仅使用端侧原生直连。');
+    gwUrlHint.id = 'gwUrlHint';
+    var gwBtnRow = el('div', 'row2');
+    gwBtnRow.style.marginTop = '8px';
+    var bGwTest = el('button', 'btn ghost', '测试网关连通');
+    bGwTest.id = 'btnGwTest';
+    var bGwSaveUrl = el('button', 'btn ghost', '保存网关配置');
+    bGwSaveUrl.id = 'btnGwSaveUrl';
+    var bGwAdmin = el('button', 'btn ghost', '打开 Docker 网关后台设置页');
+    bGwAdmin.id = 'btnGwAdmin';
+    gwBtnRow.appendChild(bGwTest);
+    gwBtnRow.appendChild(bGwSaveUrl);
+    gwBtnRow.appendChild(bGwAdmin);
+    gwEndpointWrap.appendChild(gwBtnRow);
+    var gwTestOut = el('div', 'hint', '');
+    gwTestOut.id = 'gwTestOut';
+    gwEndpointWrap.appendChild(gwTestOut);
+    cGw.appendChild(gwEndpointWrap);
     box.appendChild(cGw);
 
     /* ============================================================
@@ -4921,6 +4978,17 @@
     xfCredPanel.appendChild(xfTtsSub);
     cTts.appendChild(xfCredPanel);
 
+    /* ---- 自建 Docker / OpenAI 网关 TTS 面板 ---- */
+    var gwTtsPanel = el('div', '');
+    gwTtsPanel.id = 'gwTtsPanel';
+    gwTtsPanel.appendChild(el('div', 'subhd', 'Docker / OpenAI 兼容网关 TTS 试听'));
+    var gwTtsHint = el('div', 'hint', '当前 TTS 链已包含「自建网关 TTS」，将按上方分类 3 配置的网关 URL 与协议合成语音。');
+    gwTtsPanel.appendChild(gwTtsHint);
+    var bPrevGw = el('button', 'btn ghost', '试听网关 TTS');
+    bPrevGw.id = 'btnPrevGw';
+    gwTtsPanel.appendChild(bPrevGw);
+    cTts.appendChild(gwTtsPanel);
+
     var gwActRow = el('div', 'row2');
     gwActRow.style.marginTop = '14px';
     var bSave = el('button', 'btn', '保存 ASR 与 TTS 全部配置');
@@ -4931,6 +4999,19 @@
 
     /* ===================== 联动显隐与原厂音色锁定 ===================== */
     function syncAllVoicePanels() {
+      var hasGwUrl = !!(gwUrlIn.value && gwUrlIn.value.replace(/^\s+|\s+$/g, ''));
+      asrChainCtrl.setDisabled('gw', !hasGwUrl, '需先在分类 3 填写网关 URL');
+      ttsChainCtrl.setDisabled('gw', !hasGwUrl, '需先在分类 3 填写网关 URL');
+      gwOpenAiWrap.style.display = (hasGwUrl && gwProtoSel.value !== 'r1_gateway') ? '' : 'none';
+      bGwAdmin.style.display = hasGwUrl ? '' : 'none';
+      if (!hasGwUrl) {
+        gwUrlHint.textContent = '未填写网关地址：ASR/TTS 列表中的「网关」勾选项已锁定，全部走端侧原生直连。';
+        gwUrlHint.className = 'hint eff';
+      } else {
+        gwUrlHint.textContent = '已配置网关地址：ASR/TTS「网关」勾选项已解锁，可在下方排序或在「AI 大模型」页设置是否由网关托管对话。';
+        gwUrlHint.className = 'hint eff';
+      }
+
       var on = !!gwCb.checked;
       gwBody.className = 'gwBody' + (on ? ' show' : '');
       asrClosedHint.style.display = on ? 'none' : '';
@@ -4950,6 +5031,7 @@
       var needXfAsr = on && asrChainCtrl.has('xf');
       var needXfTts = on && ttsChainCtrl.has('xf');
       var needXf = needXfAsr || needXfTts;
+      var needGwTts = on && hasGwUrl && ttsChainCtrl.has('gw');
 
       sfWrap.style.display = needSf ? '' : 'none';
       doubaoCredPanel.style.display = needDb ? '' : 'none';
@@ -4959,6 +5041,7 @@
       edgeTtsPanel.style.display = needEdge ? '' : 'none';
       xfCredPanel.style.display = needXf ? '' : 'none';
       xfTtsSub.style.display = needXfTts ? '' : 'none';
+      gwTtsPanel.style.display = needGwTts ? '' : 'none';
 
       var primaryTts = ttsList[0] || 'local';
       var hasLocal = false;
@@ -5046,8 +5129,18 @@
     send('gateway.get', {}, function (ok, g) {
       if (!ok || !g) { syncAllVoicePanels(); return; }
       gwCb.checked = !!g.enabled;
+      gwUrlIn.value = g.gw_url || '';
+      gwProtoSel.value = g.gw_protocol || 'auto';
+      gwApiKeyIn.value = g.gw_api_key || '';
+      gwAsrModelIn.value = g.gw_openai_asr_model || 'whisper-1';
+      gwTtsModelIn.value = g.gw_tts_model || 'tts-1';
+      gwTtsVoiceIn.value = g.gw_tts_voice || 'alloy';
       var defAsr = g.asr_chain || 'sf_direct,xf';
-      var defTts = g.tts_chain || (g.tts_engine === 'xf' ? 'xf,edge,local' : 'edge,xf,local');
+      var defTts = g.tts_chain || (g.tts_engine === 'gw'
+        ? 'gw,edge,xf,local'
+        : (g.tts_engine === 'doubao'
+          ? 'doubao,edge,xf,local'
+          : (g.tts_engine === 'xf' ? 'xf,edge,local' : 'edge,xf,local')));
       asrChainCtrl.setOrder(defAsr);
       ttsChainCtrl.setOrder(defTts);
       sfKey.value = g.sf_key || '';
@@ -5288,13 +5381,19 @@
       if (ttsArr.length === 0) ttsArr = ['local'];
       var onlineTts = 'edge';
       for (var i = 0; i < ttsArr.length; i++) {
-        if (ttsArr[i] === 'doubao' || ttsArr[i] === 'edge' || ttsArr[i] === 'xf') {
+        if (ttsArr[i] === 'gw' || ttsArr[i] === 'doubao' || ttsArr[i] === 'edge' || ttsArr[i] === 'xf') {
           onlineTts = ttsArr[i];
           break;
         }
       }
       return {
         gw_mode: 'direct_ai',
+        gw_url: (gwUrlIn.value || '').replace(/^\s+|\s+$/g, ''),
+        gw_protocol: gwProtoSel.value || 'auto',
+        gw_api_key: gwApiKeyIn.value || '',
+        gw_openai_asr_model: gwAsrModelIn.value || 'whisper-1',
+        gw_tts_model: gwTtsModelIn.value || 'tts-1',
+        gw_tts_voice: gwTtsVoiceIn.value || 'alloy',
         asr_chain: asrArr.join(','),
         tts_chain: ttsArr.join(','),
         sf_key: sfKey.value,
@@ -5314,11 +5413,49 @@
       };
     }
 
+    gwUrlIn.oninput = syncAllVoicePanels;
+    gwProtoSel.onchange = syncAllVoicePanels;
+
+    bGwTest.onclick = function () {
+      runCredTest(bGwTest, gwTestOut, 'gateway.ping', function () {
+        return {
+          url: (gwUrlIn.value || '').replace(/^\s+|\s+$/g, ''),
+          gw_protocol: gwProtoSel.value || 'auto',
+          gw_api_key: gwApiKeyIn.value || ''
+        };
+      }, function (d) {
+        return (d.note || '网关连通正常') + (d.latencyMs ? ('（' + d.latencyMs + 'ms）') : '');
+      });
+    };
+
+    bGwSaveUrl.onclick = function () {
+      var body = buildGatewayPayload();
+      send('gateway.set', body, function (ok, d, err) {
+        if (!ok) { toast('保存失败：' + ((d && d.msg) || errText(err, 'gateway.set'))); return; }
+        loadConfig();
+        syncAllVoicePanels();
+        toast('网关地址与协议配置已保存');
+      });
+    };
+
+    bGwAdmin.onclick = function () {
+      var first = splitVoiceTokens(gwUrlIn.value)[0] || '';
+      if (!first) { toast('请先填写网关 URL'); return; }
+      if (!/^https?:\/\//i.test(first)) first = 'http://' + first;
+      window.open(first, '_blank');
+    };
+
     gwCb.onchange = function () {
       var want = this.checked;
       var self = this;
       var payload = buildGatewayPayload();
-      send('gateway.set', payload, function () {
+      send('gateway.set', payload, function (setOk, setD, setErr) {
+        if (!setOk) {
+          self.checked = !want;
+          syncAllVoicePanels();
+          toast('保存参数失败：' + ((setD && setD.msg) || errText(setErr, 'gateway.set')));
+          return;
+        }
         send('gateway.toggle', {
           on: want,
           gw_mode: payload.gw_mode,
@@ -5326,12 +5463,13 @@
           tts_chain: payload.tts_chain
         }, function (ok, d, err) {
           if (!ok) {
-            self.checked = false;
+            self.checked = !want;
             syncAllVoicePanels();
             toast('切换失败：' + errText(err, 'gateway.toggle'));
             return;
           }
           self.checked = !!d.on;
+          if (typeof loadConfig === 'function') loadConfig();
           syncAllVoicePanels();
           toast(d.on ? '自建语音模式：已开启' : '自建语音模式：已关闭');
         });
@@ -5378,6 +5516,9 @@
     bPrevXf.onclick = function () {
       preview('xf', xfVoiceCtrl.getPrimary(), bPrevXf);
     };
+    bPrevGw.onclick = function () {
+      preview('gw', (gwTtsVoiceIn.value || 'alloy'), bPrevGw);
+    };
     bSfTest.onclick = function () {
       runCredTest(bSfTest, sfTestOut, 'voice.sf.test', function () {
         return { sf_key: sfKey.value, asr_model: asrModelIn.value || 'FunAudioLLM/SenseVoiceSmall' };
@@ -5407,6 +5548,11 @@
       send('voice.tts.preview', {
         engine: engine,
         voice: voice,
+        gw_url: (gwUrlIn.value || '').replace(/^\s+|\s+$/g, ''),
+        gw_protocol: gwProtoSel.value || 'auto',
+        gw_api_key: gwApiKeyIn.value || '',
+        gw_tts_model: gwTtsModelIn.value || 'tts-1',
+        gw_tts_voice: gwTtsVoiceIn.value || 'alloy',
         sf_key: sfKey.value,
         doubao_app_id: dbApp.value,
         doubao_token: dbTok.value,
@@ -5456,7 +5602,7 @@
 
   function pageLight(box) {
     var c1 = el('div', 'card');
-    c1.appendChild(el('div', 'hd', '基础'));
+    c1.appendChild(el('div', 'hd', '基础控制（切换即时生效）'));
     var kv = el('div', 'kv');
     kv.appendChild(el('span', null, '音乐氛围灯开关'));
     var sw = el('label', 'sw');
@@ -5589,19 +5735,18 @@
       })(COLORS[ci2]);
     }
     c2.appendChild(swRow);
-    box.appendChild(c2);
 
-    var b = el('button', 'btn', '应用灯光设置');
+    var b = el('button', 'btn block', '保存并应用音乐灯效');
     b.onclick = function () {
       var effect = $('c_light_effect').value;
       var color = $('c_light_color').value;
       var isOff = (effect === 'off');
-      // ★ 先下发亮度/速度（!isOff 时）再切换效果，确保动画启动即按最新参数运行；
-      //   effect=off 时绝不发亮度，避免把刚熄灭的灯重新点亮。
+      // ★ 先下发本卡片亮度/速度（!isOff 时）再切换效果，确保动画启动即按最新参数运行；
+      //   effect=off 时绝不发亮度，避免把刚熄灭的灯重新点亮；
+      //   本按钮仅作用于「音乐灯效与颜色」卡片，不越权修改基础开关或纯夜灯参数。
       if (!isOff) {
         send('light.brightness', { value: parseInt($('c_light_brightness').value, 10) });
         send('light.speed', { value: parseInt($('c_light_speed').value, 10) });
-        send('light.scale', { value: scSw.isOn() ? 1 : 0 });
       }
       send('light.effect', { effect: effect, color: color }, function (ok, d, err) {
         if (!ok) {
@@ -5613,19 +5758,24 @@
         if (sw) sw.checked = !isOff;
         refreshLightHint(d);
         var only = d ? !(d.musicOnly === false) : moSw.isOn();
-        // 存下参数，下次进来还是这套
+        var nightOn = !!(d && d.night && d.night.enabled);
+        var msg = isOff
+          ? '音乐氛围灯已关闭'
+          : (nightOn
+            ? '音乐灯效已保存（纯夜灯开启中，关闭夜灯后生效）'
+            : (only && !(d && d.musicPlaying) ? '音乐灯效已保存（播放音乐时自动亮起）' : '音乐灯效已应用'));
+        // 仅保存本卡片音乐灯效参数，下次进来保持一致
         saveCfg({
           'light.enabled': !isOff,
-          'light.musicOnly': only,
           'light.effect': effect,
           'light.color': color,
           'light.brightness': $('c_light_brightness').value,
-          'light.speed': $('c_light_speed').value,
-          'light.scale': scSw.isOn() ? 1 : 0
-        }, isOff ? '灯光已关闭' : (only && !(d && d.musicPlaying) ? '灯效已保存（播放音乐时自动亮起）' : '灯光已应用'));
+          'light.speed': $('c_light_speed').value
+        }, msg);
       });
     };
-    box.appendChild(b);
+    c2.appendChild(b);
+    box.appendChild(c2);
 
     var cNight = el('div', 'card');
     cNight.appendChild(el('div', 'hd', '纯夜灯模式'));
@@ -5696,9 +5846,9 @@
     nlSw.input.onchange = function () {
       pushNightConfig(!!this.checked, this.checked ? '纯夜灯模式已开启' : '已关闭纯夜灯，恢复普通灯效');
     };
-    var nlApply = el('button', 'btn ghost', '保存并应用夜灯参数');
+    var nlApply = el('button', 'btn block', '保存并应用夜灯参数');
     nlApply.onclick = function () {
-      pushNightConfig(nlSw.isOn(), '夜灯参数已应用');
+      pushNightConfig(nlSw.isOn(), '夜灯参数已保存并应用');
     };
     cNight.appendChild(nlApply);
     box.appendChild(cNight);
