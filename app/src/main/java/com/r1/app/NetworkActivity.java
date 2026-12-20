@@ -214,8 +214,8 @@ public class NetworkActivity extends Activity {
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
         qLp.leftMargin = Ui.dp(this, 8);
         quit.setOnClickListener(v -> new Thread(() -> {
-            final String r = NetCtl.exitConfigMode();
-            runOnUiThread(() -> { appendLog("exit → " + brief(r)); probe(); });
+            final String r = NetCtl.quitConfigMode(this);
+            runOnUiThread(() -> { appendLog("quit → " + brief(r)); probe(); });
         }, "net-quit").start());
         row2.addView(quit, qLp);
         LinearLayout.LayoutParams r2Lp = Ui.matchWrap();
@@ -381,7 +381,7 @@ public class NetworkActivity extends Activity {
         statusLabel.setText("检测中…");
         new Thread(() -> {
             final String state = NetCtl.queryConfigState();
-            final String ssid = NetCtl.currentSsid();
+            final String ssid = NetCtl.currentSsid(NetworkActivity.this);
             final boolean onAp = ssid != null && ssid.startsWith(NetCtl.AP_PREFIX);
             // ★ 连上热点后，DHCP 给的网关就是音箱本身 —— 现探现用，不写死
             final String gw = onAp ? NetCtl.detectAndCacheGateway(NetworkActivity.this) : null;
@@ -416,7 +416,7 @@ public class NetworkActivity extends Activity {
                     sb.append("设备已在配置态（已脱离你家 Wi-Fi）。"
                             + "请到手机 WLAN 里连 " + NetCtl.AP_PREFIX + "xxxx（无密码）。");
                 } else if (online) {
-                    sb.append("设备在线（" + NetCtl.DEFAULT_IP + "），正常联网。"
+                    sb.append("设备在线（" + NetCtl.targetIp() + "），正常联网。"
                             + "要换 Wi-Fi 就走上面的「自动进入配置」。");
                 } else {
                     sb.append("设备不在线。这中间大概率是它已经进了配置态（已脱离局域网）。\n"
@@ -601,7 +601,7 @@ public class NetworkActivity extends Activity {
             toast("请填密码（开放网络请把加密切成「开放」）");
             return;
         }
-        if (!NetCtl.onConfigAp() || !NetCtl.apReachable(this)) {
+        if (!NetCtl.onConfigAp(this) || !NetCtl.apReachable(this)) {
             new AlertDialog.Builder(this)
                     .setTitle("还没连上配网热点")
                     .setMessage("要下发凭据，手机必须先连上设备的配网热点 "

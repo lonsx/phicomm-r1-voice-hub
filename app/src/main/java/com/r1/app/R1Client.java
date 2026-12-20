@@ -35,7 +35,7 @@ public class R1Client {
     /** 异步应答回调：resp 为完整响应 JSON（含 ok / data / err） */
     public interface Resp { void onResult(JSONObject resp); }
 
-    private final java.util.HashMap<String, Resp> pending = new java.util.HashMap<>();
+    private final java.util.concurrent.ConcurrentHashMap<String, Resp> pending = new java.util.concurrent.ConcurrentHashMap<>();
     private int callSeq = 0;
 
     /**
@@ -104,9 +104,9 @@ public class R1Client {
     private final AtomicBoolean closed = new AtomicBoolean(false);
     private final SecureRandom random = new SecureRandom();
 
-    private Socket socket;
-    private InputStream in;
-    private OutputStream out;
+    private volatile Socket socket;
+    private volatile InputStream in;
+    private volatile OutputStream out;
 
     /** 最近一次的播放/设备信息，供 UI 直接读取 */
     public volatile JSONObject lastInfo;
@@ -348,10 +348,17 @@ public class R1Client {
         long len = b1 & 0x7F;
 
         if (len == 126) {
-            len = ((long) in.read() << 8) | in.read();
+            int hi = in.read();
+            int lo = in.read();
+            if (hi < 0 || lo < 0) throw new Exception("帧长度截断");
+            len = ((long) (hi & 0xFF) << 8) | (lo & 0xFF);
         } else if (len == 127) {
             len = 0;
-            for (int i = 0; i < 8; i++) len = (len << 8) | in.read();
+            for (int i = 0; i < 8; i++) {
+                int bi = in.read();
+                if (bi < 0) throw new Exception("帧长度截断");
+                len = (len << 8) | (bi & 0xFF);
+            }
         }
         byte[] mask = null;
         if (masked) {
@@ -386,6 +393,18 @@ public class R1Client {
     public void close() {
         boolean first = closed.compareAndSet(false, true);
         closeQuietly();
+        io.shutdownNow();
+        tx.shutdownNow();
+        java.util.List<Resp> orphan = new java.util.ArrayList<>(pending.values());
+        pending.clear();
+        for (Resp p : orphan) {
+            try {
+                JSONObject err = new JSONObject();
+                err.put("ok", false);
+                err.put("err", "E_CLOSED");
+                p.onResult(err);
+            } catch (Exception ignore) { }
+        }
         if (first) {
             try { listener.onClose(1000, "连接已断开"); } catch (Exception ignore) { }
         }

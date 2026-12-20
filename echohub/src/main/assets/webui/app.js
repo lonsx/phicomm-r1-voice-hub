@@ -158,7 +158,7 @@
     notifyHostStatus(false, '');
     if (label) $('devName').textContent = label;
     clearConnectTimer();
-    setTimeout(connect, reconnectDelay);
+    connectTimer = setTimeout(connect, reconnectDelay);
     reconnectDelay = Math.min(reconnectDelay * 1.6, 8000);
   }
 
@@ -297,9 +297,20 @@
 
   var TABS = ['music', 'screen', 'sound', 'bt', 'dev'];
   var curTab = 'music';
+  var qrLayer = null;
+  var qrTimer = null;
+  var qrCloseDelayTimer = null;
+
+  function closeQr() {
+    if (qrTimer) { clearInterval(qrTimer); qrTimer = null; }
+    if (qrCloseDelayTimer) { clearTimeout(qrCloseDelayTimer); qrCloseDelayTimer = null; }
+    if (qrLayer && qrLayer.parentNode) qrLayer.parentNode.removeChild(qrLayer);
+    qrLayer = null;
+  }
 
   function switchTab(name) {
     if (TABS.indexOf(name) < 0) return;
+    closeQr();
     curTab = name;
     var i;
     for (i = 0; i < TABS.length; i++) {
@@ -673,10 +684,13 @@
         if ($('btnFav')) $('btnFav').className = 'ico sm';
         if (lrcMode) ensureLyricsForCurrent();
       } else {
-        send('fav.has', { title: title, artist: artist === '--' ? '' : artist }, function (ok, d) {
-          var bf = $('btnFav');
-          if (bf) bf.className = 'ico sm' + (ok && d && d.has ? ' favOn' : '');
-        });
+        (function (favKey) {
+          send('fav.has', { title: title, artist: artist === '--' ? '' : artist }, function (ok, d) {
+            if (favKey !== lastExtrasKey) return;
+            var bf = $('btnFav');
+            if (bf) bf.className = 'ico sm' + (ok && d && d.has ? ' favOn' : '');
+          });
+        })(playingKey);
         ensureLyricsForCurrent();
       }
     }
@@ -821,7 +835,7 @@
           setTimeout(refreshPlay, 400);
         });
       }
-      inp.onkeydown = function (e) { if (e && e.key === 'Enter') doDemand('play'); };
+      inp.onkeydown = function (e) { if (e && (e.keyCode === 13 || e.which === 13 || e.key === 'Enter')) doDemand('play'); };
 
       var row = el('div', 'row2');
       var bNext = el('button', 'btn ghost', '下一首插队');
@@ -1331,7 +1345,7 @@
     }
 
     sBtn.onclick = runSearch;
-    inp.onkeydown = function (e) { if (e && e.key === 'Enter') runSearch(); };
+    inp.onkeydown = function (e) { if (e && (e.keyCode === 13 || e.which === 13 || e.key === 'Enter')) runSearch(); };
     if (searchState.src === 'fm') ensureFmLoaded();
     renderResults();
     $('sub').style.display = 'block';
@@ -2168,6 +2182,10 @@
     $('btnScreenStop').onclick = function () {
       screenOn = false;
       screenBusy = false;
+      if (lastFrameUrl && window.URL && URL.revokeObjectURL) {
+        try { URL.revokeObjectURL(lastFrameUrl); } catch (ignore) {}
+        lastFrameUrl = '';
+      }
       send('screen.stream.stop');
       $('screenTag').textContent = '未开启';
       $('screenImg').style.display = 'none';
@@ -2265,7 +2283,7 @@
           else toast('播报失败：' + errText(err, 'voice.speak'));
         });
       };
-      spIn.onkeydown = function (e) { if (e && e.key === 'Enter') spBtn.click(); };
+      spIn.onkeydown = function (e) { if (e && (e.keyCode === 13 || e.which === 13 || e.key === 'Enter')) spBtn.click(); };
       sBar.appendChild(spIn);
       sBar.appendChild(spBtn);
       spCard.appendChild(sBar);
@@ -2438,11 +2456,14 @@
         $('eqOn').checked = false;
         $('bassOn').checked = false;
         $('loudOn').checked = false;
+        if ($('eqPreset')) $('eqPreset').disabled = true;
+        if ($('eqPresetBox')) $('eqPresetBox').style.display = 'none';
         $('eqHint').textContent = '当前固件没有音效模块（sound_effects 类缺失），音效功能不可用。';
         $('eqBands').className = 'eqBands off';
         $('sqTag').textContent = '不可用';
         return;
       }
+      if ($('eqPreset')) $('eqPreset').disabled = false;
       $('eqOn').checked = !!d.eqEnabled;
       if (d.bassEnabled != null) $('bassOn').checked = !!d.bassEnabled;
       else if (CFG['sound.bass.enabled'] != null) $('bassOn').checked = !!CFG['sound.bass.enabled'];
@@ -2536,12 +2557,17 @@
         $('btTag').textContent = d.enabled ? '已开启' : '已关闭';
         $('btOn').checked = !!d.enabled;
       }
-      refreshBtList();
+      renderBtList(ok, d);
     });
   }
 
   function refreshBtList() {
     send('bt.list', {}, function (ok, d) {
+      renderBtList(ok, d);
+    });
+  }
+
+  function renderBtList(ok, d) {
       var box = $('btList');
       box.innerHTML = '';
       if (!ok || !d || !d.devices || !d.devices.length) {
@@ -2560,7 +2586,6 @@
         row.appendChild(b);
         box.appendChild(row);
       }
-    });
   }
 
   function bindBtAction(btn, dev) {
@@ -2622,6 +2647,7 @@
     var p = subPages[id];
     if (!p) return;
     $('subTitle').textContent = p.title;
+    closeQr();
     var body = $('subBody');
     body.innerHTML = '';
     p.build(body);
@@ -2630,6 +2656,7 @@
   }
 
   function closeSub() {
+    closeQr();
     $('sub').style.display = 'none';
     loadConfig();   // 二级页可能改过配置，回来时重新拉一次
   }
@@ -3706,9 +3733,9 @@
         'music.local.user': INPUTS.navidrome.user.value,
         'music.local.pass': INPUTS.navidrome.pass.value,
         'music.local.bitrate': INPUTS.navidrome.bitrate.value,
-        'music.netease.enabled': true,
-        'music.qq.enabled': true,
-        'music.kuwo.enabled': true,
+        'music.netease.enabled': CFG['music.netease.enabled'] !== false,
+        'music.qq.enabled': CFG['music.qq.enabled'] !== false,
+        'music.kuwo.enabled': CFG['music.kuwo.enabled'] !== false,
         'music.local.enabled': !!(INPUTS.navidrome.enabled.isOn() && INPUTS.navidrome.url.value && INPUTS.navidrome.pass.value),
         'book.enabled': abOn.isOn(),
         'book.source': abSrcSel.value,
@@ -3848,15 +3875,7 @@
      *   路径 B docker 版 → 调 auth.docker.qr.*（拿 base64 也是在同一弹层渲染）
      *   两者的图都在同一个弹层里显示，用户无感。 */
 
-    /** 当前打开的扫码弹层（同时只允许一个） */
-    var qrLayer = null;
-    var qrTimer = null;
-
-    function closeQr() {
-      if (qrTimer) { clearInterval(qrTimer); qrTimer = null; }
-      if (qrLayer && qrLayer.parentNode) qrLayer.parentNode.removeChild(qrLayer);
-      qrLayer = null;
-    }
+    /** 当前打开的扫码弹层（已提升至模块作用域，切页/关闭自动清理） */
 
     /**
      * 扫码按钮。
@@ -4004,7 +4023,8 @@
         ui.tip.textContent = '直连扫码暂不可用';
         fb.innerHTML = '音箱已尝试直连直登通道获取二维码，但未能成功。<br><br>'
           + '请检查音箱网络是否正常，或在对应平台填写自建 Docker 服务地址，或切换为 <b>聚合音乐 API</b> 在线扫码。<br><br>'
-          + '原因：' + (errMsg || '未知');
+          + '原因：';
+        fb.appendChild(document.createTextNode(String(errMsg || '未知')));
       }
       /* 说明块不需要白底方框，直接铺满弹层 */
       ui.wrap.style.background = 'transparent';
@@ -4040,7 +4060,8 @@
             clearInterval(qrTimer); qrTimer = null;
             setQrState('登录成功' + (d.nick ? '，欢迎 ' + d.nick : ''), 'ok');
             refreshAuthStatus();
-            setTimeout(closeQr, 1400);
+            if (qrCloseDelayTimer) clearTimeout(qrCloseDelayTimer);
+            qrCloseDelayTimer = setTimeout(closeQr, 1400);
           } else if (d.state === 'scanned') {
             setQrState('已扫码，请在手机上确认', '');
           } else if (d.state === 'expired' || d.state === 'error') {
@@ -4190,7 +4211,7 @@
     box.appendChild(mkGuide(
       '<b>天气查询说明：</b>未开启和风天气或未填专属 Host 时，问天气会自动使用内置实时天气/免费兜底（不再错发给离线大模型）。<br>'
       + '· <b>方式 A · 传统 API Key</b>：填入控制台「我的 API Host」（如 <code>https://xxxx.re.qweatherapi.com</code>）+ <b>API Key + 默认城市</b>。<br>'
-      + '· <b>方式 B · JWT（Ed25519）</b>：填入专属 API Host、<b>Kid</b>、<b>Project ID</b> 与 <b>Issuer</b>。'
+      + '· <b>方式 B · JWT（Ed25519）</b>：填入专属 API Host、<b>Kid</b>、<b>Project ID</b> 与 <b>Ed25519 私钥</b>（PEM/Base64/Hex）或设备私钥文件路径。'
     ));
     var card = el('div', 'card');
     card.appendChild(el('div', 'hd', '和风天气'));
@@ -4200,7 +4221,7 @@
     authModeF.appendChild(el('label', null, '认证方式指引'));
     var authSel = mkSelect('qw-auth-mode', [
       { v: 'key', t: '传统 API Key（API Host + API Key + 默认城市）' },
-      { v: 'jwt', t: 'Ed25519 JWT 认证（API Host + Kid + 项目 ID）' }
+      { v: 'jwt', t: 'Ed25519 JWT 认证（API Host + Kid + 项目 ID + 私钥）' }
     ]);
     authModeF.appendChild(authSel);
     card.appendChild(authModeF);
@@ -4215,14 +4236,20 @@
       '控制台项目列表里的 10 位 Project ID（如 24A5B...）');
     cfgField(card, 'JWT 签发者 (Issuer，可选)', 'weather.iss',
       '一般留空或填与控制台一致的 Issuer');
+    cfgField(card, 'Ed25519 私钥（PEM / Base64 / 64 位 Hex）', 'weather.privateKey',
+      '优先使用此私钥在音箱端签名生成 EdDSA JWT（可用 \\n 表示换行）', true);
+    cfgField(card, 'Ed25519 私钥文件路径（可选）', 'weather.privateKeyPath',
+      '如已上传到音箱本地（例如 /data/local/tmp/ed25519-private.pem），留空则仅用上方私钥内容');
     cfgField(card, '默认城市', 'weather.city',
       '语音问「今天/明天天气」且未说城市名时使用，如：北京 / 成都');
     box.appendChild(card);
-    if (CFG['weather.kid'] || CFG['weather.projectId']) authSel.value = 'jwt';
+    if (CFG['weather.kid'] || CFG['weather.projectId'] || CFG['weather.privateKey'] || CFG['weather.privateKeyPath']) {
+      authSel.value = 'jwt';
+    }
     authSel.onchange = function () {
       toast(this.value === 'key'
         ? 'API Key 模式：请填写 API Host、API Key 与默认城市'
-        : 'JWT 模式：请填写 API Host、Kid 与 Project ID');
+        : 'JWT 模式：请填写 API Host、Kid、Project ID 与 Ed25519 私钥');
     };
     var wBtns = el('div', 'row');
     var bSaveW = el('button', 'btn', '保存天气配置');
@@ -5252,9 +5279,13 @@
     };
 
     bTts.onclick = function () {
+      var sp = parseInt(speedIn.value, 10);
+      var pt = parseInt(pitchIn.value, 10);
+      if (isNaN(sp)) sp = 70;
+      if (isNaN(pt)) pt = 50;
       send('voice.tts.set', {
-        speed: String(parseInt(speedIn.value, 10) || 70),
-        pitch: String(parseInt(pitchIn.value, 10) || 50)
+        speed: String(sp),
+        pitch: String(pt)
       }, function (ok, d, err) {
         if (!ok) { toast('设置失败：' + errText(err, 'voice.tts.set')); return; }
         toast('已应用语速/音调');
@@ -5745,8 +5776,10 @@
       //   effect=off 时绝不发亮度，避免把刚熄灭的灯重新点亮；
       //   本按钮仅作用于「音乐灯效与颜色」卡片，不越权修改基础开关或纯夜灯参数。
       if (!isOff) {
-        send('light.brightness', { value: parseInt($('c_light_brightness').value, 10) });
-        send('light.speed', { value: parseInt($('c_light_speed').value, 10) });
+        var bv = parseInt($('c_light_brightness').value, 10);
+        var sv = parseInt($('c_light_speed').value, 10);
+        if (!isNaN(bv)) send('light.brightness', { value: bv });
+        if (!isNaN(sv)) send('light.speed', { value: sv });
       }
       send('light.effect', { effect: effect, color: color }, function (ok, d, err) {
         if (!ok) {
@@ -6071,7 +6104,8 @@
     var avSaveBtn = el('button', 'btn ghost', '保存独立闹钟音量');
     avSaveBtn.onclick = function () {
       var v = parseInt(avRange.value, 10) || 0;
-      send('alarm.vol', { volume: v }, function () {
+      send('alarm.vol', { volume: v }, function (ok, d, err) {
+        if (!ok) { toast('设置失败：' + errText(err, 'alarm.vol')); return; }
         saveCfg({ 'alarm.volume': v }, v <= 0 ? '闹钟音量已设为跟随当前音量' : ('独立闹钟音量已设为 ' + v + '%'));
       });
     };
@@ -6473,13 +6507,17 @@
     function runShellCmd(cmdText) {
       var cmd = String(cmdText || '').trim();
       if (!cmd) { toast('请输入 Shell 命令'); return; }
+      if (bAdbRun.disabled) return;
       adbIn.value = cmd;
       bAdbRun.disabled = true;
+      var chipEls = adbChips.querySelectorAll('button');
+      for (var ci = 0; ci < chipEls.length; ci++) chipEls[ci].disabled = true;
       var prefix = '$ ' + cmd + '\n';
       if (adbTerm.textContent.indexOf('暂无输出') >= 0) adbTerm.textContent = prefix + '执行中…\n';
       else adbTerm.textContent += '\n' + prefix + '执行中…\n';
       send('device.shell', { cmd: cmd, timeout: 8000 }, function (ok, d, err) {
         bAdbRun.disabled = false;
+        for (var ci2 = 0; ci2 < chipEls.length; ci2++) chipEls[ci2].disabled = false;
         var out = ok && d ? (d.out || '(无输出)') : ('执行失败：' + errText(err, 'device.shell'));
         var cur = adbTerm.textContent.replace(/执行中…\n$/, '');
         adbTerm.textContent = cur + out + '\n';
@@ -6562,9 +6600,10 @@
     switchTab('music');
     connect();
 
-    // 同步歌名歌词收藏高亮与睡眠倒计时，每 2.5 秒兜底拉一次进度
+    // 同步歌名歌词收藏高亮与睡眠倒计时；页面隐藏时暂停轮询，切回前台立即刷新
     var pollTick = 0;
     setInterval(function () {
+      if (document.hidden) return;
       pollTick++;
       if (ws && ws.readyState === 1 && curTab === 'music') {
         syncPlayerExtras();
@@ -6572,6 +6611,13 @@
         if (pollTick % 4 === 0) refreshSleepBadge();
       }
     }, 1000);
+    document.addEventListener('visibilitychange', function () {
+      if (!document.hidden && ws && ws.readyState === 1 && curTab === 'music') {
+        syncPlayerExtras();
+        refreshPlay();
+        refreshSleepBadge();
+      }
+    });
   }
 
   if (document.readyState === 'loading') {

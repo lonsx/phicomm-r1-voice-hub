@@ -29,6 +29,8 @@ import java.lang.reflect.Method;
  */
 final class HandlerRegistrar {
 
+    private static volatile boolean handlersRegistered = false;
+
     /**
      * 要注册的 handler。顺序即 addLast 顺序。
      *
@@ -110,7 +112,11 @@ final class HandlerRegistrar {
                 try { eng = Ref.call(ctxOrNull, "engine"); } catch (Throwable ignore) { }
             }
             if (eng != null) {
-                try { l = new EngineBridge(eng).lightListener(); } catch (Throwable ignore) { }
+                try {
+                    EngineBridge tmp = new EngineBridge(null);
+                    tmp.attach(eng);
+                    l = tmp.lightListener();
+                } catch (Throwable ignore) { }
             }
         }
         if (l != null) lightListenerRef = l;
@@ -142,7 +148,8 @@ final class HandlerRegistrar {
             try {
                 Object light = null;
                 try {
-                    EngineBridge tmpBridge = new EngineBridge(engine);
+                    EngineBridge tmpBridge = new EngineBridge(null);
+                    tmpBridge.attach(engine);
                     tmpBridge.settingHandler();
                     light = tmpBridge.lightListener();
                     if (light != null) lightListenerRef = light;
@@ -202,6 +209,9 @@ final class HandlerRegistrar {
          * 不复用会出两个播放器抢音频焦点（老汪线上跑的就是复用）。 */
         playerRef = player;
 
+        if (handlersRegistered) {
+            return HANDLERS.length;
+        }
         int ok = 0;
         for (String cn : HANDLERS) {
             try {
@@ -225,6 +235,7 @@ final class HandlerRegistrar {
                 L.w("handler 注册失败 " + cn + " : " + t);
             }
         }
+        if (ok > 0) handlersRegistered = true;
         L.i("handler 注册完成 " + ok + "/" + HANDLERS.length);
         return ok;
     }

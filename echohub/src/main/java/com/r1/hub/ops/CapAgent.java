@@ -103,9 +103,21 @@ public final class CapAgent {
     /** 路径 2（较快，省掉 -p PNG 编码与写临时文件）：/system/bin/screencap 输出 raw RGBA → Bitmap → JPEG */
     private static byte[] grabViaRawScreencap(int quality, int seqHeader) {
         Process p = null;
+        Thread killer = null;
+        InputStream in = null;
         try {
             p = Runtime.getRuntime().exec(new String[]{"/system/bin/screencap"});
-            InputStream in = p.getInputStream();
+            final Process fp = p;
+            killer = new Thread(new Runnable() {
+                @Override
+                public void run() {
+                    sleep(5000L);
+                    try { fp.destroy(); } catch (Throwable ignore) { }
+                }
+            }, "cap-raw-killer");
+            killer.setDaemon(true);
+            killer.start();
+            in = p.getInputStream();
             byte[] hdr = readExact(in, 12);
             if (hdr == null) return null;
             int w = leInt(hdr, 0);
@@ -127,7 +139,13 @@ public final class CapAgent {
         } catch (Throwable t) {
             return null;
         } finally {
-            if (p != null) try { p.destroy(); } catch (Throwable ignore) { }
+            if (killer != null) killer.interrupt();
+            if (in != null) try { in.close(); } catch (Throwable ignore) { }
+            if (p != null) {
+                try { p.getErrorStream().close(); } catch (Throwable ignore) { }
+                try { p.getOutputStream().close(); } catch (Throwable ignore) { }
+                try { p.destroy(); } catch (Throwable ignore) { }
+            }
         }
     }
 
@@ -482,8 +500,10 @@ public final class CapAgent {
     private static int exec(String cmd, File workdir, int timeoutMs) {
         Process p = null;
         try {
-            p = Runtime.getRuntime().exec(new String[]{SH, "-c", cmd}, null,
-                    workdir != null ? workdir : tmpDir());
+            ProcessBuilder pb = new ProcessBuilder(SH, "-c", cmd);
+            pb.directory(workdir != null ? workdir : tmpDir());
+            pb.redirectErrorStream(true);
+            p = pb.start();
             final Process fp = p;
             final long waitMs = timeoutMs > 0 ? timeoutMs : 4000L;
             Thread killer = new Thread(new Runnable() {
@@ -496,7 +516,6 @@ public final class CapAgent {
             killer.setDaemon(true);
             killer.start();
             drain(p.getInputStream());
-            drain(p.getErrorStream());
             int rc = p.waitFor();
             killer.interrupt();
             return rc;
@@ -516,7 +535,9 @@ public final class CapAgent {
         Process p = null;
         Thread killer = null;
         try {
-            p = Runtime.getRuntime().exec(new String[]{SH, "-c", cmd});
+            ProcessBuilder pb = new ProcessBuilder(SH, "-c", cmd);
+            pb.redirectErrorStream(true);
+            p = pb.start();
             final Process fp = p;
             final long waitMs = timeoutMs > 0 ? timeoutMs : 5000L;
             killer = new Thread(new Runnable() {
@@ -530,7 +551,6 @@ public final class CapAgent {
             killer.start();
             ByteArrayOutputStream bos = new ByteArrayOutputStream(4096);
             drainTo(p.getInputStream(), bos);
-            drainTo(p.getErrorStream(), bos);
             p.waitFor();
             return new String(bos.toByteArray(), "UTF-8");
         } catch (Throwable t) {
@@ -545,13 +565,18 @@ public final class CapAgent {
         drainTo(in, null);
     }
 
+    private static final int MAX_CAPTURE_BYTES = 256 * 1024;
+
     private static void drainTo(InputStream in, ByteArrayOutputStream sink) {
         if (in == null) return;
         byte[] buf = new byte[2048];
         int n;
         try {
             while ((n = in.read(buf)) > 0) {
-                if (sink != null) sink.write(buf, 0, n);
+                if (sink != null && sink.size() < MAX_CAPTURE_BYTES) {
+                    int keep = Math.min(n, MAX_CAPTURE_BYTES - sink.size());
+                    sink.write(buf, 0, keep);
+                }
             }
         } catch (Throwable ignore) {
         } finally {

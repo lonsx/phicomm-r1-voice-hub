@@ -117,6 +117,8 @@ public final class DockerAuthAgent {
                         J.put(d, "note", "QQ 音乐服务二维码已就绪，请扫码确认");
                         return J.ok("", d);
                     }
+                    J.put(d, "note", "QQ 音乐服务未返回有效二维码，请检查 r1-qq-api 服务状态");
+                    return J.err("", "E_UPSTREAM", d.optString("note", "取 QQ 二维码失败"), d);
                 }
 
                 long ts = System.currentTimeMillis();
@@ -213,7 +215,10 @@ public final class DockerAuthAgent {
                     if (uid.length() > 0) J.put(d, "uid", uid);
                     if ("ok".equals(st)) {
                         String cookie = q.optString("cookie", "");
-                        if (cookie.length() > 0) J.put(d, "cookie", cookie);
+                        if (cookie.length() > 0) {
+                            AuthAgent.persistLogin("ximalaya", cookie, nick, uid, null);
+                            J.put(d, "cookie", cookie);
+                        }
                     }
                     return J.ok("", d);
                 }
@@ -338,7 +343,7 @@ public final class DockerAuthAgent {
                 }
                 if (isKuwoApp(app) || isXimalayaApp(app)) {
                     JSONObject h = get(base, "/health");
-                    boolean ok = h != null && h.optBoolean("ok", true);
+                    boolean ok = h != null && h.optBoolean("ok", false);
                     boolean isXm = isXimalayaApp(app);
                     J.put(d, "reachable", Boolean.valueOf(ok));
                     J.put(d, "qr_supported", Boolean.valueOf(ok && (isXm || h.optBoolean("qr_supported", false))));
@@ -350,11 +355,11 @@ public final class DockerAuthAgent {
                 }
                 if (isQqApp(app)) {
                     JSONObject q = get(base, "/recommend/get_recommend_newsong");
-                    if (q != null) {
-                        J.put(d, "reachable", Boolean.TRUE);
-                        J.put(d, "qr_supported", Boolean.TRUE);
-                        return J.ok("", d);
-                    }
+                    boolean ok = q != null;
+                    J.put(d, "reachable", Boolean.valueOf(ok));
+                    J.put(d, "qr_supported", Boolean.valueOf(ok));
+                    if (!ok) return J.err("", "E_UPSTREAM", "连不上 QQ 音乐服务 " + base, d);
+                    return J.ok("", d);
                 }
                 JSONObject k = get(base, "/login/qr/key?t=" + System.currentTimeMillis());
                 boolean ok = k != null;
@@ -590,10 +595,21 @@ public final class DockerAuthAgent {
         return imgUrl == null ? "" : imgUrl;
     }
 
-    static JSONObject fetchAggCookieStatus(String base) {
+    static JSONObject fetchAggCookieStatus(final String base) {
         JSONObject res = J.obj();
         JSONObject platforms = J.obj();
-        JSONObject cookies = get(base, "/api/v1/system/cookies");
+        java.util.concurrent.Future<JSONObject> fCookies = MusicAgent.submitSharedIo(new java.util.concurrent.Callable<JSONObject>() {
+            @Override public JSONObject call() { return get(base, "/api/v1/system/cookies"); }
+        });
+        java.util.concurrent.Future<JSONObject> fQrs = MusicAgent.submitSharedIo(new java.util.concurrent.Callable<JSONObject>() {
+            @Override public JSONObject call() { return get(base, "/api/v1/system/qr_login/sources"); }
+        });
+        JSONObject cookies = null;
+        JSONObject qrs = null;
+        try { cookies = fCookies.get(TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS); }
+        catch (Throwable ignore) { fCookies.cancel(true); }
+        try { qrs = fQrs.get(TIMEOUT_MS, java.util.concurrent.TimeUnit.MILLISECONDS); }
+        catch (Throwable ignore) { fQrs.cancel(true); }
         boolean reachable = cookies != null;
         String[] keys = {"netease", "qq", "kugou", "kuwo", "soda", "bilibili", "migu"};
         for (int i = 0; i < keys.length; i++) {
@@ -604,7 +620,6 @@ public final class DockerAuthAgent {
             J.put(row, "hasCookie", Boolean.valueOf(has));
             J.put(platforms, k, row);
         }
-        JSONObject qrs = get(base, "/api/v1/system/qr_login/sources");
         if (qrs != null && qrs.optJSONArray("data") != null) {
             J.put(res, "qrSources", qrs.optJSONArray("data"));
             reachable = true;
@@ -692,6 +707,10 @@ public final class DockerAuthAgent {
             TlsHttp.Resp r = TlsHttp.request(method, base + path, payload,
                     payload != null && payload.length > 0 ? "application/json; charset=UTF-8" : null,
                     hdrs, cookie, true, TIMEOUT_MS);
+            if (r.code < 200 || r.code >= 300) {
+                L.w("DockerAuthAgent " + method + " HTTP " + r.code + " " + base + path);
+                return null;
+            }
             String body = r.text().trim();
             if (body.length() == 0) return null;
             return new JSONObject(body);

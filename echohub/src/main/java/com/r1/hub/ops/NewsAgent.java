@@ -686,10 +686,14 @@ public final class NewsAgent {
         if (list.isEmpty()) return null;
         JSONArray arr = new JSONArray();
         for (int i = 0; i < list.size(); i++) arr.put(list.get(i));
-        return pickBestChannel(q, arr);
+        return pickBestChannel(q, arr, false);
     }
 
     private static JSONObject pickBestChannel(String q, JSONArray list) {
+        return pickBestChannel(q, list, true);
+    }
+
+    private static JSONObject pickBestChannel(String q, JSONArray list, boolean allowFallbackFirst) {
         if (list == null || list.length() == 0) return null;
         String nq = normalizeStationName(q);
         JSONObject best = null;
@@ -710,7 +714,7 @@ public final class NewsAgent {
                 best = item;
             }
         }
-        return bestScore >= 50 ? best : list.optJSONObject(0);
+        return bestScore >= 50 ? best : (allowFallbackFirst ? list.optJSONObject(0) : null);
     }
 
     private static String normalizeStationName(String s) {

@@ -249,12 +249,19 @@ public final class BookAgent {
                 if (resumeReq && qArg.length() == 0 && url.length() == 0) {
                     String reqAid = args == null ? "" : args.optString("albumId", "").trim();
                     JSONObject bp = reqAid.length() > 0 ? getBookProgress(reqAid, "") : null;
-                    String lastAid = bp != null ? bp.optString("albumId", reqAid) : ConfigAgent.getStr("book.lastAlbumId");
-                    String lastAlbum = bp != null ? bp.optString("album", "") : ConfigAgent.getStr("book.lastAlbum");
-                    int lastIdx = bp != null ? bp.optInt("epIndex", 0) : ConfigAgent.getInt("book.lastEpIndex", 0);
-                    String lastTitle = bp != null ? bp.optString("epTitle", "") : ConfigAgent.getStr("book.lastEpTitle");
-                    String lastUrl = bp != null ? bp.optString("url", "") : ConfigAgent.getStr("book.lastUrl");
-                    long rawPos = resumeCfg ? (bp != null ? bp.optLong("posMs", 0L) : longCfg("book.lastPosMs", 0L)) : 0L;
+                    String lastAid = bp != null ? bp.optString("albumId", reqAid)
+                            : (reqAid.length() > 0 ? reqAid : ConfigAgent.getStr("book.lastAlbumId"));
+                    String lastAlbum = bp != null ? bp.optString("album", "")
+                            : (reqAid.length() > 0 ? args.optString("album", "") : ConfigAgent.getStr("book.lastAlbum"));
+                    int lastIdx = bp != null ? bp.optInt("epIndex", 0)
+                            : (reqAid.length() > 0 ? 0 : ConfigAgent.getInt("book.lastEpIndex", 0));
+                    String lastTitle = bp != null ? bp.optString("epTitle", "")
+                            : (reqAid.length() > 0 ? "" : ConfigAgent.getStr("book.lastEpTitle"));
+                    String lastUrl = bp != null ? bp.optString("url", "")
+                            : (reqAid.length() > 0 ? "" : ConfigAgent.getStr("book.lastUrl"));
+                    long rawPos = resumeCfg
+                            ? (bp != null ? bp.optLong("posMs", 0L) : (reqAid.length() > 0 ? 0L : longCfg("book.lastPosMs", 0L)))
+                            : 0L;
                     long lastPos = rawPos > 5000L ? rawPos - 5000L : rawPos;
                     if (lastUrl.length() == 0 && lastAid.length() == 0) {
                         return J.err("", "E_NOT_FOUND", "还没有有声书收听记录");
@@ -272,26 +279,34 @@ public final class BookAgent {
                         }
                     }
                     if (autoplay && lastAid.length() > 0) {
-                        JSONArray eps = XimalayaDirect.episodes(lastAid, 1, 50, 0, cookie());
+                        int page = Math.max(1, (lastIdx / 50) + 1);
+                        int localIdx = Math.max(0, lastIdx % 50);
+                        JSONArray eps = XimalayaDirect.episodes(lastAid, page, 50, 0, cookie());
+                        if ((eps == null || eps.length() == 0) && page > 1) {
+                            page = 1;
+                            localIdx = 0;
+                            eps = XimalayaDirect.episodes(lastAid, 1, 50, 0, cookie());
+                        }
                         JSONArray q = buildQueue(eps, lastAlbum);
                         if (q.length() > 0) {
-                            int idx = Math.max(0, Math.min(lastIdx, q.length() - 1));
-                            JSONObject epObj = q.optJSONObject(idx);
+                            int qIdx = Math.max(0, Math.min(localIdx, q.length() - 1));
+                            int globalIdx = (page - 1) * 50 + qIdx;
+                            JSONObject epObj = q.optJSONObject(qIdx);
                             if (epObj != null && epObj.optString("url", "").length() > 0) {
                                 lastUrl = epObj.optString("url", lastUrl);
                                 lastTitle = epObj.optString("title", lastTitle);
                             }
-                            if (!PCtl.playQueue(q, idx)) {
+                            if (!PCtl.playQueue(q, qIdx)) {
                                 return J.err("", "E_NO_PLAYER", "播放器不可用，有声书起播失败");
                             }
-                            saveLastBook(lastAid, lastAlbum, idx, lastTitle, lastUrl, lastPos);
+                            saveLastBook(lastAid, lastAlbum, globalIdx, lastTitle, lastUrl, lastPos);
                             scheduleSeekIfNeeded(lastPos);
                             JSONObject d = J.obj();
                             J.put(d, "playing", Boolean.TRUE);
                             J.put(d, "resumed", Boolean.TRUE);
                             J.put(d, "title", lastTitle);
                             J.put(d, "album", lastAlbum);
-                            J.put(d, "epIndex", Integer.valueOf(idx));
+                            J.put(d, "epIndex", Integer.valueOf(globalIdx));
                             J.put(d, "posMs", Long.valueOf(lastPos));
                             return J.ok("", d);
                         }
@@ -525,29 +540,31 @@ public final class BookAgent {
                 ? ("id:" + albumId.trim())
                 : ("name:" + normBookKey(album));
         if ("id:".equals(key) || "name:".equals(key)) return;
-        JSONObject map = loadPosMap();
-        JSONObject row = J.obj();
-        J.put(row, "albumId", albumId == null ? "" : albumId.trim());
-        J.put(row, "album", album == null ? "" : album.trim());
-        J.put(row, "epIndex", Integer.valueOf(Math.max(0, epIdx)));
-        J.put(row, "epTitle", epTitle == null ? "" : epTitle.trim());
-        J.put(row, "url", url == null ? "" : url.trim());
-        J.put(row, "posMs", Long.valueOf(Math.max(0L, posMs)));
-        J.put(row, "updatedAt", Long.valueOf(System.currentTimeMillis()));
-        J.put(map, key, row);
-        if (map.length() > MAX_BOOK_POS) {
-            String oldestKey = null;
-            long oldestTs = Long.MAX_VALUE;
-            java.util.Iterator<String> it = map.keys();
-            while (it.hasNext()) {
-                String k = it.next();
-                JSONObject o = map.optJSONObject(k);
-                long ts = o == null ? 0L : o.optLong("updatedAt", 0L);
-                if (ts < oldestTs) { oldestTs = ts; oldestKey = k; }
+        synchronized (PROG_LOCK) {
+            JSONObject map = loadPosMap();
+            JSONObject row = J.obj();
+            J.put(row, "albumId", albumId == null ? "" : albumId.trim());
+            J.put(row, "album", album == null ? "" : album.trim());
+            J.put(row, "epIndex", Integer.valueOf(Math.max(0, epIdx)));
+            J.put(row, "epTitle", epTitle == null ? "" : epTitle.trim());
+            J.put(row, "url", url == null ? "" : url.trim());
+            J.put(row, "posMs", Long.valueOf(Math.max(0L, posMs)));
+            J.put(row, "updatedAt", Long.valueOf(System.currentTimeMillis()));
+            J.put(map, key, row);
+            if (map.length() > MAX_BOOK_POS) {
+                String oldestKey = null;
+                long oldestTs = Long.MAX_VALUE;
+                java.util.Iterator<String> it = map.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    JSONObject o = map.optJSONObject(k);
+                    long ts = o == null ? 0L : o.optLong("updatedAt", 0L);
+                    if (ts < oldestTs) { oldestTs = ts; oldestKey = k; }
+                }
+                if (oldestKey != null) map.remove(oldestKey);
             }
-            if (oldestKey != null) map.remove(oldestKey);
+            savePosMap(map);
         }
-        savePosMap(map);
 
         // 同步更新「我的节目」中对应书籍的播放进度
         synchronized (PROG_LOCK) {
@@ -819,14 +836,20 @@ public final class BookAgent {
     }
 
     private static void writeFileUtf8(File f, String content) {
+        File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
         try {
-            FileOutputStream fos = new FileOutputStream(f);
+            FileOutputStream fos = new FileOutputStream(tmp);
             try {
                 fos.write(content.getBytes("UTF-8"));
             } finally {
                 fos.close();
             }
+            if (!tmp.renameTo(f)) {
+                f.delete();
+                tmp.renameTo(f);
+            }
         } catch (Throwable t) {
+            try { tmp.delete(); } catch (Throwable ignore) { }
             L.w("BookAgent 写入文件失败 " + f.getName() + ": " + t.getMessage());
         }
     }

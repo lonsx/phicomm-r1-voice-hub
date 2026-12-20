@@ -4,7 +4,8 @@ services:
     container_name: r1-netease-api
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      # 仅建议绑定局域网 IP，如：R1_BIND_HOST=192.168.1.12 docker compose up -d
+      - "${R1_BIND_HOST:-0.0.0.0}:3000:3000"
     environment:
       NODE_ENV: production
     labels:

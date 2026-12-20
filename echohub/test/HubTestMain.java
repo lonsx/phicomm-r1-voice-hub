@@ -62,6 +62,7 @@ public final class HubTestMain {
             testNotFound(port);
             testMethodNotAllowed(port);
             testEtag(port);
+            testSecurityAndEd25519(port);
             testWebSocket(port);
         } finally {
             server.stop();
@@ -78,6 +79,127 @@ public final class HubTestMain {
     }
 
     // ---------------- HTTP 测试 ----------------
+
+    private static void testSecurityAndEd25519(int port) throws Exception {
+        // 1. NetAcl LAN/loopback 边界校验
+        check("NetAcl 放行 127.0.0.1", com.r1.hub.http.NetAcl.isLanOrLoopback(java.net.InetAddress.getByName("127.0.0.1")));
+        check("NetAcl 放行 192.168.1.10", com.r1.hub.http.NetAcl.isLanOrLoopback(java.net.InetAddress.getByName("192.168.1.10")));
+        check("NetAcl 放行 10.0.0.5", com.r1.hub.http.NetAcl.isLanOrLoopback(java.net.InetAddress.getByName("10.0.0.5")));
+        check("NetAcl 放行 172.16.0.2", com.r1.hub.http.NetAcl.isLanOrLoopback(java.net.InetAddress.getByName("172.16.0.2")));
+        check("NetAcl 拒绝公网 8.8.8.8", !com.r1.hub.http.NetAcl.isLanOrLoopback(java.net.InetAddress.getByName("8.8.8.8")));
+        check("NetAcl 拒绝 172.32.0.1", !com.r1.hub.http.NetAcl.isLanOrLoopback(java.net.InetAddress.getByName("172.32.0.1")));
+        check("NetAcl 拒绝外部 Origin", !com.r1.hub.http.NetAcl.isAllowedOrigin("https://evil.example.com"));
+        check("NetAcl 放行局域网 Origin", com.r1.hub.http.NetAcl.isAllowedOrigin("http://192.168.1.20:8080"));
+
+        // 2. HubServer 实机 Origin 拦截、CORS 回显（禁止 wildcard *）与 HTTP Keep-Alive
+        //    注意：JDK HttpURLConnection 默认丢弃受限头 Origin，这里用裸 Socket 发送真实请求头
+        String evilResp = rawHttpGet(port, "/health", "https://evil.example.com", false);
+        check("HubServer 拒绝非局域网 Origin -> 403", evilResp.startsWith("HTTP/1.1 403"));
+
+        String[] lanTwo = rawHttpKeepAlivePair(port, "/health", "http://192.168.1.20:8080");
+        check("HubServer 放行局域网 Origin 并精确回显 CORS",
+                lanTwo[0].startsWith("HTTP/1.1 200")
+                        && lanTwo[0].contains("Access-Control-Allow-Origin: http://192.168.1.20:8080")
+                        && !lanTwo[0].contains("Access-Control-Allow-Origin: *"));
+        check("HubServer HTTP Keep-Alive 复用同一连接完成二次请求",
+                lanTwo[1].startsWith("HTTP/1.1 200"));
+
+        // 3. RFC 8032 Ed25519 Test Vector 1 & 2
+        byte[] sk1 = com.r1.hub.net.Ed25519.parseSeed("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+        byte[] pk1 = com.r1.hub.net.Ed25519.publicKey(sk1);
+        byte[] sig1 = com.r1.hub.net.Ed25519.sign(sk1, new byte[0]);
+        check("Ed25519 RFC8032 TV1 公钥正确",
+                "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a".equals(hexOf(pk1)));
+        check("Ed25519 RFC8032 TV1 签名正确",
+                "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e065224901555fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b".equals(hexOf(sig1)));
+
+        byte[] sk2 = com.r1.hub.net.Ed25519.parseSeed("4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb");
+        byte[] pk2 = com.r1.hub.net.Ed25519.publicKey(sk2);
+        byte[] sig2 = com.r1.hub.net.Ed25519.sign(sk2, new byte[]{0x72});
+        check("Ed25519 RFC8032 TV2 公钥正确",
+                "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c".equals(hexOf(pk2)));
+        check("Ed25519 RFC8032 TV2 签名正确",
+                "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00".equals(hexOf(sig2)));
+
+        // 4. PKCS#8 PEM 解析 & QWeather JWT 结构校验
+        String pkcs8Prefix = "302e020100300506032b657004220420";
+        byte[] pkcs8Der = hexToBytes(pkcs8Prefix + "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60");
+        String pem = "-----BEGIN PRIVATE KEY-----\n" + com.r1.hub.net.B64.encode(pkcs8Der) + "\n-----END PRIVATE KEY-----";
+        byte[] parsed = com.r1.hub.net.Ed25519.parseSeed(pem);
+        check("Ed25519 PKCS#8 PEM 解析准确", parsed != null && "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60".equals(hexOf(parsed)));
+        String jwt = com.r1.hub.net.Ed25519.buildQWeatherJwt("KID123", "PRJ456", parsed, 1700000000L);
+        String[] jp = jwt.split("\\.");
+        check("QWeather JWT 三段结构合法", jp.length == 3 && jp[0].length() > 10 && jp[1].length() > 10 && jp[2].length() == 86);
+    }
+
+    private static String rawHttpGet(int port, String path, String origin, boolean keepAlive) throws Exception {
+        Socket s = new Socket("127.0.0.1", port);
+        try {
+            s.setSoTimeout(3000);
+            OutputStream os = s.getOutputStream();
+            String req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + port
+                    + (origin != null ? "\r\nOrigin: " + origin : "")
+                    + "\r\nConnection: " + (keepAlive ? "keep-alive" : "close") + "\r\n\r\n";
+            os.write(req.getBytes("UTF-8"));
+            os.flush();
+            return read(s.getInputStream());
+        } finally {
+            try { s.close(); } catch (Throwable ignore) { }
+        }
+    }
+
+    private static String[] rawHttpKeepAlivePair(int port, String path, String origin) throws Exception {
+        Socket s = new Socket("127.0.0.1", port);
+        try {
+            s.setSoTimeout(3000);
+            OutputStream os = s.getOutputStream();
+            InputStream is = s.getInputStream();
+            String req = "GET " + path + " HTTP/1.1\r\nHost: 127.0.0.1:" + port
+                    + (origin != null ? "\r\nOrigin: " + origin : "")
+                    + "\r\nConnection: keep-alive\r\n\r\n";
+            String[] out = new String[2];
+            for (int i = 0; i < 2; i++) {
+                os.write(req.getBytes("UTF-8"));
+                os.flush();
+                StringBuilder hdr = new StringBuilder();
+                int len = 0;
+                String line;
+                while ((line = readLine(is)) != null && line.length() > 0) {
+                    hdr.append(line).append("\r\n");
+                    if (line.toLowerCase().startsWith("content-length:")) {
+                        len = Integer.parseInt(line.substring(15).trim());
+                    }
+                }
+                if (len > 0) {
+                    byte[] body = new byte[len];
+                    int off = 0;
+                    while (off < len) {
+                        int r = is.read(body, off, len - off);
+                        if (r < 0) break;
+                        off += r;
+                    }
+                }
+                out[i] = hdr.toString();
+            }
+            return out;
+        } finally {
+            try { s.close(); } catch (Throwable ignore) { }
+        }
+    }
+
+    private static String hexOf(byte[] b) {
+        StringBuilder sb = new StringBuilder(b.length * 2);
+        for (int i = 0; i < b.length; i++) sb.append(String.format("%02x", b[i] & 0xFF));
+        return sb.toString();
+    }
+
+    private static byte[] hexToBytes(String s) {
+        byte[] out = new byte[s.length() / 2];
+        for (int i = 0; i < out.length; i++) {
+            out[i] = (byte) Integer.parseInt(s.substring(i * 2, i * 2 + 2), 16);
+        }
+        return out;
+    }
 
     private static void testHealth(int port) throws Exception {
         HttpURLConnection c = get(port, "/health");

@@ -19,7 +19,7 @@ WORKDIR /app
 RUN git clone --depth 1 --branch "${QQMUSIC_REF}" https://github.com/L-1124/QQMusicApi.git /app && \
     uv sync --group web --frozen --no-install-project && \
     uv sync --group web --frozen && \
-    uv pip install --python /app/.venv/bin/python httpx && \
+    uv pip install --python /app/.venv/bin/python httpx uvloop && \
     rm -rf /app/.git /app/.github /app/.agents /app/docs /app/examples /app/tests /app/web/tests /app/assets /app/scripts /app/uv.lock && \
     find /app -type d -name __pycache__ -exec rm -rf {} +
 

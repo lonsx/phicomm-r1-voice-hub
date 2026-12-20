@@ -13,6 +13,7 @@
 """
 import hashlib
 import html
+import ipaddress
 import json
 import logging
 import os
@@ -20,7 +21,7 @@ import re
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional
-from urllib.parse import quote, unquote
+from urllib.parse import quote, unquote, urlparse
 
 import httpx
 from fastapi import FastAPI, Query, Request
@@ -50,10 +51,65 @@ _TRACK_CACHE: Dict[str, tuple] = {}
 _TRACK_CACHE_TTL = 1800.0
 _TRACK_CACHE_MAX = 500
 
+_ALLOW_NON_LAN = os.environ.get("R1_ALLOW_NON_LAN", "0").strip() == "1"
+_LAN_ORIGIN_RE = (
+    r"^https?://(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|"
+    r"172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|"
+    r"169\.254\.\d+\.\d+|\[::1\]|\[f[cd][0-9a-fA-F:]*\]|"
+    r"\[fe[89abAB][0-9a-fA-F:]*\]|[A-Za-z0-9-]+\.local)(:\d+)?$"
+)
+
+
+def _is_lan_ip(raw_ip: str) -> bool:
+    s = (raw_ip or "").strip().strip("[]")
+    if not s:
+        return False
+    if s in ("testclient", "localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(s.split("%", 1)[0])
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        return ip.is_loopback or ip.is_private or ip.is_link_local
+    except ValueError:
+        return False
+
+
+def _is_lan_origin(origin: str) -> bool:
+    o = (origin or "").strip()
+    if not o or o.lower() == "null":
+        return True
+    try:
+        u = urlparse(o)
+        if u.scheme not in ("http", "https"):
+            return False
+        host = (u.hostname or "").lower()
+    except Exception:
+        return False
+    return host == "localhost" or host.endswith(".local") or _is_lan_ip(host)
+
+
 app = FastAPI(title="R1 Ximalaya Audiobook Service")
+
+
+@app.middleware("http")
+async def _lan_only_guard(request: Request, call_next):
+    if not _ALLOW_NON_LAN:
+        peer = request.client.host if request.client else ""
+        if not _is_lan_ip(peer):
+            return JSONResponse({"error": "LAN access only"}, status_code=403)
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff and any(p.strip() and not _is_lan_ip(p) for p in xff.split(",")):
+            return JSONResponse({"error": "LAN access only"}, status_code=403)
+        origin = request.headers.get("origin", "")
+        if origin and not _is_lan_origin(origin):
+            return JSONResponse({"error": "LAN origin only"}, status_code=403)
+    return await call_next(request)
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=_LAN_ORIGIN_RE if not _ALLOW_NON_LAN else r".*",
     allow_methods=["*"],
     allow_headers=["*"],
 )

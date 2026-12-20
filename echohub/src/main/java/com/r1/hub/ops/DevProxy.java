@@ -306,36 +306,110 @@ public final class DevProxy {
      *   用默认 5 秒会在 device 还没回包时就断连，前端只会看到
      *   "device 侧 5 秒未响应"——明明通道是通的（真机踩过）。
      */
+    private static final Object POOL_LOCK = new Object();
+    private static Socket idleSock;
+    private static InputStream idleIn;
+    private static OutputStream idleOut;
+    private static long idleAtMs;
+    private static final long IDLE_TTL_MS = 15000L;
+
     static JSONObject http(String method, String path, String body, int timeoutMs)
             throws IOException {
-        Socket s = new Socket();
-        try {
-            s.connect(new InetSocketAddress(HOST, PORT), Math.min(timeoutMs, 5000));
-            s.setSoTimeout(timeoutMs);
-            byte[] payload = body == null ? new byte[0] : body.getBytes("UTF-8");
-            StringBuilder h = new StringBuilder(256);
-            h.append(method).append(' ').append(path).append(" HTTP/1.1\r\n");
-            h.append("Host: ").append(HOST).append(':').append(PORT).append("\r\n");
-            h.append("Connection: close\r\n");
-            if (payload.length > 0) {
-                h.append("Content-Type: application/json\r\n");
-                h.append("Content-Length: ").append(payload.length).append("\r\n");
-            }
-            h.append("\r\n");
-            OutputStream out = s.getOutputStream();
-            out.write(h.toString().getBytes("UTF-8"));
-            if (payload.length > 0) out.write(payload);
-            out.flush();
-
-            return readResponse(s.getInputStream());
-        } catch (java.net.ConnectException e) {
-            throw new Offline();
-        } finally {
-            try { s.close(); } catch (Throwable ignore) { }
+        byte[] payload = body == null ? new byte[0] : body.getBytes("UTF-8");
+        StringBuilder h = new StringBuilder(256);
+        h.append(method).append(' ').append(path).append(" HTTP/1.1\r\n");
+        h.append("Host: ").append(HOST).append(':').append(PORT).append("\r\n");
+        h.append("Connection: keep-alive\r\n");
+        if (payload.length > 0) {
+            h.append("Content-Type: application/json\r\n");
+            h.append("Content-Length: ").append(payload.length).append("\r\n");
         }
+        h.append("\r\n");
+        byte[] headBytes = h.toString().getBytes("UTF-8");
+
+        // 优先尝试复用空闲长连接；若远端已断开则透明重建一次
+        for (int attempt = 0; attempt < 2; attempt++) {
+            Socket s = null;
+            InputStream in = null;
+            OutputStream out = null;
+            boolean reused = false;
+            if (attempt == 0) {
+                synchronized (POOL_LOCK) {
+                    if (idleSock != null && (System.currentTimeMillis() - idleAtMs) < IDLE_TTL_MS
+                            && !idleSock.isClosed()) {
+                        s = idleSock;
+                        in = idleIn;
+                        out = idleOut;
+                        idleSock = null;
+                        idleIn = null;
+                        idleOut = null;
+                        reused = true;
+                    } else if (idleSock != null) {
+                        closeQuiet(idleSock);
+                        idleSock = null;
+                        idleIn = null;
+                        idleOut = null;
+                    }
+                }
+            }
+            if (s == null) {
+                s = new Socket();
+                try {
+                    s.setTcpNoDelay(true);
+                    s.connect(new InetSocketAddress(HOST, PORT), Math.min(timeoutMs, 5000));
+                    in = new java.io.BufferedInputStream(s.getInputStream(), 8192);
+                    out = s.getOutputStream();
+                } catch (java.net.ConnectException e) {
+                    closeQuiet(s);
+                    throw new Offline();
+                } catch (IOException e) {
+                    closeQuiet(s);
+                    throw e;
+                }
+            }
+            boolean returnToPool = false;
+            try {
+                s.setSoTimeout(timeoutMs);
+                out.write(headBytes);
+                if (payload.length > 0) out.write(payload);
+                out.flush();
+
+                boolean[] canKeepAlive = new boolean[1];
+                JSONObject resp = readResponse(in, canKeepAlive);
+                returnToPool = canKeepAlive[0];
+                return resp;
+            } catch (IOException e) {
+                closeQuiet(s);
+                if (reused && attempt == 0) continue;
+                if (e instanceof java.net.ConnectException) throw new Offline();
+                throw e;
+            } finally {
+                if (returnToPool) {
+                    Socket stale = null;
+                    synchronized (POOL_LOCK) {
+                        if (idleSock == null) {
+                            idleSock = s;
+                            idleIn = in;
+                            idleOut = out;
+                            idleAtMs = System.currentTimeMillis();
+                        } else {
+                            stale = s;
+                        }
+                    }
+                    if (stale != null) closeQuiet(stale);
+                } else {
+                    closeQuiet(s);
+                }
+            }
+        }
+        throw new Offline();
     }
 
-    private static JSONObject readResponse(InputStream in) throws IOException {
+    private static void closeQuiet(Socket s) {
+        try { if (s != null) s.close(); } catch (Throwable ignore) { }
+    }
+
+    private static JSONObject readResponse(InputStream in, boolean[] canKeepAlive) throws IOException {
         String status = line(in);
         if (status == null) throw new IOException("空响应");
         int code = 0;
@@ -344,11 +418,18 @@ public final class DevProxy {
             try { code = Integer.parseInt(parts[1]); } catch (Throwable ignore) { }
         }
         int len = -1;
+        boolean connClose = false;
         String hl;
         while ((hl = line(in)) != null && hl.length() > 0) {
             int c = hl.indexOf(':');
-            if (c > 0 && "content-length".equalsIgnoreCase(hl.substring(0, c).trim())) {
-                try { len = Integer.parseInt(hl.substring(c + 1).trim()); } catch (Throwable ignore) { }
+            if (c > 0) {
+                String k = hl.substring(0, c).trim();
+                String v = hl.substring(c + 1).trim();
+                if ("content-length".equalsIgnoreCase(k)) {
+                    try { len = Integer.parseInt(v); } catch (Throwable ignore) { }
+                } else if ("connection".equalsIgnoreCase(k) && v.toLowerCase(java.util.Locale.US).indexOf("close") >= 0) {
+                    connClose = true;
+                }
             }
         }
         byte[] body;
@@ -360,6 +441,7 @@ public final class DevProxy {
                 if (r < 0) break;
                 off += r;
             }
+            if (canKeepAlive != null && off == len && !connClose) canKeepAlive[0] = true;
         } else {
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[2048];

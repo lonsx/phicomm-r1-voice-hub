@@ -926,30 +926,30 @@ body { overflow-x: hidden; }
 .spkCard b { display: block; font-size: 13.5px; color: var(--text); }
 .spkCard em { display: block; font-style: normal; font-size: 11px; color: var(--muted); margin-top: 2px; }
 
-/* 主题适配（芯片/弹窗/音乐项） */
+/* 主题适配（芯片/弹窗/音乐项，含 Android 5.1 静态深色兜底） */
 .chip {
-  background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2);
+  background: #12151A; background: var(--surface-2); border: 1px solid #252C3A; border: 1px solid var(--border); color: #B0B8C5; color: var(--text-2);
 }
-.chip.on { background: var(--primary-soft); border-color: var(--primary); color: var(--primary); }
-.musicItem { background: var(--surface-2); border: 1px solid var(--border); }
-.musicItem .miTitle { color: var(--text); }
-.sheet { background: var(--surface); border-top: 1px solid var(--border); }
-.sheetTitle { color: var(--text); }
-.moreTile { background: var(--surface-2); border: 1px solid var(--border); }
-.moreLbl { color: var(--text); }
-.dlgBox { background: var(--surface); border: 1px solid var(--border); }
-.dlgTitle { color: var(--text); }
+.chip.on { background: rgba(76,141,255,.16); background: var(--primary-soft); border-color: #4C8DFF; border-color: var(--primary); color: #4C8DFF; color: var(--primary); }
+.musicItem { background: #12151A; background: var(--surface-2); border: 1px solid #252C3A; border: 1px solid var(--border); }
+.musicItem .miTitle { color: #EBF0F5; color: var(--text); }
+.sheet { background: #171B24; background: var(--surface); border-top: 1px solid #252C3A; border-top: 1px solid var(--border); }
+.sheetTitle { color: #EBF0F5; color: var(--text); }
+.moreTile { background: #12151A; background: var(--surface-2); border: 1px solid #252C3A; border: 1px solid var(--border); }
+.moreLbl { color: #EBF0F5; color: var(--text); }
+.dlgBox { background: #171B24; background: var(--surface); border: 1px solid #252C3A; border: 1px solid var(--border); }
+.dlgTitle { color: #EBF0F5; color: var(--text); }
 .dlgBox .field input[type=text], .searchBar input {
-  background: var(--surface-2); border: 1px solid var(--border); color: var(--text);
+  background: #12151A; background: var(--surface-2); border: 1px solid #252C3A; border: 1px solid var(--border); color: #EBF0F5; color: var(--text);
 }
-.songTitle { color: var(--text); }
-.songMeta { color: var(--muted); }
-.songRow { border-top: 1px solid var(--border-sub); }
-.actBtn { background: var(--surface-2); border: 1px solid var(--border); color: var(--text-2); }
-.plCard { border-top: 1px solid var(--border-sub); }
-.plInfo b { color: var(--text); }
-.li { border-top: 1px solid var(--border-sub); }
-.li button { background: var(--surface-hover); color: var(--primary); border: 1px solid var(--border); }
+.songTitle { color: #EBF0F5; color: var(--text); }
+.songMeta { color: #8794A6; color: var(--muted); }
+.songRow { border-top: 1px solid #232830; border-top: 1px solid var(--border-sub); }
+.actBtn { background: #12151A; background: var(--surface-2); border: 1px solid #252C3A; border: 1px solid var(--border); color: #B0B8C5; color: var(--text-2); }
+.plCard { border-top: 1px solid #232830; border-top: 1px solid var(--border-sub); }
+.plInfo b { color: #EBF0F5; color: var(--text); }
+.li { border-top: 1px solid #232830; border-top: 1px solid var(--border-sub); }
+.li button { background: #232830; background: var(--surface-hover); color: #4C8DFF; color: var(--primary); border: 1px solid #252C3A; border: 1px solid var(--border); }
 
 /* ==================== 小飞风格：单行操作卡片 (图标 + 标题 + 说明 + 按钮) ==================== */
 .actList { margin-top: 4px; }
@@ -1034,6 +1034,8 @@ body { overflow-x: hidden; }
   .tab[data-pg="dev"] { margin-top: auto; }
   .sub { left: 84px; }
   .subbody, #pg-screen, #pg-sound, #pg-bt, #pg-dev {
+    padding-left: 24px;
+    padding-right: 24px;
     padding-left: max(24px, calc((100% - 760px) / 2));
     padding-right: max(24px, calc((100% - 760px) / 2));
   }

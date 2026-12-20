@@ -16,7 +16,7 @@ RUN --mount=type=bind,source=wheels,target=/tmp/wheels,ro \
     apt-get update && apt-get install -y --no-install-recommends libopus0 && \
     rm -rf /var/lib/apt/lists/* && \
     pip install --no-cache-dir --no-compile -i "${PYPI_MIRROR}" \
-      fastapi uvicorn uvloop httptools websockets httpx aiohttp python-multipart opuslib && \
+      fastapi uvicorn uvloop httptools websockets httpx aiohttp python-multipart opuslib certifi typing-extensions && \
     pip install --no-cache-dir --no-compile --no-deps --force-reinstall /tmp/wheels/edge_tts-*.whl
 
 WORKDIR /app

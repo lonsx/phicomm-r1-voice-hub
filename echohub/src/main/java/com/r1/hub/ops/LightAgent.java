@@ -330,9 +330,51 @@ public final class LightAgent {
 
     // ---------------- 自研 68/70 ----------------
 
+    /** 反射句柄缓存：避免动画循环每帧重复执行 Class.forName / getMethod / getDeclaredField */
+    private static volatile boolean ledLookupDone = false;
+    private static volatile Class<?> cachedLedCls = null;
+    private static volatile java.lang.reflect.Method cachedSetColorNative = null;
+    private static volatile java.lang.reflect.Method cachedSetColorFallback = null;
+    private static volatile java.lang.reflect.Field cachedMColorField = null;
+    private static volatile long lastLoggedMask = -1L;
+    private static volatile int lastLoggedRgb = -1;
+    private static volatile String lastLoggedApi = "";
+
+    private static void ensureLedHandles() {
+        if (ledLookupDone) return;
+        synchronized (LightAgent.class) {
+            if (ledLookupDone) return;
+            Class<?> c = Ref.cls(CLS_LED);
+            cachedLedCls = c;
+            if (c != null) {
+                try {
+                    cachedSetColorNative = c.getMethod("set_color", long.class, int.class);
+                } catch (Throwable ignore) { }
+                try {
+                    cachedSetColorFallback = c.getMethod("setColor", long.class, int.class);
+                } catch (Throwable ignore) { }
+                try {
+                    java.lang.reflect.Field f = c.getDeclaredField("mColor");
+                    f.setAccessible(true);
+                    cachedMColorField = f;
+                } catch (Throwable ignore) { }
+            }
+            ledLookupDone = true;
+        }
+    }
+
     /** LedLight 是否可用 */
     public static boolean hasLed() {
-        return Ref.has(CLS_LED);
+        if (!ledLookupDone) ensureLedHandles();
+        if (cachedLedCls != null) return true;
+        // 早期进程可能尚未加载类，未拿到时允许按需重试
+        Class<?> c = Ref.cls(CLS_LED);
+        if (c != null) {
+            ledLookupDone = false;
+            ensureLedHandles();
+            return cachedLedCls != null;
+        }
+        return false;
     }
 
     /** 底部 15 颗氛围灯的掩码（bit0..bit14） */
@@ -349,43 +391,56 @@ public final class LightAgent {
      */
     private static boolean setLedMaskColor(long mask, int rgb) {
         if (!hasLed()) {
-            L.w("setLedMaskColor: LedLight 类不存在");
+            if (!"missing".equals(lastLoggedApi)) {
+                lastLoggedApi = "missing";
+                L.w("setLedMaskColor: LedLight 类不存在");
+            }
             return false;
         }
-        Class<?> c = Ref.cls(CLS_LED);
-        if (c == null) {
-            L.w("setLedMaskColor: Ref.cls 拿不到类");
-            return false;
-        }
-        String hex = String.format("mask=0x%X color=#%06X", mask, rgb & 0xFFFFFF);
+        int maskedRgb = rgb & 0xFFFFFF;
         // ★ 优先直调 native set_color(long, int)，绕过原厂 LedLight.setColor 只比较
         //   单个静态 mColor（不区分 mask）导致的缓存吞调用 bug：否则先关顶部 MASK_TOP=0
         //   会把 mColor 置 0，紧接着关底部 MASK_ALL=0 时被 setColor 直接跳过，夜灯永远关不掉。
-        try {
-            java.lang.reflect.Method m2 = c.getMethod("set_color", long.class, int.class);
-            m2.invoke(null, Long.valueOf(mask), Integer.valueOf(rgb & 0xFFFFFF));
-            resetLedCacheSentinel(c);
-            L.i("ref:set_color " + hex + " -> OK");
-            return true;
-        } catch (Throwable t2) {
-            L.w("ref:set_color " + hex + " 失败(" + t2.getClass().getSimpleName()
-                    + ": " + t2.getMessage() + ")，回退 setColor");
+        if (cachedSetColorNative != null) {
             try {
-                java.lang.reflect.Method m = c.getMethod("setColor", long.class, int.class);
-                m.invoke(null, Long.valueOf(mask), Integer.valueOf(rgb & 0xFFFFFF));
-                L.i("ref:setColor " + hex + " -> OK");
+                cachedSetColorNative.invoke(null, Long.valueOf(mask), Integer.valueOf(maskedRgb));
+                resetLedCacheSentinel();
+                logLedWriteOnce("set_color", mask, maskedRgb);
+                return true;
+            } catch (Throwable t2) {
+                L.w("ref:set_color 失败(" + t2.getClass().getSimpleName()
+                        + ": " + t2.getMessage() + ")，回退 setColor");
+            }
+        }
+        if (cachedSetColorFallback != null) {
+            try {
+                cachedSetColorFallback.invoke(null, Long.valueOf(mask), Integer.valueOf(maskedRgb));
+                logLedWriteOnce("setColor", mask, maskedRgb);
                 return true;
             } catch (Throwable t) {
-                L.w("ref:setColor " + hex + " 也失败: " + t.getMessage());
-                return false;
+                L.w("ref:setColor 失败: " + t.getMessage());
             }
+        }
+        return false;
+    }
+
+    private static void logLedWriteOnce(String api, long mask, int maskedRgb) {
+        boolean sameKind = api.equals(lastLoggedApi) && mask == lastLoggedMask;
+        boolean powerFlip = (lastLoggedRgb <= 0 && maskedRgb > 0) || (lastLoggedRgb > 0 && maskedRgb == 0);
+        if (!sameKind || powerFlip) {
+            lastLoggedApi = api;
+            lastLoggedMask = mask;
+            lastLoggedRgb = maskedRgb;
+            L.i("ref:" + api + String.format(" mask=0x%X color=#%06X -> OK", mask, maskedRgb));
+        } else {
+            lastLoggedRgb = maskedRgb;
         }
     }
 
-    private static void resetLedCacheSentinel(Class<?> ledCls) {
+    private static void resetLedCacheSentinel() {
+        java.lang.reflect.Field f = cachedMColorField;
+        if (f == null) return;
         try {
-            java.lang.reflect.Field f = ledCls.getDeclaredField("mColor");
-            f.setAccessible(true);
             // 置为 24-bit RGB 不可达哨兵 -1，防止原厂 PlayerVisualizer.disable() 等调 setColor(..., 0) 被跳过
             f.setInt(null, -1);
         } catch (Throwable ignore) { }

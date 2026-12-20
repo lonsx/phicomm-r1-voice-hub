@@ -7,7 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 # 仅安装运行所需依赖（剔除 uvicorn[standard] 带来的 websockets / watchfiles / pyyaml 等）
 RUN pip install --no-cache-dir --no-compile -i "${PYPI_MIRROR}" \
-    fastapi uvicorn httptools httpx
+    fastapi uvicorn httptools uvloop httpx
 
 WORKDIR /app
 COPY app.py /app/app.py

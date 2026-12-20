@@ -171,6 +171,7 @@ final class XunfeiClient {
         private final long startMs;
 
         private final AtomicBoolean aborted = new AtomicBoolean(false);
+        private final AtomicBoolean rxFailed = new AtomicBoolean(false);
         private final AtomicBoolean stopSignaled = new AtomicBoolean(false);
         private final CountDownLatch workerDone = new CountDownLatch(1);
         private final CountDownLatch readerDone = new CountDownLatch(1);
@@ -208,7 +209,13 @@ final class XunfeiClient {
             try {
                 String authQuery = buildAuthQuery(IAT_HOST, IAT_PATH, apiKey, apiSecret, new Date());
                 client = WsClient.connect(IAT_HOST, 443, IAT_PATH + "?" + authQuery, null, 12000);
-                ws = client;
+                synchronized (this) {
+                    if (aborted.get()) {
+                        client.close();
+                        return;
+                    }
+                    ws = client;
+                }
 
                 final WsClient fClient = client;
                 rxThread = new Thread(new Runnable() {
@@ -222,6 +229,7 @@ final class XunfeiClient {
                                 int code = obj.optInt("code", -1);
                                 if (code != 0) {
                                     errorMsg = "讯飞流式IAT错误(" + code + "): " + obj.optString("message", "");
+                                    rxFailed.set(true);
                                     break;
                                 }
                                 JSONObject data = obj.optJSONObject("data");
@@ -239,6 +247,7 @@ final class XunfeiClient {
                             if (!aborted.get() && errorMsg.isEmpty()) {
                                 errorMsg = err.getMessage() != null ? err.getMessage() : "WS 读取异常";
                             }
+                            rxFailed.set(true);
                         } finally {
                             readerDone.countDown();
                         }
@@ -262,6 +271,7 @@ final class XunfeiClient {
                         new LivePcmTailer.ChunkConsumer() {
                             @Override
                             public void onChunk(byte[] pkt) throws Exception {
+                                if (rxFailed.get()) return;
                                 int status = firstSent[0] ? 1 : 0;
                                 firstSent[0] = true;
                                 txClient.sendText(buildIatFrame(appId, status, pkt));
@@ -269,7 +279,7 @@ final class XunfeiClient {
 
                             @Override
                             public void onTail(byte[] tail) throws Exception {
-                                if (lastSent[0]) return;
+                                if (lastSent[0] || rxFailed.get()) return;
                                 if (tail != null && tail.length > 0) {
                                     int status = firstSent[0] ? 1 : 0;
                                     firstSent[0] = true;
@@ -288,7 +298,12 @@ final class XunfeiClient {
                     errorMsg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
                 }
             } finally {
-                if (rxThread == null) readerDone.countDown();
+                if (rxThread == null) {
+                    if (client != null) client.close();
+                    readerDone.countDown();
+                } else if (aborted.get()) {
+                    close();
+                }
                 workerDone.countDown();
             }
         }
@@ -300,14 +315,25 @@ final class XunfeiClient {
 
         StreamingResult awaitResult(long timeoutMs) {
             stopSignaled.set(true);
-            try { workerDone.await(Math.max(500L, timeoutMs), TimeUnit.MILLISECONDS); } catch (Throwable ignore) { }
-            try { readerDone.await(Math.max(500L, timeoutMs), TimeUnit.MILLISECONDS); } catch (Throwable ignore) { }
+            long deadline = System.currentTimeMillis() + Math.max(500L, timeoutMs);
+            try {
+                long rem = Math.max(1L, deadline - System.currentTimeMillis());
+                workerDone.await(rem, TimeUnit.MILLISECONDS);
+            } catch (Throwable ignore) { }
+            try {
+                long rem = deadline - System.currentTimeMillis();
+                if (rem > 0L) readerDone.await(rem, TimeUnit.MILLISECONDS);
+            } catch (Throwable ignore) { }
             close();
             String text;
             synchronized (resultBuf) {
                 text = resultBuf.toString();
             }
-            return new StreamingResult(text, capturedMono.toByteArray(), errorMsg);
+            byte[] captured;
+            synchronized (capturedMono) {
+                captured = capturedMono.toByteArray();
+            }
+            return new StreamingResult(text, captured, errorMsg);
         }
 
         void abort() {

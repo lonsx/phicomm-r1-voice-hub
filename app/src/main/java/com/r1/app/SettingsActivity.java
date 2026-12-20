@@ -400,11 +400,14 @@ public class SettingsActivity extends Activity {
     private void buildWeather() {
         LinearLayout card = Ui.card(this);
         card.addView(Ui.cardHeader(this, "和风天气", null));
+        addInput(card, "qw_url", "API Host", "https://devapi.qweather.com");
         addInput(card, "qw_key", "API Key", "");
-        addInput(card, "qw_kid", "项目 ID (Kid)", "");
-        addInput(card, "qw_iss", "签发者 (Issuer)", "");
-        addInput(card, "qw_project_id", "项目 ID", "");
-        TextView note = Ui.text(this, "新版和风天气使用 Ed25519 签名，需填写 Kid 与 Issuer。",
+        addInput(card, "qw_kid", "凭据 ID (Kid)", "");
+        addInput(card, "qw_iss", "签发者 (Issuer，可选)", "");
+        addInput(card, "qw_project_id", "项目 ID (Project ID)", "");
+        addInput(card, "qw_private_key", "Ed25519 私钥 (PEM/Base64/Hex)", "");
+        addInput(card, "qw_city", "默认城市", "");
+        TextView note = Ui.text(this, "新版和风天气使用 Ed25519 JWT 签名，需填写 API Host、Kid、Project ID 与私钥。",
                 11f, Ui.color(this, R.color.tx3));
         LinearLayout.LayoutParams nLp = Ui.matchWrap();
         nLp.topMargin = Ui.dp(this, 8);
@@ -678,10 +681,13 @@ public class SettingsActivity extends Activity {
         setField("ha_url", v.optString("ha.url", ""));
         setField("ha_token", v.optString("ha.token", ""));
         setField("ha_agent", v.optString("ha.agent", ""));
+        setField("qw_url", v.optString("weather.url", "https://devapi.qweather.com"));
         setField("qw_key", v.optString("weather.key", ""));
         setField("qw_kid", v.optString("weather.kid", ""));
         setField("qw_iss", v.optString("weather.iss", ""));
         setField("qw_project_id", v.optString("weather.projectId", ""));
+        setField("qw_private_key", v.optString("weather.privateKey", ""));
+        setField("qw_city", v.optString("weather.city", ""));
         setField("wakeup_word", v.optString("voice.wakeupWord", ""));
         setField("tts_voice", v.optString("voice.ttsVoice", ""));
         setField("tts_speed", String.valueOf(v.opt("voice.ttsSpeed")));
@@ -754,12 +760,16 @@ public class SettingsActivity extends Activity {
         if (fields.containsKey("ha_url")) {
             vals.put("ha.enabled", !textOf("ha_url").isEmpty());
         }
+        putStr(vals, "qw_url", "weather.url");
         putStr(vals, "qw_key", "weather.key");
         putStr(vals, "qw_kid", "weather.kid");
         putStr(vals, "qw_iss", "weather.iss");
         putStr(vals, "qw_project_id", "weather.projectId");
-        if (fields.containsKey("qw_key") || fields.containsKey("qw_kid")) {
-            vals.put("weather.enabled", !textOf("qw_key").isEmpty() || !textOf("qw_kid").isEmpty());
+        putStr(vals, "qw_private_key", "weather.privateKey");
+        putStr(vals, "qw_city", "weather.city");
+        if (fields.containsKey("qw_key") || fields.containsKey("qw_kid") || fields.containsKey("qw_private_key")) {
+            vals.put("weather.enabled", !textOf("qw_key").isEmpty()
+                    || (!textOf("qw_kid").isEmpty() && (!textOf("qw_project_id").isEmpty() || !textOf("qw_iss").isEmpty())));
         }
         putStr(vals, "wakeup_word", "voice.wakeupWord");
         putStr(vals, "tts_voice", "voice.ttsVoice");

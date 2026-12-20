@@ -39,6 +39,7 @@ public final class DevCfgTestMain {
         checkPlaybackWakeupSync();
         checkLatencyAndDockerGateway();
         checkServer();
+        checkSecurityAndPerf();
 
         System.out.println();
         System.out.println("通过 " + passed + "，失败 " + failed);
@@ -139,6 +140,25 @@ public final class DevCfgTestMain {
     }
 
     // ---------------- 4. 真服务 ----------------
+
+    private static void checkSecurityAndPerf() throws Exception {
+        // 1. HttpResp Origin 局域网边界校验
+        eq("devcfg HttpResp 放行 127.0.0.1 Origin", true, com.r1.devcfg.http.HttpResp.isAllowedOrigin("http://127.0.0.1:8080"));
+        eq("devcfg HttpResp 放行 192.168.1.5 Origin", true, com.r1.devcfg.http.HttpResp.isAllowedOrigin("http://192.168.1.5:8080"));
+        eq("devcfg HttpResp 拒绝公网 Origin", false, com.r1.devcfg.http.HttpResp.isAllowedOrigin("https://evil.example.com"));
+
+        // 2. DoubaoClient 复用 Deflater 生成的标准 gzip 帧可正确解压还原
+        String sample = "{\"user\":{\"uid\":\"r1\"},\"audio\":{\"rate\":16000}}";
+        byte[] frame = DoubaoClient.encodeClientFrame(
+                DoubaoClient.MSG_FULL_CLIENT_REQ, 0x0, DoubaoClient.SER_JSON, DoubaoClient.COMP_GZIP,
+                sample.getBytes("UTF-8"));
+        int payloadLen = ((frame[4] & 0xFF) << 24) | ((frame[5] & 0xFF) << 16)
+                | ((frame[6] & 0xFF) << 8) | (frame[7] & 0xFF);
+        java.util.zip.GZIPInputStream gis = new java.util.zip.GZIPInputStream(
+                new java.io.ByteArrayInputStream(frame, 8, payloadLen));
+        String roundTrip = readAll(gis);
+        eq("DoubaoClient 复用 Deflater gzip 帧往返还原一致", sample, roundTrip);
+    }
 
     private static void checkServer() throws Exception {
         // 用 19080 而不是 18080：桌面 JVM 上 18080 不冲突更保险，且不依赖真机端口

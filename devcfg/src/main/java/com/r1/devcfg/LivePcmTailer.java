@@ -69,7 +69,8 @@ final class LivePcmTailer {
             if (!f.isFile() || !f.getName().endsWith(".pcm")) continue;
             long sig = f.lastModified() ^ (f.length() << 20);
             Long prev = snapshot == null ? null : snapshot.get(f.getName());
-            if ((prev == null || prev.longValue() != sig || f.lastModified() >= startMs - 500L)
+            if (((snapshot != null && (prev == null || prev.longValue() != sig))
+                    || (snapshot == null && f.lastModified() >= startMs - 500L))
                     && f.length() > 0) {
                 if (best == null || f.lastModified() > best.lastModified()) {
                     best = f;
@@ -105,9 +106,14 @@ final class LivePcmTailer {
         int bestChannel = 0;
         boolean lockedFromCache = false;
         boolean cacheVerified = false;
-        ByteArrayOutputStream pendingRaw = new ByteArrayOutputStream(16384);
-        ByteArrayOutputStream pendingMono = new ByteArrayOutputStream(16384);
+        int idleAfterStop = 0;
+        final java.io.RandomAccessFile[] rafRef = new java.io.RandomAccessFile[1];
+        final File[] rafFileRef = new File[1];
+        final byte[] readScratch = new byte[65536];
+        ByteFifo rawFifo = new ByteFifo();
+        ByteFifo monoFifo = new ByteFifo();
 
+        try {
         while (!aborted.get()) {
             boolean stopped = stopSignaled.get();
             if (activeFile == null) {
@@ -117,20 +123,31 @@ final class LivePcmTailer {
             boolean readAny = false;
             if (activeFile != null && activeFile.exists()) {
                 long len = activeFile.length();
+                if (len < readOffset) {
+                    closeQuiet(rafRef[0]);
+                    rafRef[0] = null;
+                    readOffset = 0L;
+                }
                 if (len > readOffset) {
-                    byte[] delta = readRange(activeFile, readOffset, (int) Math.min(262144L, len - readOffset));
-                    if (delta.length > 0) {
+                    int want = (int) Math.min(262144L, len - readOffset);
+                    if (rafRef[0] == null || !activeFile.equals(rafFileRef[0])) {
+                        closeQuiet(rafRef[0]);
+                        rafRef[0] = new java.io.RandomAccessFile(activeFile, "r");
+                        rafFileRef[0] = activeFile;
+                    }
+                    int got = readRangeRaf(rafRef[0], readOffset, want, readScratch);
+                    if (got > 0) {
                         if (firstDataAtMs == 0L) firstDataAtMs = System.currentTimeMillis();
-                        readOffset += delta.length;
-                        pendingRaw.write(delta);
+                        readOffset += got;
+                        rawFifo.append(readScratch, 0, got);
                         readAny = true;
                     }
                 }
             }
 
-            if (detectedChannels == 0 && pendingRaw.size() > 0) {
+            if (detectedChannels == 0 && rawFifo.size() > 0) {
                 int cc = cachedChannels;
-                if (cc > 0 && pendingRaw.size() >= cc * 20) {
+                if (cc > 0 && rawFifo.size() >= cc * 20) {
                     detectedChannels = cc;
                     bestChannel = Math.max(0, Math.min(cachedBestChannel, cc - 1));
                     lockedFromCache = true;
@@ -140,12 +157,12 @@ final class LivePcmTailer {
                     long elapsed = stopped
                             ? Math.max(200L, dur > 0L ? dur : (System.currentTimeMillis() - startMs))
                             : (firstDataAtMs > 0L ? (System.currentTimeMillis() - firstDataAtMs) : 0L);
-                    if ((elapsed >= INITIAL_LOCK_WINDOW_MS && pendingRaw.size() >= INITIAL_LOCK_MIN_BYTES)
-                            || (stopped && pendingRaw.size() >= 200)) {
-                        long totalBytes = Math.max(readOffset, pendingRaw.size());
+                    if ((elapsed >= INITIAL_LOCK_WINDOW_MS && rawFifo.size() >= INITIAL_LOCK_MIN_BYTES)
+                            || (stopped && rawFifo.size() >= 200)) {
+                        long totalBytes = Math.max(readOffset, rawFifo.size());
                         detectedChannels = detectChannelCount(totalBytes, elapsed);
                         bestChannel = detectedChannels <= 1 ? 0
-                                : pickBestChannelIndex(pendingRaw.toByteArray(), detectedChannels);
+                                : pickBestChannelIndex(rawFifo.snapshot(), detectedChannels);
                         cachedChannels = detectedChannels;
                         cachedBestChannel = bestChannel;
                         cacheVerified = true;
@@ -161,8 +178,8 @@ final class LivePcmTailer {
                     if (actualCh != detectedChannels) {
                         L.w(logTag + " 检测到声道变化 " + detectedChannels + " -> " + actualCh + "，自动重校准");
                         detectedChannels = actualCh;
-                        bestChannel = (actualCh > 1 && pendingRaw.size() >= actualCh * 2)
-                                ? pickBestChannelIndex(pendingRaw.toByteArray(), actualCh) : 0;
+                        bestChannel = (actualCh > 1 && rawFifo.size() >= actualCh * 2)
+                                ? pickBestChannelIndex(rawFifo.snapshot(), actualCh) : 0;
                         cachedChannels = actualCh;
                         cachedBestChannel = bestChannel;
                     }
@@ -170,42 +187,43 @@ final class LivePcmTailer {
                 }
             }
 
-            if (detectedChannels > 0 && pendingRaw.size() >= detectedChannels * 2) {
-                byte[] rawBuf = pendingRaw.toByteArray();
+            if (detectedChannels > 0 && rawFifo.size() >= detectedChannels * 2) {
                 int frameBytes = detectedChannels * 2;
-                int completeFrames = rawBuf.length / frameBytes;
+                int completeFrames = rawFifo.size() / frameBytes;
                 int consumeBytes = completeFrames * frameBytes;
-                byte[] monoSlice = extractSingleChannel(rawBuf, completeFrames, detectedChannels, bestChannel);
-                pendingRaw.reset();
-                if (rawBuf.length > consumeBytes) {
-                    pendingRaw.write(rawBuf, consumeBytes, rawBuf.length - consumeBytes);
-                }
+                byte[] rawSlice = rawFifo.poll(consumeBytes);
+                byte[] monoSlice = extractSingleChannel(rawSlice, completeFrames, detectedChannels, bestChannel);
                 if (monoSlice.length > 0) {
-                    if (capturedMono != null) capturedMono.write(monoSlice);
-                    pendingMono.write(monoSlice);
+                    if (capturedMono != null) {
+                        synchronized (capturedMono) {
+                            capturedMono.write(monoSlice);
+                        }
+                    }
+                    monoFifo.append(monoSlice, 0, monoSlice.length);
                 }
-                while (!aborted.get() && pendingMono.size() >= packetMonoBytes + (stopped ? 0 : 1)) {
-                    byte[] all = pendingMono.toByteArray();
-                    byte[] pkt = new byte[packetMonoBytes];
-                    System.arraycopy(all, 0, pkt, 0, packetMonoBytes);
-                    pendingMono.reset();
-                    pendingMono.write(all, packetMonoBytes, all.length - packetMonoBytes);
-                    consumer.onChunk(pkt);
+                while (!aborted.get() && monoFifo.size() >= packetMonoBytes + (stopped ? 0 : 1)) {
+                    consumer.onChunk(monoFifo.poll(packetMonoBytes));
                 }
             }
 
             if (stopped && !readAny) {
-                if (pendingMono.size() > 0) {
-                    byte[] tail = pendingMono.toByteArray();
-                    pendingMono.reset();
-                    consumer.onTail(tail);
-                } else {
-                    consumer.onTail(new byte[0]);
+                idleAfterStop++;
+                if (idleAfterStop >= 2) {
+                    if (monoFifo.size() > 0) {
+                        consumer.onTail(monoFifo.poll(monoFifo.size()));
+                    } else {
+                        consumer.onTail(new byte[0]);
+                    }
+                    break;
                 }
-                break;
+            } else if (readAny) {
+                idleAfterStop = 0;
             }
 
             Thread.sleep(stopped ? 20L : 30L);
+        }
+        } finally {
+            closeQuiet(rafRef[0]);
         }
     }
 
@@ -254,28 +272,71 @@ final class LivePcmTailer {
         return out;
     }
 
-    private static byte[] readRange(File f, long off, int len) throws IOException {
-        FileInputStream fis = new FileInputStream(f);
-        try {
-            long skipped = 0;
-            while (skipped < off) {
-                long s = fis.skip(off - skipped);
-                if (s <= 0) break;
-                skipped += s;
+    private static int readRangeRaf(java.io.RandomAccessFile raf, long off, int len, byte[] dst) throws IOException {
+        raf.seek(off);
+        int total = 0;
+        int want = Math.min(len, dst.length);
+        while (total < want) {
+            int r = raf.read(dst, total, want - total);
+            if (r <= 0) break;
+            total += r;
+        }
+        return total;
+    }
+
+    private static void closeQuiet(java.io.RandomAccessFile raf) {
+        if (raf != null) try { raf.close(); } catch (Throwable ignore) { }
+    }
+
+    /** 线性摊还 O(N) 字节 FIFO，替代 ByteArrayOutputStream 反复 toByteArray()/reset() 的 O(N²) 拷贝 */
+    private static final class ByteFifo {
+        private byte[] buf = new byte[16384];
+        private int head = 0;
+        private int tail = 0;
+
+        int size() { return tail - head; }
+
+        void append(byte[] src, int off, int len) {
+            if (len <= 0) return;
+            ensureCap(len);
+            System.arraycopy(src, off, buf, tail, len);
+            tail += len;
+        }
+
+        byte[] poll(int len) {
+            int take = Math.min(len, tail - head);
+            byte[] out = new byte[take];
+            System.arraycopy(buf, head, out, 0, take);
+            head += take;
+            if (head == tail) {
+                head = 0;
+                tail = 0;
             }
-            byte[] buf = new byte[len];
-            int total = 0;
-            while (total < len) {
-                int r = fis.read(buf, total, len - total);
-                if (r <= 0) break;
-                total += r;
+            return out;
+        }
+
+        byte[] snapshot() {
+            int n = tail - head;
+            byte[] out = new byte[n];
+            System.arraycopy(buf, head, out, 0, n);
+            return out;
+        }
+
+        private void ensureCap(int extra) {
+            int cur = tail - head;
+            if (tail + extra <= buf.length) return;
+            if (cur + extra <= buf.length) {
+                System.arraycopy(buf, head, buf, 0, cur);
+                head = 0;
+                tail = cur;
+                return;
             }
-            if (total == len) return buf;
-            byte[] trim = new byte[total];
-            System.arraycopy(buf, 0, trim, 0, total);
-            return trim;
-        } finally {
-            fis.close();
+            int nextCap = Math.max(buf.length * 2, cur + extra);
+            byte[] next = new byte[nextCap];
+            System.arraycopy(buf, head, next, 0, cur);
+            buf = next;
+            head = 0;
+            tail = cur;
         }
     }
 }

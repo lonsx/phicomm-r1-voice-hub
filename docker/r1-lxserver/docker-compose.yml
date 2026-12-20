@@ -4,7 +4,8 @@ services:
     container_name: r1-lxserver
     restart: unless-stopped
     ports:
-      - "9527:9527"
+      # 仅建议绑定局域网 IP，如：R1_BIND_HOST=192.168.1.12 docker compose up -d
+      - "${R1_BIND_HOST:-0.0.0.0}:9527:9527"
     volumes:
       - ./data:/server/data
       - ./music:/server/music

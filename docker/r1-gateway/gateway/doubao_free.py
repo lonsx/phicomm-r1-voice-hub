@@ -29,7 +29,7 @@ import uuid
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
-from urllib.parse import urlencode
+from urllib.parse import urlencode, urlparse
 
 import httpx
 import websockets
@@ -128,7 +128,30 @@ WEB_USER_AGENT = (
 WEB_AUTH_ERROR_CODE = 709599054
 WEB_AUTH_KEYWORDS = ("cookie", "auth", "login", "session", "unauthorized", "expired")
 WEB_CHUNK_BYTES = 8192  # 4096 samples * 2 bytes = 256ms @ 16kHz mono
-WEB_QUIET_PERIOD_S = 0.55
+WEB_QUIET_PERIOD_S = 0.35
+_SHARED_DOUBAO_HTTP: Optional[httpx.AsyncClient] = None
+
+
+def _get_doubao_http() -> httpx.AsyncClient:
+    global _SHARED_DOUBAO_HTTP
+    if _SHARED_DOUBAO_HTTP is None or _SHARED_DOUBAO_HTTP.is_closed:
+        _SHARED_DOUBAO_HTTP = httpx.AsyncClient(
+            timeout=httpx.Timeout(10.0, connect=4.0),
+            limits=httpx.Limits(max_connections=16, max_keepalive_connections=8),
+            follow_redirects=True,
+        )
+    return _SHARED_DOUBAO_HTTP
+
+
+async def close_doubao_http_client() -> None:
+    global _SHARED_DOUBAO_HTTP
+    c = _SHARED_DOUBAO_HTTP
+    _SHARED_DOUBAO_HTTP = None
+    if c is not None and not c.is_closed:
+        try:
+            await c.aclose()
+        except Exception:
+            pass
 
 _WS_HDR_PARAM = (
     "additional_headers"
@@ -171,12 +194,20 @@ def web_session_path() -> Path:
     return Path(explicit) if explicit else _data_dir() / "doubao_web_session.json"
 
 
+_TLS12_CTX: Optional[ssl.SSLContext] = None
+_IME_CREDS_CACHE: Tuple[str, int, int, Optional[Dict[str, Any]]] = ("", -1, -1, None)
+_WEB_SESS_CACHE: Tuple[str, int, int, Optional[Dict[str, Any]]] = ("", -1, -1, None)
+
+
 def _make_tls12_ctx() -> ssl.SSLContext:
     # Debian trixie OpenSSL 3.5+ 默认 TLS 1.3 ClientHello（含后量子扩展）会被字节 Frontier 边缘重置连接；
-    # 固定 TLS 1.2 握手仅需 ~260ms 且稳定通过。
-    ctx = ssl.create_default_context()
-    ctx.maximum_version = ssl.TLSVersion.TLSv1_2
-    return ctx
+    # 固定 TLS 1.2 并模块级复用（避免每次 WS 建连同步解析 CA bundle 阻塞事件循环）。
+    global _TLS12_CTX
+    if _TLS12_CTX is None:
+        ctx = ssl.create_default_context()
+        ctx.maximum_version = ssl.TLSVersion.TLSv1_2
+        _TLS12_CTX = ctx
+    return _TLS12_CTX
 
 
 def _ws_connect(url: str, headers: Optional[Dict[str, str]] = None, open_timeout: float = 8.0):
@@ -206,7 +237,7 @@ def _strip_wav_header(wav: bytes) -> bytes:
 
 def _write_json_atomic(path: Path, obj: Dict[str, Any], mode: int = 0o600) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(".tmp")
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
     tmp.write_text(json.dumps(obj, ensure_ascii=False, indent=2), encoding="utf-8")
     try:
         os.chmod(tmp, mode)
@@ -321,6 +352,8 @@ def decode_asr_response(buf: bytes) -> Dict[str, Any]:
                 out["unknown_field_9"] = val
         elif wire_type == 2:
             ln, pos = _pb_read_varint(buf, pos)
+            if pos + ln > n:
+                break
             raw = buf[pos:pos + ln]
             pos += ln
             txt = raw.decode("utf-8", "replace")
@@ -337,8 +370,12 @@ def decode_asr_response(buf: bytes) -> Dict[str, Any]:
             elif field_no == 7:
                 out["result_json"] = txt
         elif wire_type == 1:
+            if pos + 8 > n:
+                break
             pos += 8
         elif wire_type == 5:
+            if pos + 4 > n:
+                break
             pos += 4
         else:
             break
@@ -534,7 +571,13 @@ def encode_pcm_to_opus_frames(pcm_data: bytes, sample_rate: int = 16000, channel
     except Exception as e:
         raise RuntimeError(f"缺少 opuslib/libopus0 依赖，请重建容器镜像: {e}") from e
 
-    enc = opuslib.Encoder(sample_rate, channels, opuslib.APPLICATION_AUDIO)
+    if len(pcm_data) & 1:
+        pcm_data = pcm_data[:-1]
+    enc = opuslib.Encoder(sample_rate, channels, opuslib.APPLICATION_VOIP)
+    try:
+        enc.complexity = 4
+    except Exception:
+        pass
     samples_per_frame = sample_rate * frame_ms // 1000
     bytes_per_frame = samples_per_frame * channels * 2
     frames: List[bytes] = []
@@ -551,19 +594,30 @@ def encode_pcm_to_opus_frames(pcm_data: bytes, sample_rate: int = 16000, channel
 # ==================== 豆包输入法设备注册与 ASR ====================
 
 def load_ime_creds() -> Optional[Dict[str, Any]]:
+    global _IME_CREDS_CACHE
     p = ime_creds_path()
-    if not p.exists():
+    ps = str(p)
+    try:
+        st = p.stat()
+    except OSError:
+        _IME_CREDS_CACHE = (ps, -1, -1, None)
         return None
+    if _IME_CREDS_CACHE[0] == ps and _IME_CREDS_CACHE[1] == st.st_mtime_ns and _IME_CREDS_CACHE[2] == st.st_size:
+        return dict(_IME_CREDS_CACHE[3]) if _IME_CREDS_CACHE[3] is not None else None
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
         if isinstance(data, dict) and data.get("device_id"):
-            return data
+            _IME_CREDS_CACHE = (ps, st.st_mtime_ns, st.st_size, data)
+            return dict(data)
     except Exception:
         pass
+    _IME_CREDS_CACHE = (ps, st.st_mtime_ns, st.st_size, None)
     return None
 
 
 def clear_ime_creds() -> None:
+    global _IME_CREDS_CACHE
+    _IME_CREDS_CACHE = ("", -1, -1, None)
     p = ime_creds_path()
     try:
         p.unlink(missing_ok=True)
@@ -631,10 +685,10 @@ async def register_ime_device(timeout_s: float = 8.0) -> Dict[str, Any]:
         "os_version": IME_DEVICE_CONFIG["os_version"],
         "ac": "wifi",
     }
-    async with httpx.AsyncClient(timeout=timeout_s) as c:
-        resp = await c.post(IME_REGISTER_URL, params=params, json=body, headers={"User-Agent": IME_USER_AGENT})
-        resp.raise_for_status()
-        rj = resp.json()
+    c = _get_doubao_http()
+    resp = await c.post(IME_REGISTER_URL, params=params, json=body, headers={"User-Agent": IME_USER_AGENT}, timeout=timeout_s)
+    resp.raise_for_status()
+    rj = resp.json()
     did = str(rj.get("device_id") or rj.get("device_id_str") or "")
     if not did or did == "0":
         raise RuntimeError(f"doubao_ime register returned empty device_id: {str(rj)[:180]}")
@@ -666,10 +720,10 @@ async def fetch_ime_token(device_id: str, cdid: str, timeout_s: float = 8.0) -> 
     body_bytes = b"body=null"
     x_ss_stub = hashlib.md5(body_bytes).hexdigest().upper()
     headers = {"User-Agent": IME_USER_AGENT, "x-ss-stub": x_ss_stub}
-    async with httpx.AsyncClient(timeout=timeout_s) as c:
-        resp = await c.post(IME_SETTINGS_URL, params=params, content=body_bytes, headers=headers)
-        resp.raise_for_status()
-        sj = resp.json()
+    c = _get_doubao_http()
+    resp = await c.post(IME_SETTINGS_URL, params=params, content=body_bytes, headers=headers, timeout=timeout_s)
+    resp.raise_for_status()
+    sj = resp.json()
     token = (((sj.get("data") or {}).get("settings") or {}).get("asr_config") or {}).get("app_key", "")
     if not token:
         raise RuntimeError(f"doubao_ime settings missing app_key: {str(sj)[:180]}")
@@ -694,7 +748,7 @@ async def ensure_ime_creds(*, force_refresh_token: bool = False, force_reregiste
 
 async def _doubao_ime_once(wav_bytes: bytes, creds: Dict[str, Any], cfg: Dict[str, Any]) -> str:
     pcm = _strip_wav_header(wav_bytes)
-    opus_frames = encode_pcm_to_opus_frames(pcm, sample_rate=16000, channels=1, frame_ms=20)
+    opus_frames = await asyncio.to_thread(encode_pcm_to_opus_frames, pcm, 16000, 1, 20)
     device_id = str(creds["device_id"])
     token = str(creds["token"])
     timeout_s = max(4.0, float(cfg.get("asr_timeout_s", 5.0)))
@@ -780,7 +834,12 @@ async def _doubao_ime_once(wav_bytes: bytes, creds: Dict[str, Any], cfg: Dict[st
                     if mt == "SessionFinished":
                         return
 
-            await asyncio.gather(_send(), _recv())
+            send_task = asyncio.create_task(_send())
+            try:
+                await _recv()
+            finally:
+                send_task.cancel()
+                await asyncio.gather(send_task, return_exceptions=True)
             txt = merger.text()
             if not txt:
                 raise DoubaoNoSpeech("doubao_ime empty text")
@@ -800,8 +859,12 @@ async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
         msg = str(e).lower()
         if any(k in msg for k in ("taskfailed", "sessionfailed", "token", "auth", "401", "403", "expired")):
             log.info("doubao_ime auth/token error (%s), refreshing token and retrying", e)
-            try:
+            cur = load_ime_creds()
+            if cur and cur.get("token") and cur.get("token") != creds.get("token"):
+                creds2 = cur
+            else:
                 creds2 = await ensure_ime_creds(force_refresh_token=True)
+            try:
                 return await _doubao_ime_once(wav_bytes, creds2, cfg)
             except DoubaoNoSpeech:
                 raise
@@ -828,7 +891,7 @@ def parse_cookie_header(raw: str) -> Dict[str, str]:
         k, v = seg.split("=", 1)
         k = k.strip()
         v = v.strip()
-        if k:
+        if k and v:
             out[k] = v
     return out
 
@@ -843,15 +906,24 @@ def validate_web_session(sess: Optional[Dict[str, Any]]) -> bool:
 
 
 def load_web_session() -> Optional[Dict[str, Any]]:
+    global _WEB_SESS_CACHE
     p = web_session_path()
-    if not p.exists():
+    ps = str(p)
+    try:
+        st = p.stat()
+    except OSError:
+        _WEB_SESS_CACHE = (ps, -1, -1, None)
         return None
+    if _WEB_SESS_CACHE[0] == ps and _WEB_SESS_CACHE[1] == st.st_mtime_ns and _WEB_SESS_CACHE[2] == st.st_size:
+        return dict(_WEB_SESS_CACHE[3]) if _WEB_SESS_CACHE[3] is not None else None
     try:
         data = json.loads(p.read_text(encoding="utf-8"))
         if validate_web_session(data):
-            return data
+            _WEB_SESS_CACHE = (ps, st.st_mtime_ns, st.st_size, data)
+            return dict(data)
     except Exception:
         pass
+    _WEB_SESS_CACHE = (ps, st.st_mtime_ns, st.st_size, None)
     return None
 
 
@@ -909,17 +981,14 @@ def build_doubao_web_ws_url(device_id: str, web_id: str) -> str:
 def _extract_web_ids_from_html_or_cookies(html_text: str, cookies: Dict[str, str]) -> Tuple[str, str]:
     dev_id = ""
     web_id = ""
-    for pat in (
-        r'"web_id"\s*:\s*"?(\d{10,22})"?',
-        r'"device_id"\s*:\s*"?(\d{10,22})"?',
-        r'samantha_web_web_id["\']?\s*[:=]\s*["\']?(\d{10,22})',
-    ):
-        m = re.search(pat, html_text or "")
-        if m:
-            if not web_id:
-                web_id = m.group(1)
-            if not dev_id:
-                dev_id = m.group(1)
+    m_web = re.search(r'"web_id"\s*:\s*"?(\d{10,22})"?', html_text or "") or re.search(
+        r'samantha_web_web_id["\']?\s*[:=]\s*["\']?(\d{10,22})', html_text or ""
+    )
+    if m_web:
+        web_id = m_web.group(1)
+    m_dev = re.search(r'"device_id"\s*:\s*"?(\d{10,22})"?', html_text or "")
+    if m_dev:
+        dev_id = m_dev.group(1)
     # 若页面未暴露，回退使用 ttwid 或随机 19 位 ID（实测可用）
     if not web_id:
         web_id = _gen_numeric_id()
@@ -936,12 +1005,12 @@ async def _fetch_profile_nickname(cookies: Dict[str, str], timeout_s: float = 8.
         "Cookie": cookie_header_from_dict(cookies),
     }
     try:
-        async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=True) as c:
-            r = await c.get(WEB_PROFILE_URL, headers=headers)
-            if r.status_code == 200:
-                j = r.json()
-                if j.get("code") == 0:
-                    return str((((j.get("data") or {}).get("profile_brief") or {}).get("nickname")) or "")
+        c = _get_doubao_http()
+        r = await c.get(WEB_PROFILE_URL, headers=headers, timeout=timeout_s)
+        if r.status_code == 200:
+            j = r.json()
+            if j.get("code") == 0:
+                return str((((j.get("data") or {}).get("profile_brief") or {}).get("nickname")) or "")
     except Exception:
         pass
     return ""
@@ -986,7 +1055,7 @@ async def doubao_web_qr_start(timeout_s: float = 10.0) -> Dict[str, Any]:
         while len(_QR_SESSIONS) >= _QR_MAX_SESSIONS:
             oldest = min(_QR_SESSIONS, key=lambda k: _QR_SESSIONS[k].get("ts", 0))
             _QR_SESSIONS.pop(oldest, None)
-        _QR_SESSIONS[token] = {"cookies": jar_cookies, "ts": now}
+        _QR_SESSIONS[token] = {"cookies": jar_cookies, "ts": now, "created": time.monotonic()}
 
     return {
         "ok": True,
@@ -1006,7 +1075,10 @@ async def doubao_web_qr_check(token: str, timeout_s: float = 10.0) -> Dict[str, 
         return {"ok": False, "status": "error", "error": "缺少二维码 token"}
 
     with _LOCK:
-        sess_buf = _QR_SESSIONS.get(tok) or {"cookies": {}}
+        sess_buf = _QR_SESSIONS.get(tok)
+        if not sess_buf or time.monotonic() - float(sess_buf.get("created", 0)) > 600:
+            _QR_SESSIONS.pop(tok, None)
+            return {"ok": True, "status": "expired", "message": "二维码已过期，请点击刷新"}
         init_cookies = dict(sess_buf.get("cookies") or {})
 
     qp = {
@@ -1029,11 +1101,17 @@ async def doubao_web_qr_check(token: str, timeout_s: float = 10.0) -> Dict[str, 
     async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False, cookies=init_cookies) as c:
         r = await c.get(WEB_QR_CHECK_URL, params=qp, headers=headers)
         r.raise_for_status()
-        j = r.json()
+        try:
+            j = r.json()
+        except Exception:
+            return {"ok": False, "status": "error", "error": "豆包扫码接口返回非 JSON 响应"}
         merged_cookies = dict(init_cookies)
         for ck in c.cookies.jar:
             if ck.value:
                 merged_cookies[ck.name] = ck.value
+        with _LOCK:
+            if tok in _QR_SESSIONS:
+                _QR_SESSIONS[tok]["cookies"] = dict(merged_cookies)
 
         data = j.get("data") or {}
         if data.get("captcha"):
@@ -1055,12 +1133,19 @@ async def doubao_web_qr_check(token: str, timeout_s: float = 10.0) -> Dict[str, 
         if st != "confirmed":
             err_code = data.get("error_code")
             desc = data.get("description") or j.get("message") or st or "未知状态"
-            if err_code and int(err_code) != 0:
+            err_num = 0
+            try:
+                err_num = int(err_code) if err_code not in (None, "") else 0
+            except (TypeError, ValueError):
+                err_num = -1
+            if err_num != 0:
                 return {"ok": False, "status": "error", "error": f"({err_code}) {desc}"}
             return {"ok": True, "status": st or "new", "message": desc}
 
         # confirmed：跟随 redirect_url 与访问 /chat 收集完整 Cookie（含 sessionid / sid_tt / ttwid）
-        redirect_url = str(data.get("redirect_url") or "")
+        redirect_url = str(data.get("redirect_url") or "").strip()
+        if redirect_url and urlparse(redirect_url).scheme not in ("http", "https"):
+            redirect_url = ""
         html_text = ""
         follow_client = httpx.AsyncClient(timeout=timeout_s, follow_redirects=True, cookies=merged_cookies)
         async with follow_client as fc:
@@ -1186,8 +1271,8 @@ async def asr_doubao_web(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
         "Origin": WEB_ORIGIN,
         "User-Agent": WEB_USER_AGENT,
     }
-    # 末尾附加 0.8s 静音，帮助服务端 VAD 迅速定稿出 finish
-    pcm_padded = pcm + bytes(25600)
+    # 末尾附加 0.4s 静音，帮助服务端 VAD 迅速定稿出 finish
+    pcm_padded = pcm + bytes(12800)
 
     async def _run() -> str:
         async with _ws_connect(ws_url, headers=headers, open_timeout=min(timeout_s, 6.0)) as ws:
@@ -1198,14 +1283,16 @@ async def asr_doubao_web(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
                 try:
                     for off in range(0, len(pcm_padded), WEB_CHUNK_BYTES):
                         await ws.send(pcm_padded[off:off + WEB_CHUNK_BYTES])
-                        await asyncio.sleep(0.01)
                 finally:
                     send_done.set()
 
             async def _recv() -> str:
                 nonlocal best_text
                 last_text_at: Optional[float] = None
+                send_finished_at: Optional[float] = None
                 while True:
+                    if send_done.is_set() and send_finished_at is None:
+                        send_finished_at = time.monotonic()
                     wait_t = WEB_QUIET_PERIOD_S if (send_done.is_set() and best_text) else min(timeout_s, 2.0)
                     try:
                         msg = await asyncio.wait_for(ws.recv(), timeout=wait_t)
@@ -1213,8 +1300,9 @@ async def asr_doubao_web(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
                         if send_done.is_set() and best_text and last_text_at is not None:
                             if time.monotonic() - last_text_at >= WEB_QUIET_PERIOD_S:
                                 return best_text
-                        if send_done.is_set() and last_text_at is None:
-                            raise DoubaoNoSpeech("doubao_web empty text")
+                        if send_done.is_set() and last_text_at is None and send_finished_at is not None:
+                            if time.monotonic() - send_finished_at >= timeout_s:
+                                raise DoubaoNoSpeech("doubao_web empty text")
                         continue
                     except websockets.exceptions.ConnectionClosed:
                         if best_text:
@@ -1327,7 +1415,7 @@ async def doubao_web_tts_chunks(
                 await ws.send(json.dumps({"event": "finish"}))
                 saw_sentence_end = False
                 while True:
-                    wait_t = 0.8 if (saw_sentence_end and got_audio) else timeout_s
+                    wait_t = 0.25 if (saw_sentence_end and got_audio) else timeout_s
                     try:
                         msg = await asyncio.wait_for(ws.recv(), timeout=wait_t)
                     except asyncio.TimeoutError:
@@ -1348,7 +1436,11 @@ async def doubao_web_tts_chunks(
                         code = data.get("code", 0)
                         ev = str(data.get("event") or "")
                         emsg = str(data.get("message") or "")
-                        if ev == "error" or (code and code != 0):
+                        try:
+                            code_num = int(code) if code not in (None, "") else 0
+                        except (TypeError, ValueError):
+                            code_num = -1
+                        if ev == "error" or code_num != 0:
                             low = emsg.lower()
                             if code == WEB_AUTH_ERROR_CODE or any(k in low for k in WEB_AUTH_KEYWORDS):
                                 raise DoubaoWebAuthError(f"豆包网页账号登录态已失效 ({code}): {emsg}")
@@ -1364,7 +1456,7 @@ async def doubao_web_tts_chunks(
             raise
         except Exception as e:
             if got_audio:
-                return
+                raise RuntimeError(f"doubao_web tts interrupted mid-stream: {e}") from e
             last_err = e
     raise last_err
 

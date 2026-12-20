@@ -8,7 +8,8 @@ services:
     working_dir: /home/appuser/data
     command: ["/home/appuser/go-music-api", "web", "--port", "8080"]
     ports:
-      - "3302:8080"
+      # 仅建议绑定局域网 IP，如：R1_BIND_HOST=192.168.1.12 docker compose up -d
+      - "${R1_BIND_HOST:-0.0.0.0}:3302:8080"
     volumes:
       # 宿主机 ./data 目录需确保 UID 1000 可写，用于持久化 cookies.json
       - ./data:/home/appuser/data

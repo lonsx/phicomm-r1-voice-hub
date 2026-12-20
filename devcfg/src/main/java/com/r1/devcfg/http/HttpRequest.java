@@ -71,8 +71,8 @@ public final class HttpRequest {
         if (v == null) return 0;
         try {
             int n = Integer.parseInt(v.trim());
-            // 上限 64KB：device 侧只收小 JSON，超大 body 一律当攻击
-            return (n < 0 || n > 65536) ? 0 : n;
+            // 上限 64KB：device 侧只收小 JSON，超大 body 返回 -1 供服务端回 413
+            return (n < 0 || n > 65536) ? -1 : n;
         } catch (Throwable t) {
             return 0;
         }

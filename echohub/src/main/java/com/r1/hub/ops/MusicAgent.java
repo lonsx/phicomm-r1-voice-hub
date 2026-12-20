@@ -47,9 +47,38 @@ import java.util.regex.Pattern;
 public final class MusicAgent {
 
     private static final long CACHE_TTL_MS = 5 * 60 * 1000L;
+    private static final long QQ_SIP_TTL_MS = 30 * 60 * 1000L;
     private static final int DEMAND_TRY_CANDIDATES = 8;
     private static final int QUEUE_RESOLVE_LIMIT = 25;
     private static final Pattern P_ASR_CN_NUM = Pattern.compile("(?<!\\d)(\\d{1,2})(?=[年月天号岁次里步层首只双倍个])");
+
+    /** 共享守护线程池：避免每次搜歌/取链/探活反复创建与销毁固定线程池 */
+    private static final java.util.concurrent.ThreadPoolExecutor SHARED_IO_POOL;
+    private static volatile String cachedQqSip = "";
+    private static volatile long cachedQqSipExpireMs = 0L;
+
+    static {
+        java.util.concurrent.ThreadPoolExecutor exec = new java.util.concurrent.ThreadPoolExecutor(
+                4, 8, 30L, TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<Runnable>(128),
+                new java.util.concurrent.ThreadFactory() {
+                    private final java.util.concurrent.atomic.AtomicInteger seq =
+                            new java.util.concurrent.atomic.AtomicInteger(0);
+                    @Override
+                    public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "hub-io-" + seq.incrementAndGet());
+                        t.setDaemon(true);
+                        return t;
+                    }
+                },
+                new java.util.concurrent.ThreadPoolExecutor.CallerRunsPolicy());
+        exec.allowCoreThreadTimeOut(true);
+        SHARED_IO_POOL = exec;
+    }
+
+    static <T> Future<T> submitSharedIo(Callable<T> task) {
+        return SHARED_IO_POOL.submit(task);
+    }
 
     private static final Map<String, CacheEntry> HOT_CACHE = new ConcurrentHashMap<String, CacheEntry>();
     private static final Map<String, JSONObject> LX_SONG_INFO_CACHE = Collections.synchronizedMap(
@@ -171,11 +200,20 @@ public final class MusicAgent {
                         return J.err("", "E_NO_URL", "所选曲目均暂无可用播放链接（可尝试登录账号或切换音源）");
                     }
                     int startIdx = 0;
-                    String targetTitle = items.optJSONObject(idx) != null
-                            ? items.optJSONObject(idx).optString("title", "") : "";
+                    JSONObject tgt = items.optJSONObject(idx);
+                    String targetId = tgt != null ? tgt.optString("id", "").trim() : "";
+                    String targetSrc = tgt != null ? tgt.optString("source", "").trim() : "";
+                    String targetTitle = tgt != null ? tgt.optString("title", "") : "";
                     for (int i = 0; i < resolved.length(); i++) {
                         JSONObject rIt = resolved.optJSONObject(i);
-                        if (rIt != null && targetTitle.equals(rIt.optString("title", ""))) {
+                        if (rIt == null) continue;
+                        if (targetId.length() > 0
+                                && targetId.equals(rIt.optString("id", "").trim())
+                                && (targetSrc.length() == 0 || targetSrc.equals(rIt.optString("source", "").trim()))) {
+                            startIdx = i;
+                            break;
+                        }
+                        if (targetId.length() == 0 && targetTitle.equals(rIt.optString("title", ""))) {
                             startIdx = i;
                             break;
                         }
@@ -285,7 +323,7 @@ public final class MusicAgent {
                 int limit = clamp(args.optInt("limit", 30), 1, 60);
                 boolean force = args.optBoolean("force", false);
 
-                String key = src + ":" + board;
+                String key = src + ":" + board + ":" + limit;
                 CacheEntry ce = force ? null : HOT_CACHE.get(key);
                 long now = System.currentTimeMillis();
                 JSONArray items;
@@ -630,35 +668,34 @@ public final class MusicAgent {
         if (targets.isEmpty()) {
             Collections.addAll(targets, "netease", "qq", "kuwo");
         }
-        ExecutorService pool = Executors.newFixedThreadPool(Math.min(targets.size(), 4));
-        try {
-            List<Future<JSONArray>> futs = new ArrayList<Future<JSONArray>>();
-            for (int i = 0; i < targets.size(); i++) {
-                final String source = targets.get(i);
-                futs.add(pool.submit(new Callable<JSONArray>() {
-                    @Override
-                    public JSONArray call() {
-                        return searchSingle(query, source, perSrc);
-                    }
-                }));
-            }
-            JSONArray merged = new JSONArray();
-            for (int i = 0; i < futs.size(); i++) {
-                try {
-                    JSONArray sub = futs.get(i).get(5500, TimeUnit.MILLISECONDS);
-                    if (sub == null) continue;
-                    for (int j = 0; j < sub.length(); j++) {
-                        JSONObject row = sub.optJSONObject(j);
-                        if (row == null) continue;
-                        if (inSrcRanks != null) inSrcRanks.put(row, Integer.valueOf(j));
-                        merged.put(row);
-                    }
-                } catch (Throwable ignore) { }
-            }
-            return merged;
-        } finally {
-            pool.shutdownNow();
+        List<Future<JSONArray>> futs = new ArrayList<Future<JSONArray>>();
+        for (int i = 0; i < targets.size(); i++) {
+            final String source = targets.get(i);
+            futs.add(submitSharedIo(new Callable<JSONArray>() {
+                @Override
+                public JSONArray call() {
+                    return searchSingle(query, source, perSrc);
+                }
+            }));
         }
+        JSONArray merged = new JSONArray();
+        long deadline = System.currentTimeMillis() + 5500L;
+        for (int i = 0; i < futs.size(); i++) {
+            try {
+                long rem = Math.max(100L, deadline - System.currentTimeMillis());
+                JSONArray sub = futs.get(i).get(rem, TimeUnit.MILLISECONDS);
+                if (sub == null) continue;
+                for (int j = 0; j < sub.length(); j++) {
+                    JSONObject row = sub.optJSONObject(j);
+                    if (row == null) continue;
+                    if (inSrcRanks != null) inSrcRanks.put(row, Integer.valueOf(j));
+                    merged.put(row);
+                }
+            } catch (Throwable ignore) {
+                futs.get(i).cancel(true);
+            }
+        }
+        return merged;
     }
 
     private static void recordSourceRanks(JSONArray arr, Map<JSONObject, Integer> inSrcRanks) {
@@ -721,32 +758,31 @@ public final class MusicAgent {
         }
 
         final int perSrc = Math.max(5, Math.min(12, (limit + targets.size() - 1) / targets.size() + 3));
-        ExecutorService pool = Executors.newFixedThreadPool(Math.min(targets.size(), 4));
-        try {
-            List<Future<JSONArray>> futs = new ArrayList<Future<JSONArray>>();
-            for (int i = 0; i < targets.size(); i++) {
-                final String source = targets.get(i);
-                futs.add(pool.submit(new Callable<JSONArray>() {
-                    @Override
-                    public JSONArray call() {
-                        return searchSingle(query, source, perSrc);
-                    }
-                }));
-            }
-            JSONArray merged = new JSONArray();
-            for (int i = 0; i < futs.size(); i++) {
-                try {
-                    JSONArray sub = futs.get(i).get(5500, TimeUnit.MILLISECONDS);
-                    if (sub == null) continue;
-                    for (int j = 0; j < sub.length() && merged.length() < limit; j++) {
-                        merged.put(sub.opt(j));
-                    }
-                } catch (Throwable ignore) { }
-            }
-            return merged;
-        } finally {
-            pool.shutdownNow();
+        List<Future<JSONArray>> futs = new ArrayList<Future<JSONArray>>();
+        for (int i = 0; i < targets.size(); i++) {
+            final String source = targets.get(i);
+            futs.add(submitSharedIo(new Callable<JSONArray>() {
+                @Override
+                public JSONArray call() {
+                    return searchSingle(query, source, perSrc);
+                }
+            }));
         }
+        JSONArray merged = new JSONArray();
+        long deadline = System.currentTimeMillis() + 5500L;
+        for (int i = 0; i < futs.size(); i++) {
+            try {
+                long rem = Math.max(100L, deadline - System.currentTimeMillis());
+                JSONArray sub = futs.get(i).get(rem, TimeUnit.MILLISECONDS);
+                if (sub == null) continue;
+                for (int j = 0; j < sub.length() && merged.length() < limit; j++) {
+                    merged.put(sub.opt(j));
+                }
+            } catch (Throwable ignore) {
+                futs.get(i).cancel(true);
+            }
+        }
+        return merged;
     }
 
     private static JSONArray searchSingle(String q, String src, int limit) {
@@ -1048,43 +1084,41 @@ public final class MusicAgent {
         final int perSrc = targets.size() == 1
                 ? clamp(limit, 1, 50)
                 : clamp((limit + targets.size() - 1) / targets.size() + 4, 5, 15);
-        ExecutorService pool = Executors.newFixedThreadPool(Math.min(targets.size(), 5));
         Map<String, List<JSONObject>> buckets = new LinkedHashMap<String, List<JSONObject>>();
-        try {
-            List<String> order = new ArrayList<String>();
-            List<Future<JSONArray>> futs = new ArrayList<Future<JSONArray>>();
-            for (int i = 0; i < targets.size(); i++) {
-                final String lxSrc = targets.get(i);
-                order.add(lxSrc);
-                futs.add(pool.submit(new Callable<JSONArray>() {
-                    @Override
-                    public JSONArray call() {
-                        String u = api + "/api/music/search?source=" + TlsHttp.urlEnc(lxSrc)
-                                + "&name=" + TlsHttp.urlEnc(q)
-                                + "&limit=" + perSrc;
-                        JSONObject res = lxGet(u, 5500);
-                        return res == null ? null : res.optJSONArray("list");
-                    }
-                }));
-            }
-            for (int i = 0; i < futs.size(); i++) {
-                String lxSrc = order.get(i);
-                JSONArray rawList = null;
-                try {
-                    rawList = futs.get(i).get(6000, TimeUnit.MILLISECONDS);
-                } catch (Throwable t) {
-                    L.w("lxserver 搜歌超时/失败 src=" + lxSrc + ": " + t.getMessage());
+        List<String> order = new ArrayList<String>();
+        List<Future<JSONArray>> futs = new ArrayList<Future<JSONArray>>();
+        for (int i = 0; i < targets.size(); i++) {
+            final String lxSrc = targets.get(i);
+            order.add(lxSrc);
+            futs.add(submitSharedIo(new Callable<JSONArray>() {
+                @Override
+                public JSONArray call() {
+                    String u = api + "/api/music/search?source=" + TlsHttp.urlEnc(lxSrc)
+                            + "&name=" + TlsHttp.urlEnc(q)
+                            + "&limit=" + perSrc;
+                    JSONObject res = lxGet(u, 5500);
+                    return res == null ? null : res.optJSONArray("list");
                 }
-                if (rawList == null || rawList.length() == 0) continue;
-                List<JSONObject> grp = new ArrayList<JSONObject>();
-                for (int j = 0; j < rawList.length() && grp.size() < perSrc; j++) {
-                    JSONObject item = rawList.optJSONObject(j);
-                    if (item != null) grp.add(normalizeLxTrack(item, lxSrc));
-                }
-                if (!grp.isEmpty()) buckets.put(lxSrc, grp);
+            }));
+        }
+        long deadline = System.currentTimeMillis() + 6000L;
+        for (int i = 0; i < futs.size(); i++) {
+            String lxSrc = order.get(i);
+            JSONArray rawList = null;
+            try {
+                long rem = Math.max(100L, deadline - System.currentTimeMillis());
+                rawList = futs.get(i).get(rem, TimeUnit.MILLISECONDS);
+            } catch (Throwable t) {
+                futs.get(i).cancel(true);
+                L.w("lxserver 搜歌超时/失败 src=" + lxSrc + ": " + t.getMessage());
             }
-        } finally {
-            pool.shutdownNow();
+            if (rawList == null || rawList.length() == 0) continue;
+            List<JSONObject> grp = new ArrayList<JSONObject>();
+            for (int j = 0; j < rawList.length() && grp.size() < perSrc; j++) {
+                JSONObject item = rawList.optJSONObject(j);
+                if (item != null) grp.add(normalizeLxTrack(item, lxSrc));
+            }
+            if (!grp.isEmpty()) buckets.put(lxSrc, grp);
         }
 
         JSONArray out = new JSONArray();
@@ -1261,8 +1295,8 @@ public final class MusicAgent {
             if (txt.length() > 0) L.w("MusicAgent kuwo 返回非 JSON，已跳过 len=" + txt.length());
             return out;
         }
-        // 酷我旧接口返回单引号 JSON（{'abslist':[...]}），替换成标准双引号后再解析
-        String norm = txt.replace('\'', '"');
+        // 酷我旧接口返回单引号 JSON（{'abslist':[...]}），仅转换结构分隔符单引号，保留歌名/歌手中的英文撇号（如 Don't Cry）
+        String norm = singleQuotedJsonToStd(txt);
         JSONObject raw = new JSONObject(norm);
         JSONArray list = raw.optJSONArray("abslist");
         if (list == null) return out;
@@ -1284,6 +1318,56 @@ public final class MusicAgent {
             out.put(o);
         }
         return out;
+    }
+
+    private static String singleQuotedJsonToStd(String src) {
+        StringBuilder sb = new StringBuilder(src.length() + 16);
+        boolean inStr = false;
+        char delim = 0;
+        for (int i = 0; i < src.length(); i++) {
+            char c = src.charAt(i);
+            if (!inStr) {
+                if (c == '\'' || c == '"') {
+                    inStr = true;
+                    delim = c;
+                    sb.append('"');
+                } else {
+                    sb.append(c);
+                }
+            } else {
+                if (c == '\\' && i + 1 < src.length()) {
+                    char next = src.charAt(i + 1);
+                    if (delim == '\'' && next == '\'') {
+                        sb.append('\'');
+                        i++;
+                        continue;
+                    }
+                    sb.append(c).append(next);
+                    i++;
+                } else if (c == delim) {
+                    if (delim == '\'') {
+                        // 窥视下一非空字符：仅在 JSON 结构边界才视作字符串结束，否则视为单词内撇号
+                        int j = i + 1;
+                        while (j < src.length() && Character.isWhitespace(src.charAt(j))) j++;
+                        char nxt = j < src.length() ? src.charAt(j) : '\0';
+                        if (nxt == ':' || nxt == ',' || nxt == '}' || nxt == ']' || nxt == '\0') {
+                            inStr = false;
+                            sb.append('"');
+                        } else {
+                            sb.append('\'');
+                        }
+                    } else {
+                        inStr = false;
+                        sb.append('"');
+                    }
+                } else if (delim == '\'' && c == '"') {
+                    sb.append("\\\"");
+                } else {
+                    sb.append(c);
+                }
+            }
+        }
+        return sb.toString();
     }
 
     private static JSONArray searchNavidrome(String q, int limit) throws Exception {
@@ -1574,32 +1658,31 @@ public final class MusicAgent {
         }
         if (slice.isEmpty()) return new JSONArray();
 
-        ExecutorService pool = Executors.newFixedThreadPool(Math.min(6, slice.size()));
-        try {
-            List<Future<JSONObject>> futs = new ArrayList<Future<JSONObject>>();
-            for (int i = 0; i < slice.size(); i++) {
-                final JSONObject row = slice.get(i);
-                futs.add(pool.submit(new Callable<JSONObject>() {
-                    @Override
-                    public JSONObject call() {
-                        String u = resolveTrackUrl(row);
-                        if (u.length() == 0) return null;
-                        J.put(row, "url", u);
-                        return row;
-                    }
-                }));
-            }
-            JSONArray out = new JSONArray();
-            for (int i = 0; i < futs.size(); i++) {
-                try {
-                    JSONObject resolved = futs.get(i).get(5500, TimeUnit.MILLISECONDS);
-                    if (resolved != null) out.put(resolved);
-                } catch (Throwable ignore) { }
-            }
-            return out;
-        } finally {
-            pool.shutdownNow();
+        List<Future<JSONObject>> futs = new ArrayList<Future<JSONObject>>();
+        for (int i = 0; i < slice.size(); i++) {
+            final JSONObject row = slice.get(i);
+            futs.add(submitSharedIo(new Callable<JSONObject>() {
+                @Override
+                public JSONObject call() {
+                    String u = resolveTrackUrl(row);
+                    if (u.length() == 0) return null;
+                    J.put(row, "url", u);
+                    return row;
+                }
+            }));
         }
+        JSONArray out = new JSONArray();
+        long deadline = System.currentTimeMillis() + 6000L;
+        for (int i = 0; i < futs.size(); i++) {
+            try {
+                long rem = Math.max(100L, deadline - System.currentTimeMillis());
+                JSONObject resolved = futs.get(i).get(rem, TimeUnit.MILLISECONDS);
+                if (resolved != null) out.put(resolved);
+            } catch (Throwable ignore) {
+                futs.get(i).cancel(true);
+            }
+        }
+        return out;
     }
 
     public static String resolveTrackUrl(JSONObject item) {
@@ -1659,27 +1742,42 @@ public final class MusicAgent {
         return "";
     }
 
+    private static String getCachedQqSip(String dockerApi) {
+        long now = System.currentTimeMillis();
+        String sip = cachedQqSip;
+        if (sip.length() > 0 && now < cachedQqSipExpireMs) return sip;
+        String found = "";
+        if (dockerApi != null && dockerApi.length() > 0) {
+            found = extractFirstSip(dockerGet(dockerApi + "/song/get_cdn_dispatch", ""));
+        }
+        if (found.length() == 0) {
+            try { found = extractFirstSip(QqDirect.getCdnDispatch()); } catch (Throwable ignore) { }
+        }
+        if (found.length() > 0) {
+            cachedQqSip = found;
+            cachedQqSipExpireMs = now + QQ_SIP_TTL_MS;
+            return found;
+        }
+        return "http://ws.stream.qqmusic.qq.com/";
+    }
+
     private static String resolveQqUrl(String mid, String mmid) throws Exception {
         String mode = ConfigAgent.str("music.qq.mode", "device");
         String api = normBase(ConfigAgent.getStr("music.qq.api"));
         String ck = ConfigAgent.getStr("music.qq.cookie");
 
-        String host = "http://ws.stream.qqmusic.qq.com/";
+        String dockerApi = ("docker".equals(mode) && api.length() > 0) ? api : "";
+        String host = getCachedQqSip(dockerApi);
         String httpCk = com.r1.hub.auth.QqDirect.toHttpCookie(ck);
-        if ("docker".equals(mode) && api.length() > 0) {
-            JSONObject cdn = dockerGet(api + "/song/get_cdn_dispatch", "");
-            String sip0 = extractFirstSip(cdn);
-            if (sip0.length() > 0) host = sip0;
+        if (dockerApi.length() > 0) {
             String[] fts = {"12", "13", "14", "0"};
             for (int i = 0; i < fts.length; i++) {
-                JSONObject r = dockerGet(api + "/song/" + TlsHttp.urlEnc(mid)
+                JSONObject r = dockerGet(dockerApi + "/song/" + TlsHttp.urlEnc(mid)
                         + "/url?file_type=" + fts[i] + "&media_mid=" + TlsHttp.urlEnc(mmid), httpCk);
                 String purl = extractQqPurl(r);
                 if (purl.length() > 0) return buildQqPlayUrl(host, purl);
             }
         }
-        String sipDirect = extractFirstSip(QqDirect.getCdnDispatch());
-        if (sipDirect.length() > 0) host = sipDirect;
         String[] fts = {"12", "0"};
         for (int i = 0; i < fts.length; i++) {
             JSONObject r = QqDirect.songUrl(mid, mmid, fts[i], ck);
@@ -1735,12 +1833,13 @@ public final class MusicAgent {
         String uid = ConfigAgent.getStr("auth.kuwo.uid");
         if (uid.length() == 0) uid = "C_APK_guanwang_" + System.currentTimeMillis();
         String[] mobiBrs = {"320kmp3", "192kmp3", "128kmp3"};
+        int mobiNetErr = 0;
         for (int i = 0; i < mobiBrs.length; i++) {
             try {
                 String mu = "https://mobi.kuwo.cn/mobi.s?f=web&source=kwplayercar_ar_6.0.0.9_B_jiakong_vh.apk"
                         + "&from=PC&type=convert_url_with_sign&br=" + mobiBrs[i]
                         + "&rid=" + TlsHttp.urlEnc(id) + "&user=" + TlsHttp.urlEnc(uid);
-                TlsHttp.Resp mr = TlsHttp.get(mu, null, ck, true);
+                TlsHttp.Resp mr = TlsHttp.get(mu, null, ck, true, 4500);
                 String mt = mr.text().trim();
                 if (mt.startsWith("{")) {
                     JSONObject mo = new JSONObject(mt);
@@ -1748,21 +1847,28 @@ public final class MusicAgent {
                     String u = md == null ? "" : md.optString("url", "").trim();
                     if (u.startsWith("http://") || u.startsWith("https://")) return u;
                 }
+            } catch (java.io.IOException ioe) {
+                if (++mobiNetErr >= 1) break; // 网络不可达/超时直接跳备源，避免 3×超时串联
             } catch (Throwable ignored) { }
         }
         String[] brs = {"320kmp3", "192kmp3", "128kmp3"};
+        int antiNetErr = 0;
         for (int i = 0; i < brs.length; i++) {
-            String url = "http://antiserver.kuwo.cn/anti.s?rid=MUSIC_" + TlsHttp.urlEnc(id)
-                    + "&response=url&type=convert_url3&br=" + brs[i];
-            TlsHttp.Resp r = TlsHttp.get(url, null, ck, true);
-            String txt = r.text().trim();
-            if (txt.startsWith("{")) {
-                JSONObject o = new JSONObject(txt);
-                String u = o.optString("url", "").trim();
-                if (u.startsWith("http://") || u.startsWith("https://")) return u;
-            } else if (txt.startsWith("http://") || txt.startsWith("https://")) {
-                return txt;
-            }
+            try {
+                String url = "http://antiserver.kuwo.cn/anti.s?rid=MUSIC_" + TlsHttp.urlEnc(id)
+                        + "&response=url&type=convert_url3&br=" + brs[i];
+                TlsHttp.Resp r = TlsHttp.get(url, null, ck, true, 4500);
+                String txt = r.text().trim();
+                if (txt.startsWith("{")) {
+                    JSONObject o = new JSONObject(txt);
+                    String u = o.optString("url", "").trim();
+                    if (u.startsWith("http://") || u.startsWith("https://")) return u;
+                } else if (txt.startsWith("http://") || txt.startsWith("https://")) {
+                    return txt;
+                }
+            } catch (java.io.IOException ioe) {
+                if (++antiNetErr >= 1) break;
+            } catch (Throwable ignored) { }
         }
         return "";
     }
@@ -2166,6 +2272,7 @@ public final class MusicAgent {
     }
 
     private static void parseLrcLines(String raw, JSONArray out) {
+        List<JSONObject> parsed = new ArrayList<JSONObject>();
         String[] rows = raw.split("\\r?\\n");
         for (int i = 0; i < rows.length; i++) {
             String line = rows[i].trim();
@@ -2186,9 +2293,16 @@ public final class MusicAgent {
                 JSONObject o = J.obj();
                 J.put(o, "t", times.get(j));
                 J.put(o, "txt", text);
-                out.put(o);
+                parsed.add(o);
             }
         }
+        Collections.sort(parsed, new Comparator<JSONObject>() {
+            @Override
+            public int compare(JSONObject a, JSONObject b) {
+                return Integer.compare(a.optInt("t", 0), b.optInt("t", 0));
+            }
+        });
+        for (int i = 0; i < parsed.size(); i++) out.put(parsed.get(i));
     }
 
     private static int parseLrcTagMs(String tag) {
@@ -2651,13 +2765,14 @@ public final class MusicAgent {
                 others.add(it);
             }
         }
-        // 只保留足够数量，优先匹配真正歌手名
+        // 分别洗牌，保证精确歌手命中永远排在兜底结果之前
+        Collections.shuffle(exactArtist);
+        Collections.shuffle(others);
         List<JSONObject> ordered = new ArrayList<JSONObject>(exactArtist);
         if (ordered.size() < count) ordered.addAll(others);
         if (ordered.isEmpty()) {
             return J.err("", "E_NOT_FOUND", "没有找到「" + artist + "」的可播歌曲");
         }
-        Collections.shuffle(ordered.subList(0, Math.min(ordered.size(), count * 2)));
 
         JSONArray candidates = new JSONArray();
         for (int i = 0; i < ordered.size(); i++) candidates.put(ordered.get(i));
@@ -2747,16 +2862,39 @@ public final class MusicAgent {
 
     private static JSONArray resolvePlayableSubset(JSONArray candidates, int targetCount) {
         JSONArray out = new JSONArray();
-        if (candidates == null) return out;
+        if (candidates == null || targetCount <= 0) return out;
         int maxTry = Math.min(candidates.length(), Math.max(targetCount * 2, 16));
-        for (int i = 0; i < maxTry && out.length() < targetCount; i++) {
+        List<JSONObject> slice = new ArrayList<JSONObject>();
+        for (int i = 0; i < maxTry; i++) {
             JSONObject it = candidates.optJSONObject(i);
-            if (it == null) continue;
-            String u = resolveTrackUrl(it);
-            if (u.length() > 0) {
-                JSONObject copy = cloneObj(it);
-                J.put(copy, "url", u);
-                out.put(copy);
+            if (it != null) slice.add(cloneObj(it));
+        }
+        if (slice.isEmpty()) return out;
+        List<Future<JSONObject>> futs = new ArrayList<Future<JSONObject>>();
+        for (int i = 0; i < slice.size(); i++) {
+            final JSONObject row = slice.get(i);
+            futs.add(submitSharedIo(new Callable<JSONObject>() {
+                @Override
+                public JSONObject call() {
+                    String u = resolveTrackUrl(row);
+                    if (u.length() == 0) return null;
+                    J.put(row, "url", u);
+                    return row;
+                }
+            }));
+        }
+        long deadline = System.currentTimeMillis() + 9000L;
+        for (int i = 0; i < futs.size(); i++) {
+            if (out.length() >= targetCount) {
+                futs.get(i).cancel(true);
+                continue;
+            }
+            try {
+                long rem = Math.max(100L, deadline - System.currentTimeMillis());
+                JSONObject resolved = futs.get(i).get(rem, TimeUnit.MILLISECONDS);
+                if (resolved != null) out.put(resolved);
+            } catch (Throwable ignore) {
+                futs.get(i).cancel(true);
             }
         }
         return out;

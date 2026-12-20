@@ -71,13 +71,13 @@ public final class Ref {
         return null;
     }
 
-    /** 类是否存在（不记录错误，供能力探测用） */
+    /** 类是否存在（不记录错误，供能力探测用；走 cls() 兼容 Janus 多 dex） */
     public static boolean has(String name) {
+        String prev = LAST_ERROR.get();
         try {
-            Class.forName(name);
-            return true;
-        } catch (Throwable t) {
-            return false;
+            return cls(name) != null;
+        } finally {
+            LAST_ERROR.set(prev);
         }
     }
 

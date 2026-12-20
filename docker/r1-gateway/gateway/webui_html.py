@@ -1621,17 +1621,31 @@ async function pollWebQr(tok) {
       els.msg.textContent = '检测失败：' + (d.error || '未知错误');
       return;
     }
+    if (tok !== _qrCurToken) return;
+    _qrPollErrs = 0;
     els.msg.textContent = d.message || '等待扫码…';
     _qrPollTimer = setTimeout(() => pollWebQr(tok), 2000);
   } catch (e) {
+    if (tok !== _qrCurToken) return;
+    _qrPollErrs = (_qrPollErrs || 0) + 1;
+    if (_qrPollErrs >= 5) {
+      stopWebQrPoll();
+      document.getElementById(_qrActiveScope + '_qr_msg').textContent = '网络异常，请刷新重试';
+      return;
+    }
     _qrPollTimer = setTimeout(() => pollWebQr(tok), 2500);
   }
 }
 async function logoutWeb() {
-  await fetch('/api/doubao_web/logout', { method: 'POST' });
-  updateWebStatusUI({ logged: false });
-  toast('已退出豆包网页账号');
-  await refreshHealth();
+  try {
+    const r = await fetch('/api/doubao_web/logout', { method: 'POST' });
+    if (!r.ok) throw new Error('HTTP ' + r.status);
+    updateWebStatusUI({ logged: false });
+    toast('已退出豆包网页账号');
+    await refreshHealth();
+  } catch (e) {
+    toast('退出失败：' + e.message);
+  }
 }
 async function importWebCookie(btn) {
   const out = document.getElementById('out-web-import');
@@ -1668,16 +1682,35 @@ async function resetImeCreds(btn) {
   } finally { btn.disabled = false; }
 }
 
+let _cfgLoaded = false;
+let _qrPollErrs = 0;
+let _prevPreviewUrl = '';
 async function loadAll() {
-  const r = await fetch('/api/config');
-  const d = await r.json();
-  applyConfig(d.config || {});
-  await refreshHealth();
-  await refreshDoubaoFreeStatus();
+  const st = document.getElementById('saveState');
+  try {
+    const r = await fetch('/api/config');
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    applyConfig(d.config || {});
+    _cfgLoaded = true;
+    await refreshHealth();
+    await refreshDoubaoFreeStatus();
+  } catch (e) {
+    _cfgLoaded = false;
+    st.textContent = '配置加载失败（已禁止保存以免覆盖）：' + e.message;
+    st.className = 'hint err';
+    toast('配置加载失败，请刷新页面重试');
+  }
 }
 
 async function saveAll() {
   const st = document.getElementById('saveState');
+  if (!_cfgLoaded) {
+    st.textContent = '当前未成功加载配置，已阻止覆盖保存，请先刷新页面';
+    st.className = 'hint err';
+    toast('请先刷新成功加载配置');
+    return;
+  }
   st.textContent = '正在保存…'; st.className = 'hint';
   try {
     const r = await fetch('/api/config', {
@@ -1730,7 +1763,9 @@ async function previewTts(eng, btn) {
     }
     const blob = await r.blob();
     const audio = document.getElementById('previewAudio');
-    audio.src = URL.createObjectURL(blob);
+    if (_prevPreviewUrl) { try { URL.revokeObjectURL(_prevPreviewUrl); } catch (_) {} }
+    _prevPreviewUrl = URL.createObjectURL(blob);
+    audio.src = _prevPreviewUrl;
     audio.style.display = 'block';
     audio.play().catch(() => {});
     out.textContent = `合成成功 (${blob.size} B)`; out.className = 'hint ok';

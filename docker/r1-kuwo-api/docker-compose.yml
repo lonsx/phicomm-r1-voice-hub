@@ -6,7 +6,8 @@ services:
     container_name: r1-kuwo-api
     restart: unless-stopped
     ports:
-      - "3301:3301"
+      # 仅建议绑定局域网 IP，如：R1_BIND_HOST=192.168.1.12 docker compose up -d
+      - "${R1_BIND_HOST:-0.0.0.0}:3301:3301"
     volumes:
       - ./data:/data
     environment:
@@ -15,5 +16,6 @@ services:
       - KUWO_DEFAULT_BR=320kmp3
       - PROXY_AUDIO=1
       - KUWO_COOKIE=
+      - R1_ALLOW_NON_LAN=0
     labels:
       - "com.centurylinklabs.watchtower.enable=false"

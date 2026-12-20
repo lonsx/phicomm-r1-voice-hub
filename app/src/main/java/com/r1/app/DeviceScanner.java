@@ -58,15 +58,23 @@ public class DeviceScanner {
     public static String localIpv4() {
         try {
             Enumeration<NetworkInterface> nis = NetworkInterface.getNetworkInterfaces();
+            String fallback = null;
             for (NetworkInterface ni : Collections.list(nis)) {
                 if (!ni.isUp() || ni.isLoopback()) continue;
+                String name = ni.getName() == null ? "" : ni.getName().toLowerCase();
                 for (java.net.InterfaceAddress ia : ni.getInterfaceAddresses()) {
                     InetAddress a = ia.getAddress();
                     if (a instanceof Inet4Address && a.isSiteLocalAddress()) {
-                        return a.getHostAddress();
+                        if (name.startsWith("wlan") || name.startsWith("eth")) {
+                            return a.getHostAddress();
+                        }
+                        if (fallback == null && !name.startsWith("tun") && !name.startsWith("ppp")) {
+                            fallback = a.getHostAddress();
+                        }
                     }
                 }
             }
+            return fallback;
         } catch (Exception e) {
             Log.w(TAG, "取本机 IP 失败: " + e.getMessage());
         }
@@ -93,8 +101,7 @@ public class DeviceScanner {
             pool.execute(() -> {
                 if (cancelled.get()) return;
                 boolean echo = probe(ip, PORT_ECHO, 400);
-                boolean adb = false;
-                if (!echo) adb = probe(ip, PORT_ADB, 400);
+                boolean adb = probe(ip, PORT_ADB, 400);
                 if (echo || adb) {
                     Found f = new Found(ip, echo, adb);
                     results.add(f);

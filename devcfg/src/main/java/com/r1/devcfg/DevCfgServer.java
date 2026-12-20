@@ -108,45 +108,82 @@ final class DevCfgServer {
 
     private void serve(Socket sock) {
         try {
-            InputStream in = sock.getInputStream();
-            OutputStream out = new BufferedOutputStream(sock.getOutputStream(), 8192);
-
-            HttpRequest req = HttpRequest.parse(in);
-            if (req == null) { sock.close(); return; }
-
-            String body = "";
-            if (req.contentLength() > 0) {
-                body = req.readBody(in);
+            if (sock.getInetAddress() != null && !sock.getInetAddress().isLoopbackAddress()) {
+                try {
+                    OutputStream errOut = sock.getOutputStream();
+                    HttpResp.setContext(null, Boolean.FALSE);
+                    HttpResp.error(errOut, 403, "仅允许本机回环访问", false);
+                } finally {
+                    HttpResp.clearContext();
+                    try { sock.close(); } catch (Throwable ignore) { }
+                }
+                return;
             }
 
-            String path = stripSlash(req.path);
-            try {
-                if ("health".equals(path)) { health(out); }
-                else if ("caps".equals(path)) { caps(out); }
-                else if ("order".equals(path)) { order(out, body); }
-                else if ("api".equals(path)) { api(out, body); }
-                else if ("prefs".equals(path)) { prefs(out, body); }
-                else if ("webcfg".equals(path)) {
-                    if ("GET".equals(req.method)) webcfgGet(out);
-                    else webcfgSet(out, body);
+            InputStream in = new java.io.BufferedInputStream(sock.getInputStream(), 8192);
+            OutputStream out = new BufferedOutputStream(sock.getOutputStream(), 8192);
+
+            for (int reqIdx = 0; reqIdx < 64; reqIdx++) {
+                HttpRequest req = HttpRequest.parse(in);
+                if (req == null) break;
+
+                String origin = req.header("origin");
+                if (!HttpResp.isAllowedOrigin(origin)) {
+                    HttpResp.setContext(null, Boolean.FALSE);
+                    HttpResp.error(out, 403, "仅允许本机/局域网来源访问", false);
+                    break;
                 }
-                else if ("gateway".equals(path)) { gateway(out, req, body); }
-                else if ("alarm".equals(path)) { alarm(out, req, body); }
-                else if ("engine".equals(path)) { engineOp(out, req, body); }
-                else if ("voice".equals(path)) { voice(out, body); }
-                else if ("cfg".equals(path)) {
-                    if ("GET".equals(req.method)) cfgGet(out, req);
-                    else cfgSet(out, body);
+                boolean ka = req.keepAlive();
+                if ("OPTIONS".equals(req.method)) {
+                    HttpResp.preflight(out, origin, ka);
+                    if (!ka) break;
+                    continue;
                 }
-                else { HttpResp.notFound(out, false); }
-            } catch (Throwable t) {
-                L.e("请求处理失败 path=" + path, t);
-                HttpResp.json(out, 200,
-                        J.err("", "E_DEV_INTERNAL", String.valueOf(t)).toString(), false);
+
+                int clen = req.contentLength();
+                if (clen < 0) {
+                    HttpResp.setContext(origin, Boolean.FALSE);
+                    HttpResp.json(out, 413, J.err("", "E_TOO_LARGE", "请求体超过 64KB 上限").toString(), false);
+                    break;
+                }
+                String body = "";
+                if (clen > 0) {
+                    body = req.readBody(in);
+                }
+
+                HttpResp.setContext(origin, Boolean.valueOf(ka));
+                String path = stripSlash(req.path);
+                try {
+                    if ("health".equals(path)) { health(out); }
+                    else if ("caps".equals(path)) { caps(out); }
+                    else if ("order".equals(path)) { order(out, body); }
+                    else if ("api".equals(path)) { api(out, body); }
+                    else if ("prefs".equals(path)) { prefs(out, body); }
+                    else if ("webcfg".equals(path)) {
+                        if ("GET".equals(req.method)) webcfgGet(out);
+                        else webcfgSet(out, body);
+                    }
+                    else if ("gateway".equals(path)) { gateway(out, req, body); }
+                    else if ("alarm".equals(path)) { alarm(out, req, body); }
+                    else if ("engine".equals(path)) { engineOp(out, req, body); }
+                    else if ("voice".equals(path)) { voice(out, body); }
+                    else if ("cfg".equals(path)) {
+                        if ("GET".equals(req.method)) cfgGet(out, req);
+                        else cfgSet(out, body);
+                    }
+                    else { HttpResp.notFound(out, ka); }
+                } catch (Throwable t) {
+                    L.e("请求处理失败 path=" + path, t);
+                    HttpResp.json(out, 200,
+                            J.err("", "E_DEV_INTERNAL", String.valueOf(t)).toString(), ka);
+                }
+                if (!ka) break;
             }
             sock.close();
         } catch (Throwable t) {
             try { sock.close(); } catch (Throwable ignore) { }
+        } finally {
+            HttpResp.clearContext();
         }
     }
 

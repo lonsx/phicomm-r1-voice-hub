@@ -58,7 +58,7 @@ final class EngineBridge {
         apiManager = null;
         lightListener = null;
         deviceCenter = null;
-        trace.clear();
+        synchronized (trace) { trace.clear(); }
         resolveAll();
     }
 
@@ -104,7 +104,7 @@ final class EngineBridge {
     synchronized Object resolveAll() {
         Object eng = engine;
         if (eng == null) return null;
-        trace.clear();
+        synchronized (trace) { trace.clear(); }
 
         Object pipe = null;
         // ① pipeline() / getPipeline()

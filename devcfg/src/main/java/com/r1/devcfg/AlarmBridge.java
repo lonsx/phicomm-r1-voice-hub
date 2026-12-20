@@ -282,34 +282,37 @@ final class AlarmBridge {
             VoiceGateway.speakAsync(appCtx,
                     (label == null || label.isEmpty() ? "时间到了" : label + "时间到了"));
         }
+        boolean startedSong = false;
         if (query != null && !query.isEmpty()) {
             try {
                 String raw = new String(httpGet("http://127.0.0.1:8080/direct/netease/cloudsearch?keywords="
                         + java.net.URLEncoder.encode(query, "UTF-8") + "&limit=5"), "UTF-8");
                 JSONObject res = new JSONObject(raw).optJSONObject("result");
                 JSONArray songs = res == null ? null : res.optJSONArray("songs");
-                if (songs != null && songs.length() > 0) {
+                if (songs != null && songs.length() > 0 && RING_SEQ.get() == seq) {
                     JSONObject s = songs.optJSONObject(0);
-                    if (s == null) return;
-                    JSONObject a = new JSONObject();
-                    a.put("url", "http://127.0.0.1:8080/play?id=" + s.opt("id") + "&type=netease");
-                    a.put("title", s.optString("name", label));
-                    hubPost("player.play", a);
-                }
-            } catch (Throwable ignore) { }
-        } else {
-            // 纯 TTS 提醒播完即恢复常规唤醒与原音量，避免 ringing/音量守护残留
-            new Thread(new Runnable() {
-                @Override
-                public void run() {
-                    try { Thread.sleep(10000L); } catch (InterruptedException ignore) { }
-                    if (RING_SEQ.get() == seq) {
-                        ringing = false;
-                        restoreVolume();
+                    if (s != null && RING_SEQ.get() == seq) {
+                        JSONObject a = new JSONObject();
+                        a.put("url", "http://127.0.0.1:8080/play?id=" + s.opt("id") + "&type=netease");
+                        a.put("title", s.optString("name", label));
+                        hubPost("player.play", a);
+                        startedSong = true;
                     }
                 }
-            }, "alarm-ring-clear").start();
+            } catch (Throwable ignore) { }
         }
+        // 纯 TTS 提醒或搜歌失败/已取消后，兜底清理 ringing 与音量守护，避免常驻闹钟音量
+        final long delayMs = startedSong ? 180000L : 10000L;
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try { Thread.sleep(delayMs); } catch (InterruptedException ignore) { }
+                if (RING_SEQ.get() == seq) {
+                    ringing = false;
+                    restoreVolume();
+                }
+            }
+        }, "alarm-ring-clear").start();
     }
 
     private static void hubPost(String op, JSONObject args) {
@@ -386,26 +389,36 @@ final class AlarmBridge {
     private static void load(Object ctx) {
         File f = file(ctx);
         if (!f.exists()) return;
+        FileInputStream in = null;
         try {
-            FileInputStream in = new FileInputStream(f);
+            in = new FileInputStream(f);
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[2048];
             int n;
             while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-            in.close();
             JSONArray arr = new JSONArray(new String(bos.toByteArray(), "UTF-8"));
             synchronized (LOCK) {
                 while (list.length() > 0) list.remove(list.length() - 1);
                 for (int i = 0; i < arr.length(); i++) list.put(arr.opt(i));
             }
-        } catch (Throwable ignore) { }
+        } catch (Throwable ignore) {
+        } finally {
+            if (in != null) try { in.close(); } catch (Throwable ignore) { }
+        }
     }
 
     private static void save() {
         File f = file(appCtx);
+        File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
         try {
-            FileOutputStream fos = new FileOutputStream(f);
+            FileOutputStream fos = new FileOutputStream(tmp);
             try { fos.write(list.toString().getBytes("UTF-8")); } finally { fos.close(); }
-        } catch (Throwable ignore) { }
+            if (!tmp.renameTo(f)) {
+                f.delete();
+                tmp.renameTo(f);
+            }
+        } catch (Throwable ignore) {
+            try { tmp.delete(); } catch (Throwable ignore2) { }
+        }
     }
 }

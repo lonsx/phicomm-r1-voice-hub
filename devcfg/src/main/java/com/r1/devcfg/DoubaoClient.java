@@ -374,6 +374,7 @@ final class DoubaoClient {
         private final long startMs;
 
         private final AtomicBoolean aborted = new AtomicBoolean(false);
+        private final AtomicBoolean rxFailed = new AtomicBoolean(false);
         private final AtomicBoolean stopSignaled = new AtomicBoolean(false);
         private final CountDownLatch workerDone = new CountDownLatch(1);
         private final CountDownLatch readerDone = new CountDownLatch(1);
@@ -413,7 +414,13 @@ final class DoubaoClient {
             try {
                 Map<String, String> hdr = buildAuthHeaders(appId, token, resourceId, true);
                 client = WsClient.connect(HOST, PORT, SAUC_PATH, hdr, 15000);
-                ws = client;
+                synchronized (this) {
+                    if (aborted.get()) {
+                        client.close();
+                        return;
+                    }
+                    ws = client;
+                }
                 client.sendBinary(encodeClientFrame(
                         MSG_FULL_CLIENT_REQ, FLAG_NONE, SER_JSON, COMP_GZIP,
                         buildAsrFullRequestJson().getBytes("UTF-8")));
@@ -431,6 +438,7 @@ final class DoubaoClient {
                                     ServerFrame sf = parseServerFrame(raw);
                                     if (sf.msgType == MSG_ERROR_RESP) {
                                         errorMsg = "豆包流式ASR错误(" + sf.errorCode + "): " + sf.payload;
+                                        rxFailed.set(true);
                                         break;
                                     }
                                     String t = extractSaucText(sf.payload);
@@ -445,6 +453,7 @@ final class DoubaoClient {
                             if (!aborted.get() && errorMsg.isEmpty()) {
                                 errorMsg = err.getMessage() != null ? err.getMessage() : "WS 读取异常";
                             }
+                            rxFailed.set(true);
                         } finally {
                             readerDone.countDown();
                         }
@@ -459,7 +468,12 @@ final class DoubaoClient {
                     errorMsg = err.getMessage() != null ? err.getMessage() : err.getClass().getSimpleName();
                 }
             } finally {
-                if (rxThread == null) readerDone.countDown();
+                if (rxThread == null) {
+                    if (client != null) client.close();
+                    readerDone.countDown();
+                } else if (aborted.get()) {
+                    close();
+                }
                 workerDone.countDown();
             }
         }
@@ -478,13 +492,14 @@ final class DoubaoClient {
                     new LivePcmTailer.ChunkConsumer() {
                         @Override
                         public void onChunk(byte[] pkt) throws Exception {
+                            if (rxFailed.get()) return;
                             client.sendBinary(encodeClientFrame(
                                     MSG_AUDIO_ONLY_REQ, FLAG_NONE, SER_RAW, COMP_GZIP, pkt));
                         }
 
                         @Override
                         public void onTail(byte[] tail) throws Exception {
-                            if (lastSent[0]) return;
+                            if (lastSent[0] || rxFailed.get()) return;
                             if (tail != null && tail.length > 0) {
                                 client.sendBinary(encodeClientFrame(
                                         MSG_AUDIO_ONLY_REQ, FLAG_LAST_NO_SEQ, SER_RAW, COMP_GZIP, tail));
@@ -505,10 +520,21 @@ final class DoubaoClient {
 
         StreamingResult awaitResult(long timeoutMs) {
             stopSignaled.set(true);
-            try { workerDone.await(Math.max(500L, timeoutMs), TimeUnit.MILLISECONDS); } catch (Throwable ignore) { }
-            try { readerDone.await(Math.max(500L, timeoutMs), TimeUnit.MILLISECONDS); } catch (Throwable ignore) { }
+            long deadline = System.currentTimeMillis() + Math.max(500L, timeoutMs);
+            try {
+                long rem = Math.max(1L, deadline - System.currentTimeMillis());
+                workerDone.await(rem, TimeUnit.MILLISECONDS);
+            } catch (Throwable ignore) { }
+            try {
+                long rem = deadline - System.currentTimeMillis();
+                if (rem > 0L) readerDone.await(rem, TimeUnit.MILLISECONDS);
+            } catch (Throwable ignore) { }
             close();
-            return new StreamingResult(latestText, capturedMono.toByteArray(), errorMsg);
+            byte[] captured;
+            synchronized (capturedMono) {
+                captured = capturedMono.toByteArray();
+            }
+            return new StreamingResult(latestText, captured, errorMsg);
         }
 
         void abort() {
@@ -753,15 +779,49 @@ final class DoubaoClient {
         return bos.toByteArray();
     }
 
-    private static byte[] gzipCompress(byte[] data) throws IOException {
-        ByteArrayOutputStream bos = new ByteArrayOutputStream(data.length);
-        GZIPOutputStream gz = new GZIPOutputStream(bos);
-        try {
-            gz.write(data);
-        } finally {
-            gz.close();
+    private static final byte[] GZIP_HEADER = {
+            0x1F, (byte) 0x8B, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, (byte) 0xFF
+    };
+    private static final ThreadLocal<GzipScratch> GZIP_LOCAL = new ThreadLocal<GzipScratch>() {
+        @Override
+        protected GzipScratch initialValue() {
+            return new GzipScratch();
         }
-        return bos.toByteArray();
+    };
+
+    private static final class GzipScratch {
+        final java.util.zip.Deflater deflater = new java.util.zip.Deflater(java.util.zip.Deflater.BEST_SPEED, true);
+        final java.util.zip.CRC32 crc = new java.util.zip.CRC32();
+        final byte[] outBuf = new byte[4096];
+        final ByteArrayOutputStream bos = new ByteArrayOutputStream(4096);
+    }
+
+    /** 复用线程本地 Deflater(BEST_SPEED) + CRC32 生成标准 RFC 1952 gzip 帧，消除每 200ms 分配 native zlib 对象 */
+    private static byte[] gzipCompress(byte[] data) throws IOException {
+        GzipScratch s = GZIP_LOCAL.get();
+        s.bos.reset();
+        s.bos.write(GZIP_HEADER, 0, GZIP_HEADER.length);
+        s.crc.reset();
+        s.crc.update(data);
+        s.deflater.reset();
+        s.deflater.setInput(data);
+        s.deflater.finish();
+        while (!s.deflater.finished()) {
+            int n = s.deflater.deflate(s.outBuf);
+            if (n > 0) s.bos.write(s.outBuf, 0, n);
+            else if (s.deflater.needsInput()) break;
+        }
+        long cv = s.crc.getValue();
+        int len = data.length;
+        s.bos.write((int) (cv & 0xFF));
+        s.bos.write((int) ((cv >> 8) & 0xFF));
+        s.bos.write((int) ((cv >> 16) & 0xFF));
+        s.bos.write((int) ((cv >> 24) & 0xFF));
+        s.bos.write(len & 0xFF);
+        s.bos.write((len >> 8) & 0xFF);
+        s.bos.write((len >> 16) & 0xFF);
+        s.bos.write((len >> 24) & 0xFF);
+        return s.bos.toByteArray();
     }
 
     private static byte[] gzipDecompress(byte[] data) throws IOException {

@@ -303,7 +303,8 @@ final class WebConfigBridge {
         StringBuilder sb = new StringBuilder();
         sb.append("[Music]\n");
         for (Map.Entry<String, String> e : map.entrySet()) {
-            sb.append(e.getKey()).append(" = ").append(e.getValue()).append('\n');
+            String cleanVal = e.getValue() == null ? "" : e.getValue().replace('\r', ' ').replace('\n', ' ');
+            sb.append(e.getKey()).append(" = ").append(cleanVal).append('\n');
         }
         File tmp = new File(f.getPath() + ".tmp");
         try {
@@ -316,7 +317,7 @@ final class WebConfigBridge {
             }
             if (!tmp.renameTo(f)) {
                 if (f.exists()) f.delete();
-                tmp.renameTo(f);
+                if (!tmp.renameTo(f)) return -1;
             }
             return n;
         } catch (Throwable t) {

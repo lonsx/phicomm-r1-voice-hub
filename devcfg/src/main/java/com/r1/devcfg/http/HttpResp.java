@@ -17,8 +17,86 @@ import java.util.Locale;
 public final class HttpResp {
 
     private static final String SERVER = "R1Hub/1.0";
+    private static final ThreadLocal<String> REQ_ORIGIN = new ThreadLocal<String>();
+    private static final ThreadLocal<Boolean> REQ_KEEP_ALIVE = new ThreadLocal<Boolean>();
+    private static final Object DATE_LOCK = new Object();
+    private static final SimpleDateFormat HTTP_DATE_FMT;
+    private static long lastDateSec = -1L;
+    private static String lastDateStr = "";
+
+    static {
+        HTTP_DATE_FMT = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US);
+        HTTP_DATE_FMT.setTimeZone(java.util.TimeZone.getTimeZone("GMT"));
+    }
 
     private HttpResp() { }
+
+    public static void setContext(String origin, Boolean keepAlive) {
+        REQ_ORIGIN.set(corsAllowOrigin(origin));
+        REQ_KEEP_ALIVE.set(keepAlive);
+    }
+
+    public static void clearContext() {
+        REQ_ORIGIN.remove();
+        REQ_KEEP_ALIVE.remove();
+    }
+
+    public static boolean isAllowedOrigin(String origin) {
+        if (origin == null) return true;
+        String o = origin.trim();
+        if (o.isEmpty() || "null".equalsIgnoreCase(o)) return true;
+        try {
+            java.net.URI u = java.net.URI.create(o);
+            String scheme = u.getScheme();
+            if (scheme == null || (!"http".equalsIgnoreCase(scheme) && !"https".equalsIgnoreCase(scheme))) {
+                return false;
+            }
+            String h = u.getHost();
+            if (h == null || h.isEmpty()) return false;
+            h = h.toLowerCase(Locale.US);
+            if (h.startsWith("[") && h.endsWith("]")) h = h.substring(1, h.length() - 1);
+            if ("localhost".equals(h) || "::1".equals(h) || h.endsWith(".local")) return true;
+            if (h.startsWith("::ffff:")) h = h.substring(7);
+            String[] p = h.split("\\.");
+            if (p.length == 4) {
+                int a = Integer.parseInt(p[0]);
+                int b = Integer.parseInt(p[1]);
+                int c = Integer.parseInt(p[2]);
+                int d = Integer.parseInt(p[3]);
+                if (a < 0 || a > 255 || b < 0 || b > 255 || c < 0 || c > 255 || d < 0 || d > 255) return false;
+                return a == 127 || a == 10 || (a == 172 && b >= 16 && b <= 31)
+                        || (a == 192 && b == 168) || (a == 169 && b == 254);
+            }
+            return (h.startsWith("fc") || h.startsWith("fd") || h.startsWith("fe8")
+                    || h.startsWith("fe9") || h.startsWith("fea") || h.startsWith("feb")) && h.indexOf(':') >= 0;
+        } catch (Throwable ignore) {
+            return false;
+        }
+    }
+
+    private static String corsAllowOrigin(String origin) {
+        if (origin == null) return null;
+        String o = origin.trim();
+        if (o.isEmpty() || "null".equalsIgnoreCase(o)) return null;
+        return isAllowedOrigin(o) ? o : null;
+    }
+
+    public static void preflight(OutputStream out, String origin, boolean keepAlive) throws IOException {
+        String allow = corsAllowOrigin(origin);
+        StringBuilder sb = new StringBuilder(256);
+        sb.append("HTTP/1.1 204 No Content\r\n");
+        sb.append("Server: ").append(SERVER).append("\r\n");
+        sb.append("Date: ").append(httpDate()).append("\r\n");
+        if (allow != null) {
+            sb.append("Access-Control-Allow-Origin: ").append(allow).append("\r\n");
+            sb.append("Access-Control-Allow-Methods: GET, POST, OPTIONS\r\n");
+            sb.append("Access-Control-Allow-Headers: Content-Type\r\n");
+        }
+        sb.append("Vary: Origin\r\n");
+        sb.append("Connection: ").append(keepAlive ? "keep-alive" : "close").append("\r\n\r\n");
+        out.write(sb.toString().getBytes("UTF-8"));
+        out.flush();
+    }
 
     public static void text(OutputStream out, int code, String body, boolean keepAlive)
             throws IOException {
@@ -66,6 +144,9 @@ public final class HttpResp {
 
     private static void head(OutputStream out, int code, String contentType,
                              long len, boolean keepAlive, String etag) throws IOException {
+        Boolean kaOverride = REQ_KEEP_ALIVE.get();
+        boolean ka = kaOverride != null ? (kaOverride.booleanValue() && (len >= 0 || code == 304)) : keepAlive;
+        String allowOrigin = REQ_ORIGIN.get();
         StringBuilder sb = new StringBuilder(256);
         sb.append("HTTP/1.1 ").append(code).append(' ').append(reason(code)).append("\r\n");
         sb.append("Server: ").append(SERVER).append("\r\n");
@@ -78,8 +159,11 @@ public final class HttpResp {
         // 控制台页面不缓存；静态资源靠 ETag 走 304
         sb.append("Cache-Control: ").append(etag == null ? "no-store" : "max-age=0, must-revalidate")
                 .append("\r\n");
-        sb.append("Access-Control-Allow-Origin: *\r\n");
-        sb.append("Connection: ").append(keepAlive ? "keep-alive" : "close").append("\r\n");
+        if (allowOrigin != null) {
+            sb.append("Access-Control-Allow-Origin: ").append(allowOrigin).append("\r\n");
+        }
+        sb.append("Vary: Origin\r\n");
+        sb.append("Connection: ").append(ka ? "keep-alive" : "close").append("\r\n");
         sb.append("\r\n");
         out.write(sb.toString().getBytes("UTF-8"));
     }
@@ -87,20 +171,28 @@ public final class HttpResp {
     private static String reason(int code) {
         switch (code) {
             case 200: return "OK";
+            case 204: return "No Content";
             case 304: return "Not Modified";
             case 400: return "Bad Request";
             case 403: return "Forbidden";
             case 404: return "Not Found";
             case 405: return "Method Not Allowed";
+            case 413: return "Payload Too Large";
             case 500: return "Internal Server Error";
+            case 503: return "Service Unavailable";
             default: return "Status";
         }
     }
 
     private static String httpDate() {
-        SimpleDateFormat f = new SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US);
-        f.setTimeZone(java.util.TimeZone.getTimeZone("GMT"));
-        return f.format(new Date());
+        long sec = System.currentTimeMillis() / 1000L;
+        synchronized (DATE_LOCK) {
+            if (sec != lastDateSec) {
+                lastDateStr = HTTP_DATE_FMT.format(new Date(sec * 1000L));
+                lastDateSec = sec;
+            }
+            return lastDateStr;
+        }
     }
 
     private static String escape(String s) {

@@ -43,6 +43,9 @@ public final class TopKeyController {
         } catch (Throwable ignore) { }
         final boolean wantDormant = !curDormant;
         L.i("[topkey] 双击切换闭麦休眠: " + curDormant + " -> " + wantDormant);
+        if (wantDormant) {
+            VoiceGateway.abortActiveConnections();
+        }
         new Thread(new Runnable() {
             @Override
             public void run() {

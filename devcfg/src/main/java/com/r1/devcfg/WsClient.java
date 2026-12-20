@@ -116,9 +116,14 @@ final class WsClient {
     static WsClient connect(String host, int port, String pathAndQuery,
                             Map<String, String> extraHeaders, int timeoutMs) throws Exception {
         SSLSocketFactory sf = tls12Factory();
-        SSLSocket sock = (SSLSocket) sf.createSocket(host, port);
+        int safeTimeout = Math.max(1000, timeoutMs);
+        Socket raw = new Socket();
+        SSLSocket sock = null;
         try {
-            sock.setSoTimeout(timeoutMs);
+            raw.connect(new java.net.InetSocketAddress(host, port), safeTimeout);
+            raw.setSoTimeout(safeTimeout);
+            sock = (SSLSocket) sf.createSocket(raw, host, port, true);
+            sock.setSoTimeout(safeTimeout);
             try { sock.setEnabledProtocols(new String[]{"TLSv1.2", "TLSv1.1", "TLSv1"}); } catch (Throwable ignore) { }
             enableSni(sock, host);
             sock.startHandshake();
@@ -153,7 +158,7 @@ final class WsClient {
             os.write(req.toString().getBytes("UTF-8"));
             os.flush();
 
-            InputStream is = sock.getInputStream();
+            InputStream is = new java.io.BufferedInputStream(sock.getInputStream(), 8192);
             ByteArrayOutputStream hdr = new ByteArrayOutputStream();
             int state = 0;
             while (state < 4) {
@@ -185,7 +190,7 @@ final class WsClient {
             }
             return new WsClient(sock, is, os);
         } catch (Throwable t) {
-            try { sock.close(); } catch (Throwable ignore) { }
+            try { if (sock != null) sock.close(); else raw.close(); } catch (Throwable ignore) { }
             if (t instanceof Exception) throw (Exception) t;
             throw new IOException(t);
         }
@@ -210,28 +215,35 @@ final class WsClient {
         sendFrame(0x82, payload == null ? new byte[0] : payload);
     }
 
+    private final byte[] txMask = new byte[4];
+
     private void sendFrame(int firstByte, byte[] payload) throws IOException {
-        byte[] mask = new byte[4];
-        RNG.nextBytes(mask);
-        ByteArrayOutputStream frame = new ByteArrayOutputStream(payload.length + 14);
-        frame.write(firstByte);
-        if (payload.length < 126) {
-            frame.write(0x80 | payload.length);
-        } else if (payload.length < 65536) {
-            frame.write(0x80 | 126);
-            frame.write((payload.length >> 8) & 0xFF);
-            frame.write(payload.length & 0xFF);
-        } else {
-            frame.write(0x80 | 127);
-            long l = payload.length;
-            for (int i = 7; i >= 0; i--) frame.write((int) ((l >> (i * 8)) & 0xFF));
-        }
-        frame.write(mask);
-        for (int i = 0; i < payload.length; i++) {
-            frame.write(payload[i] ^ mask[i & 3]);
-        }
+        int len = payload.length;
+        int hdrLen = 2 + (len < 126 ? 0 : (len < 65536 ? 2 : 8)) + 4;
+        byte[] buf = new byte[hdrLen + len];
         synchronized (writeLock) {
-            out.write(frame.toByteArray());
+            RNG.nextBytes(txMask);
+            int p = 0;
+            buf[p++] = (byte) firstByte;
+            if (len < 126) {
+                buf[p++] = (byte) (0x80 | len);
+            } else if (len < 65536) {
+                buf[p++] = (byte) (0x80 | 126);
+                buf[p++] = (byte) ((len >> 8) & 0xFF);
+                buf[p++] = (byte) (len & 0xFF);
+            } else {
+                buf[p++] = (byte) (0x80 | 127);
+                long l = len;
+                for (int i = 7; i >= 0; i--) buf[p++] = (byte) ((l >> (i * 8)) & 0xFF);
+            }
+            buf[p++] = txMask[0];
+            buf[p++] = txMask[1];
+            buf[p++] = txMask[2];
+            buf[p++] = txMask[3];
+            for (int i = 0; i < len; i++) {
+                buf[p + i] = (byte) (payload[i] ^ txMask[i & 3]);
+            }
+            out.write(buf);
             out.flush();
         }
     }
@@ -249,10 +261,17 @@ final class WsClient {
             boolean masked = (b1 & 0x80) != 0;
             long len = b1 & 0x7F;
             if (len == 126) {
-                len = ((in.read() & 0xFF) << 8) | (in.read() & 0xFF);
+                int hi = in.read();
+                int lo = in.read();
+                if (hi < 0 || lo < 0) throw new EOFException("WS 帧长度截断");
+                len = ((hi & 0xFF) << 8) | (lo & 0xFF);
             } else if (len == 127) {
                 len = 0;
-                for (int i = 0; i < 8; i++) len = (len << 8) | (in.read() & 0xFF);
+                for (int i = 0; i < 8; i++) {
+                    int bi = in.read();
+                    if (bi < 0) throw new EOFException("WS 帧长度截断");
+                    len = (len << 8) | (bi & 0xFF);
+                }
             }
             byte[] mask = null;
             if (masked) {
@@ -293,18 +312,24 @@ final class WsClient {
     }
 
     private void sendPong(byte[] payload) throws IOException {
-        byte[] mask = new byte[4];
-        RNG.nextBytes(mask);
         int n = Math.min(payload.length, 125);
-        ByteArrayOutputStream frame = new ByteArrayOutputStream(n + 6);
-        frame.write(0x8A);
-        frame.write(0x80 | n);
-        frame.write(mask);
-        for (int i = 0; i < n; i++) frame.write(payload[i] ^ mask[i & 3]);
+        byte[] buf = new byte[6 + n];
         synchronized (writeLock) {
-            out.write(frame.toByteArray());
+            RNG.nextBytes(txMask);
+            buf[0] = (byte) 0x8A;
+            buf[1] = (byte) (0x80 | n);
+            buf[2] = txMask[0];
+            buf[3] = txMask[1];
+            buf[4] = txMask[2];
+            buf[5] = txMask[3];
+            for (int i = 0; i < n; i++) buf[6 + i] = (byte) (payload[i] ^ txMask[i & 3]);
+            out.write(buf);
             out.flush();
         }
+    }
+
+    void setSoTimeout(int timeoutMs) {
+        try { sock.setSoTimeout(Math.max(1000, timeoutMs)); } catch (Throwable ignore) { }
     }
 
     void close() {

@@ -164,15 +164,19 @@ public final class FavAgent {
                     return J.err("", "E_EMPTY", "收藏歌单还是空的");
                 }
                 boolean reverse = args.optBoolean("reverse", true);
-                int idx = args.optInt("index", 0);
-                if (idx < 0 || idx >= items.length()) idx = 0;
+                int rawIdx = args.optInt("index", 0);
+                if (rawIdx < 0 || rawIdx >= items.length()) rawIdx = 0;
                 JSONArray q = new JSONArray();
+                int idx = 0;
                 if (reverse) {
-                    for (int i = items.length() - 1; i >= 0; i--) {
+                    int pos = 0;
+                    for (int i = items.length() - 1; i >= 0; i--, pos++) {
+                        if (pos == rawIdx) idx = q.length();
                         putFavTrack(q, items.optJSONObject(i));
                     }
                 } else {
                     for (int i = 0; i < items.length(); i++) {
+                        if (i == rawIdx) idx = q.length();
                         putFavTrack(q, items.optJSONObject(i));
                     }
                 }
@@ -210,18 +214,18 @@ public final class FavAgent {
     private static void syncCloudLikeAsync(String rawSrc, String rawId, String rawUrl, final boolean like) {
         String src = rawSrc == null ? "" : rawSrc.trim().toLowerCase(Locale.US);
         String id = rawId == null ? "" : rawId.trim();
-        if ((src.isEmpty() || id.isEmpty()) && rawUrl != null && rawUrl.contains("id=")) {
-            int iPos = rawUrl.indexOf("id=");
-            if (iPos >= 0) {
-                String rest = rawUrl.substring(iPos + 3);
-                int amp = rest.indexOf('&');
-                if (id.isEmpty()) id = (amp >= 0 ? rest.substring(0, amp) : rest).trim();
-            }
-            int tPos = rawUrl.indexOf("type=");
-            if (tPos >= 0 && src.isEmpty()) {
-                String rest = rawUrl.substring(tPos + 5);
-                int amp = rest.indexOf('&');
-                src = (amp >= 0 ? rest.substring(0, amp) : rest).trim().toLowerCase(Locale.US);
+        if ((src.isEmpty() || id.isEmpty()) && rawUrl != null) {
+            int qm = rawUrl.indexOf('?');
+            if (qm >= 0) {
+                String[] parts = rawUrl.substring(qm + 1).split("&");
+                for (int i = 0; i < parts.length; i++) {
+                    int eq = parts[i].indexOf('=');
+                    if (eq <= 0) continue;
+                    String k = parts[i].substring(0, eq).trim();
+                    String v = parts[i].substring(eq + 1).trim();
+                    if ("id".equals(k) && id.isEmpty()) id = v;
+                    else if ("type".equals(k) && src.isEmpty()) src = v.toLowerCase(Locale.US);
+                }
             }
         }
         if (!"netease".equals(src) || id.isEmpty()) return;
@@ -275,17 +279,19 @@ public final class FavAgent {
                 cache = new JSONArray();
                 return new JSONArray();
             }
+            FileInputStream in = null;
             try {
-                FileInputStream in = new FileInputStream(f);
+                in = new FileInputStream(f);
                 ByteArrayOutputStream bos = new ByteArrayOutputStream();
                 byte[] buf = new byte[2048];
                 int n;
                 while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
-                in.close();
                 cache = new JSONArray(new String(bos.toByteArray(), "UTF-8"));
             } catch (Throwable t) {
                 L.w("读取收藏失败: " + t.getMessage());
                 cache = new JSONArray();
+            } finally {
+                if (in != null) try { in.close(); } catch (Throwable ignore) { }
             }
             return cloneArr(cache);
         }
@@ -294,14 +300,20 @@ public final class FavAgent {
     private static void save(JSONArray arr) {
         cache = cloneArr(arr);
         File f = file();
+        File tmp = new File(f.getParentFile(), f.getName() + ".tmp");
         try {
-            FileOutputStream fos = new FileOutputStream(f);
+            FileOutputStream fos = new FileOutputStream(tmp);
             try {
                 fos.write(cache.toString().getBytes("UTF-8"));
             } finally {
                 fos.close();
             }
+            if (!tmp.renameTo(f)) {
+                f.delete();
+                tmp.renameTo(f);
+            }
         } catch (Throwable t) {
+            try { tmp.delete(); } catch (Throwable ignore) { }
             L.w("保存收藏失败: " + t.getMessage());
         }
     }

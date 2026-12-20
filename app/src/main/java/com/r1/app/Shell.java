@@ -29,21 +29,26 @@ final class Shell {
             ProcessBuilder pb = new ProcessBuilder("/system/bin/sh", "-c", cmd);
             pb.redirectErrorStream(true);
             Process p = pb.start();
+            final Process proc = p;
+            // 3 秒兜底：必须先于 read() 启动，避免 su 卡在授权弹窗时永久阻塞
+            Thread killer = new Thread(new Runnable() {
+                @Override public void run() {
+                    try { Thread.sleep(3000); } catch (InterruptedException ignore) { return; }
+                    try { proc.destroy(); } catch (Throwable ignore) { }
+                }
+            }, "shell-timeout");
+            killer.setDaemon(true);
+            killer.start();
             InputStream in = p.getInputStream();
             ByteArrayOutputStream bos = new ByteArrayOutputStream();
             byte[] buf = new byte[4096];
             int n;
-            while ((n = in.read(buf)) > 0) bos.write(buf, 0, n);
+            while ((n = in.read(buf)) > 0) {
+                if (bos.size() < 262144) bos.write(buf, 0, Math.min(n, 262144 - bos.size()));
+            }
             in.close();
-            // 2 秒兜底：su 卡在授权弹窗时会一直不返回
-            final Process proc = p;
-            new Thread(new Runnable() {
-                @Override public void run() {
-                    try { Thread.sleep(3000); } catch (InterruptedException ignore) { }
-                    try { proc.destroy(); } catch (Throwable ignore) { }
-                }
-            }, "shell-timeout").start();
             p.waitFor();
+            killer.interrupt();
             return new String(bos.toByteArray(), "UTF-8");
         } catch (Throwable t) {
             return "error: " + t;

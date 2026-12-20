@@ -130,8 +130,67 @@ def _doubao_headers(app_id: str, token: str, resource_id: str, is_asr: bool) -> 
     return hdr
 
 
+_SHARED_HTTP_CLIENT: Optional[httpx.AsyncClient] = None
+_SHARED_EDGE_CONNECTOR: Any = None
+
+
+def get_http_client() -> httpx.AsyncClient:
+    """复用全局 httpx.AsyncClient 连接池，消除每次请求的 TCP/TLS 握手。"""
+    global _SHARED_HTTP_CLIENT
+    if _SHARED_HTTP_CLIENT is None or _SHARED_HTTP_CLIENT.is_closed:
+        _SHARED_HTTP_CLIENT = httpx.AsyncClient(
+            timeout=httpx.Timeout(12.0, connect=4.0),
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+        )
+    return _SHARED_HTTP_CLIENT
+
+
+def _make_shared_connector_cls():
+    base = getattr(aiohttp, "TCPConnector", None)
+    if base is None:
+        return None
+
+    class _SharedTcpConnector(base):
+        """edge_tts 7.2.8 的 ClientSession 会在退出时关闭传入的 connector，这里覆写 close 防止复用连接池被提前关闭。"""
+        async def close(self) -> None:  # type: ignore[override]
+            return
+
+        async def real_close(self) -> None:
+            await super().close()
+
+    return _SharedTcpConnector
+
+
+def _get_edge_connector():
+    global _SHARED_EDGE_CONNECTOR
+    if _SHARED_EDGE_CONNECTOR is None or getattr(_SHARED_EDGE_CONNECTOR, "closed", False):
+        cls = _make_shared_connector_cls()
+        if cls is None:
+            return None
+        _SHARED_EDGE_CONNECTOR = cls(limit=16, ttl_dns_cache=300)
+    return _SHARED_EDGE_CONNECTOR
+
+
+async def close_shared_clients() -> None:
+    global _SHARED_HTTP_CLIENT, _SHARED_EDGE_CONNECTOR
+    c = _SHARED_HTTP_CLIENT
+    _SHARED_HTTP_CLIENT = None
+    if c is not None and not c.is_closed:
+        try:
+            await c.aclose()
+        except Exception:
+            pass
+    conn = _SHARED_EDGE_CONNECTOR
+    _SHARED_EDGE_CONNECTOR = None
+    if conn is not None and not conn.closed:
+        try:
+            await conn.real_close()
+        except Exception:
+            pass
+
+
 def _doubao_encode_frame(msg_type: int, flags: int, ser: int, comp: int, raw: bytes) -> bytes:
-    body = gzip.compress(raw) if (comp == _COMP_GZIP and raw) else raw
+    body = gzip.compress(raw, compresslevel=1) if (comp == _COMP_GZIP and raw) else raw
     hdr = bytes([
         0x11,
         ((msg_type & 0x0F) << 4) | (flags & 0x0F),
@@ -151,8 +210,12 @@ def _doubao_parse_frame(frame: bytes) -> Tuple[int, bool, int, str]:
     is_last = (flags & 0x02) != 0
     pos = hdr_len
     if msg_type == _MSG_ERROR_RESP:
+        if pos + 8 > len(frame):
+            raise RuntimeError("doubao error frame truncated")
         code = int.from_bytes(frame[pos:pos + 4], "big", signed=True)
         size = int.from_bytes(frame[pos + 4:pos + 8], "big")
+        if size < 0 or pos + 8 + size > len(frame):
+            raise RuntimeError("doubao error frame size invalid")
         sl = frame[pos + 8:pos + 8 + size]
         if comp == _COMP_GZIP and sl:
             sl = gzip.decompress(sl)
@@ -163,7 +226,7 @@ def _doubao_parse_frame(frame: bytes) -> Tuple[int, bool, int, str]:
         if pos + 4 > len(frame):
             return msg_type, is_last, 0, ""
         size = int.from_bytes(frame[pos:pos + 4], "big")
-        if size <= 0:
+        if size <= 0 or pos + 4 + size > len(frame):
             return msg_type, is_last, 0, ""
         sl = frame[pos + 4:pos + 4 + size]
         if comp == _COMP_GZIP and sl:
@@ -199,8 +262,8 @@ async def _doubao_asr_once(wav_bytes: bytes, app_id: str, token: str,
             "audio": {"data": base64.b64encode(wav).decode("ascii")},
             "request": {"model_name": "bigmodel"},
         }
-        async with httpx.AsyncClient(timeout=timeout_s) as c:
-            resp = await c.post(DOUBAO_FLASH_URL, headers=hdr, json=body)
+        c = get_http_client()
+        resp = await c.post(DOUBAO_FLASH_URL, headers=hdr, json=body, timeout=timeout_s)
         if resp.status_code != 200:
             raise RuntimeError(f"doubao flash http {resp.status_code}: {resp.text[:160]}")
         text = _doubao_extract_text(resp.text)
@@ -297,45 +360,45 @@ async def tts_doubao(text: str, cfg: Dict[str, Any], voice_override: str = "") -
     exp_res = str(cfg.get("doubao_tts_resource") or "").strip()
     timeout_s = max(6.0, float(cfg.get("tts_timeout_s", 8.0)))
     last_err: Exception = RuntimeError("doubao tts failed")
-    async with httpx.AsyncClient(timeout=timeout_s) as c:
-        for aid, tk in creds:
-            for spk in voices:
-                rid = infer_doubao_tts_resource(spk, exp_res)
-                tried_rids = [rid]
-                if not exp_res and rid == "seed-tts-2.0":
-                    tried_rids.append("seed-tts-1.0")
-                for use_rid in tried_rids:
-                    try:
-                        hdr = _doubao_headers(aid, tk, use_rid, is_asr=False)
-                        hdr["Content-Type"] = "application/json; charset=UTF-8"
-                        body = {
-                            "user": {"uid": "r1_gateway"},
-                            "req_params": {
-                                "text": text,
-                                "speaker": spk,
-                                "audio_params": {"format": "mp3", "sample_rate": 24000},
-                            },
-                        }
-                        resp = await c.post(DOUBAO_V3_TTS_URL, headers=hdr, json=body)
-                        if resp.status_code != 200:
-                            raise RuntimeError(f"doubao tts http {resp.status_code}: {resp.text[:160]}")
-                        out = bytearray()
-                        for line in resp.text.splitlines():
-                            ln = line.strip()
-                            if not ln.startswith("{"):
-                                continue
-                            jo = json.loads(ln)
-                            code = jo.get("code", 0)
-                            if code not in (0, 20000000):
-                                raise RuntimeError(f"doubao tts err {code}: {jo.get('message', '')}")
-                            d = jo.get("data")
-                            if d and d != "null":
-                                out += base64.b64decode(d)
-                        if len(out) < 64:
-                            raise RuntimeError("doubao tts empty audio")
-                        return bytes(out)
-                    except Exception as e:
-                        last_err = e
+    c = get_http_client()
+    for aid, tk in creds:
+        for spk in voices:
+            rid = infer_doubao_tts_resource(spk, exp_res)
+            tried_rids = [rid]
+            if not exp_res and rid == "seed-tts-2.0":
+                tried_rids.append("seed-tts-1.0")
+            for use_rid in tried_rids:
+                try:
+                    hdr = _doubao_headers(aid, tk, use_rid, is_asr=False)
+                    hdr["Content-Type"] = "application/json; charset=UTF-8"
+                    body = {
+                        "user": {"uid": "r1_gateway"},
+                        "req_params": {
+                            "text": text,
+                            "speaker": spk,
+                            "audio_params": {"format": "mp3", "sample_rate": 24000},
+                        },
+                    }
+                    resp = await c.post(DOUBAO_V3_TTS_URL, headers=hdr, json=body, timeout=timeout_s)
+                    if resp.status_code != 200:
+                        raise RuntimeError(f"doubao tts http {resp.status_code}: {resp.text[:160]}")
+                    out = bytearray()
+                    for line in resp.text.splitlines():
+                        ln = line.strip()
+                        if not ln.startswith("{"):
+                            continue
+                        jo = json.loads(ln)
+                        code = jo.get("code", 0)
+                        if code not in (0, 20000000):
+                            raise RuntimeError(f"doubao tts err {code}: {jo.get('message', '')}")
+                        d = jo.get("data")
+                        if d and d != "null":
+                            out += base64.b64decode(d)
+                    if len(out) < 64:
+                        raise RuntimeError("doubao tts empty audio")
+                    return bytes(out)
+                except Exception as e:
+                    last_err = e
     raise last_err
 
 
@@ -351,32 +414,34 @@ async def asr_siliconflow(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
     timeout_s = float(cfg.get("asr_timeout_s", 5.0))
     last_err: Exception = RuntimeError("siliconflow asr failed")
 
-    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_s, connect=3.0)) as c:
-        for key in keys:
-            for model in models:
-                for attempt in (1, 2):
-                    try:
-                        resp = await c.post(
-                            url,
-                            headers={"Authorization": f"Bearer {key}"},
-                            files={"file": ("r1.wav", wav_bytes, "audio/wav")},
-                            data={"model": model},
-                        )
-                        if resp.status_code != 200:
-                            raise RuntimeError(f"sf http {resp.status_code}: {resp.text[:160]}")
-                        text = (resp.json().get("text") or "").strip()
-                        if not text:
-                            raise AsrNoSpeech("sf empty text")
-                        return text
-                    except AsrNoSpeech:
-                        raise
-                    except (httpx.ConnectError, httpx.ConnectTimeout) as e:
-                        last_err = e
-                        if attempt == 2:
-                            break
-                    except Exception as e:
-                        last_err = e
+    c = get_http_client()
+    req_to = httpx.Timeout(timeout_s, connect=3.0)
+    for key in keys:
+        for model in models:
+            for attempt in (1, 2):
+                try:
+                    resp = await c.post(
+                        url,
+                        headers={"Authorization": f"Bearer {key}"},
+                        files={"file": ("r1.wav", wav_bytes, "audio/wav")},
+                        data={"model": model},
+                        timeout=req_to,
+                    )
+                    if resp.status_code != 200:
+                        raise RuntimeError(f"sf http {resp.status_code}: {resp.text[:160]}")
+                    text = (resp.json().get("text") or "").strip()
+                    if not text:
+                        raise AsrNoSpeech("sf empty text")
+                    return text
+                except AsrNoSpeech:
+                    raise
+                except (httpx.ConnectError, httpx.ConnectTimeout) as e:
+                    last_err = e
+                    if attempt == 2:
                         break
+                except Exception as e:
+                    last_err = e
+                    break
     raise last_err
 
 
@@ -443,7 +508,7 @@ async def asr_xfyun(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
     if not creds:
         raise RuntimeError("xfyun not configured")
     timeout_s = float(cfg.get("asr_timeout_s", 5.0))
-    pace_s = float(cfg.get("xf_iat_pace_s", 0.005))
+    pace_s = float(cfg.get("xf_iat_pace_s", 0.0))
     last_err: Exception = RuntimeError("xf iat failed")
     for aid, ak, sec in creds:
         try:
@@ -511,7 +576,7 @@ def _edge_retryable(e: BaseException) -> bool:
 async def _edge_tts_once(text: str, voice: str, timeout_s: float) -> bytes:
     async def _run() -> bytes:
         buf = bytearray()
-        com = edge_tts.Communicate(text, voice=voice)
+        com = edge_tts.Communicate(text, voice=voice, connector=_get_edge_connector())
         async for chunk in com.stream():
             if chunk["type"] == "audio":
                 buf += chunk["data"]
@@ -522,7 +587,11 @@ async def _edge_tts_once(text: str, voice: str, timeout_s: float) -> bytes:
 
 
 async def edge_tts_chunks(text: str, voice: str = "zh-CN-XiaoxiaoNeural"):
-    com = edge_tts.Communicate(text, voice=voice or "zh-CN-XiaoxiaoNeural")
+    com = edge_tts.Communicate(
+        text,
+        voice=voice or "zh-CN-XiaoxiaoNeural",
+        connector=_get_edge_connector(),
+    )
     async for chunk in com.stream():
         if chunk["type"] == "audio":
             yield chunk["data"]
@@ -646,6 +715,7 @@ async def run_asr_pipeline(wav_bytes: bytes, cfg: Dict[str, Any], force_engine: 
                     continue
                 for p in pending:
                     p.cancel()
+                    p.add_done_callback(lambda fut: fut.exception() if not fut.cancelled() else None)
                 return txt, eng, "ok"
         return "", "", ("no_speech" if saw_no_speech else "error")
 
@@ -671,7 +741,7 @@ def tts_cache_key(engine: str, voice: str, text: str) -> str:
 
 
 def tts_cache_get(key: str) -> Optional[bytes]:
-    v = _TTS_SENT_CACHE.get(key)
+    v = _TTS_SENT_CACHE.pop(key, None)
     if v is not None:
         _TTS_SENT_CACHE[key] = (time.monotonic(), v[1])
         return v[1]
@@ -679,9 +749,11 @@ def tts_cache_get(key: str) -> Optional[bytes]:
 
 
 def tts_cache_put(key: str, data: bytes) -> None:
-    if len(_TTS_SENT_CACHE) >= _TTS_SENT_CACHE_MAX:
-        oldest = min(_TTS_SENT_CACHE, key=lambda k: _TTS_SENT_CACHE[k][0])
-        _TTS_SENT_CACHE.pop(oldest, None)
+    if not data or len(data) > 512 * 1024:
+        return
+    _TTS_SENT_CACHE.pop(key, None)
+    while len(_TTS_SENT_CACHE) >= _TTS_SENT_CACHE_MAX:
+        _TTS_SENT_CACHE.pop(next(iter(_TTS_SENT_CACHE)), None)
     _TTS_SENT_CACHE[key] = (time.monotonic(), data)
 
 
@@ -723,6 +795,8 @@ async def run_tts_pipeline(text: str, cfg: Dict[str, Any],
                 f"{pvoice}|{cfg.get('doubao_web_tts_format','mp3')}|{cfg.get('doubao_web_tts_speed',0.0)}|{cfg.get('doubao_web_tts_pitch',0.0)}",
                 text,
             )
+        elif eng == "doubao":
+            ckey = tts_cache_key(eng, f"{pvoice}|{cfg.get('doubao_tts_resource','')}", text)
         else:
             ckey = tts_cache_key(eng, pvoice, text)
         cached = tts_cache_get(ckey)

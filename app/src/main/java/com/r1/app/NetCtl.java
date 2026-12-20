@@ -183,22 +183,35 @@ final class NetCtl {
         return containsIgnoreCase(r, "netctl");
     }
 
-    /** 当前 Wi-Fi 名（读 dumpsys wifi 的 mWifiInfo 行） */
-    static String currentSsid() {
-        String r = exec("dumpsys wifi | grep -m1 'mWifiInfo'");
-        if (r == null) return null;
-        int i = r.indexOf("SSID:");
-        int len = 5;
-        if (i < 0) { i = r.indexOf("SSID="); len = 5; }
-        if (i < 0) return null;
-        int j = r.indexOf(',', i);
-        String s = r.substring(i + len, j < 0 ? r.length() : j).trim().replace("\"", "");
-        return s.isEmpty() || s.equals("<unknown ssid>") ? null : s;
+    /** 当前手机连接的 Wi-Fi 名（优先读手机 WifiManager；避免误查脱离局域网的音箱 ADB） */
+    static String currentSsid(Context ctx) {
+        if (ctx != null) {
+            try {
+                WifiManager wm = (WifiManager) ctx.getApplicationContext()
+                        .getSystemService(Context.WIFI_SERVICE);
+                if (wm != null) {
+                    android.net.wifi.WifiInfo wi = wm.getConnectionInfo();
+                    if (wi != null) {
+                        String s = wi.getSSID();
+                        if (s != null) {
+                            s = s.trim();
+                            if (s.startsWith("\"") && s.endsWith("\"") && s.length() >= 2) {
+                                s = s.substring(1, s.length() - 1);
+                            }
+                            if (!s.isEmpty() && !"<unknown ssid>".equalsIgnoreCase(s)) {
+                                return s;
+                            }
+                        }
+                    }
+                }
+            } catch (Throwable ignore) { }
+        }
+        return null;
     }
 
-    /** 当前连的 Wi-Fi 是不是原厂配网热点 */
-    static boolean onConfigAp() {
-        String ssid = currentSsid();
+    /** 当前手机连的 Wi-Fi 是不是原厂配网热点 */
+    static boolean onConfigAp(Context ctx) {
+        String ssid = currentSsid(ctx);
         return ssid != null && ssid.startsWith(AP_PREFIX);
     }
 
@@ -375,37 +388,42 @@ final class NetCtl {
 
     static Resp get(String url, int timeoutMs) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setRequestMethod("GET");
-        c.setConnectTimeout(timeoutMs);
-        c.setReadTimeout(timeoutMs);
-        c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        Resp r = new Resp();
-        r.code = c.getResponseCode();
-        InputStream in = r.code >= 400 ? c.getErrorStream() : c.getInputStream();
-        r.body = readAll(in);
-        c.disconnect();
-        return r;
+        try {
+            c.setRequestMethod("GET");
+            c.setConnectTimeout(timeoutMs);
+            c.setReadTimeout(timeoutMs);
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            Resp r = new Resp();
+            r.code = c.getResponseCode();
+            InputStream in = r.code >= 400 ? c.getErrorStream() : c.getInputStream();
+            r.body = readAll(in);
+            return r;
+        } finally {
+            c.disconnect();
+        }
     }
 
     /** 原厂 POST 接口（configwifi / getwifilist）留着备用，密码需 AES 密文，见类注释 */
     static Resp postJson(String url, String json, int timeoutMs) throws Exception {
         HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
-        c.setRequestMethod("POST");
-        c.setConnectTimeout(timeoutMs);
-        c.setReadTimeout(timeoutMs);
-        c.setDoOutput(true);
-        c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-        byte[] b = json.getBytes("UTF-8");
-        c.setFixedLengthStreamingMode(b.length);
-        OutputStream os = c.getOutputStream();
-        os.write(b);
-        os.close();
-        Resp r = new Resp();
-        r.code = c.getResponseCode();
-        InputStream in = r.code >= 400 ? c.getErrorStream() : c.getInputStream();
-        r.body = readAll(in);
-        c.disconnect();
-        return r;
+        try {
+            c.setRequestMethod("POST");
+            c.setConnectTimeout(timeoutMs);
+            c.setReadTimeout(timeoutMs);
+            c.setDoOutput(true);
+            c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+            byte[] b = json.getBytes("UTF-8");
+            c.setFixedLengthStreamingMode(b.length);
+            OutputStream os = c.getOutputStream();
+            try { os.write(b); } finally { os.close(); }
+            Resp r = new Resp();
+            r.code = c.getResponseCode();
+            InputStream in = r.code >= 400 ? c.getErrorStream() : c.getInputStream();
+            r.body = readAll(in);
+            return r;
+        } finally {
+            c.disconnect();
+        }
     }
 
     private static String readAll(InputStream in) throws Exception {

@@ -68,7 +68,7 @@ final class IntentRouter {
         }
     }
 
-    private static final String NUM_CHARS = "\\d一二两三四五六七八九十百半";
+    private static final String NUM_CHARS = "\\d零一二两三四五六七八九十百半";
 
     private static final Pattern P_EXIT_1 = Pattern.compile("^(?:请|我要|好了)?(?:退出|退下)(?!(?:播放|音乐|歌|休眠)).{0,3}$");
     private static final Pattern P_EXIT_2 = Pattern.compile("^(?:请|我要|好了)?(?:结束|退出)(?:对话|聊天)(?:吧)?$|^(?:再见|拜拜|闭嘴)$|^没(?:有)?叫你.{0,3}$");
@@ -117,7 +117,7 @@ final class IntentRouter {
                     + "^(?:请|帮我)?定时([" + NUM_CHARS + "]{1,3})(?:个)?(分钟|小时)(?:吧)?$");
 
     private static final Pattern P_REMIND_REL_MIN = Pattern.compile(
-            "(?:([" + NUM_CHARS + "]{1,3})分钟|半(?:个)?小时)(?:之|以)?后提醒我?(.*)");
+            "^(?:请|帮我|给我)?(?:(?:([" + NUM_CHARS + "]{1,2})(?:个)?小时([" + NUM_CHARS + "]{1,3})分钟)|([" + NUM_CHARS + "]{1,3})分钟|半(?:个)?小时)(?:之|以)?后提醒我?(.*)");
     private static final Pattern P_REMIND_REL_HR = Pattern.compile(
             "([" + NUM_CHARS + "]{1,3})(?:个)?小时(?:之|以)?后提醒我?(.*)");
     private static final Pattern P_REMIND_TIME_FIRST = Pattern.compile(
@@ -495,9 +495,9 @@ final class IntentRouter {
         if ("light".equals(cmd)) {
             JSONObject a = new JSONObject();
             String op;
-            if ("off".equals(arg) || "on".equals(arg)) {
+            if ("off".equalsIgnoreCase(arg) || "on".equalsIgnoreCase(arg)) {
                 op = "light.power";
-                J.put(a, "on", Boolean.valueOf("on".equals(arg)));
+                J.put(a, "on", Boolean.valueOf("on".equalsIgnoreCase(arg)));
             } else {
                 op = "light.effect";
                 J.put(a, "effect", arg.isEmpty() ? "rainbow" : arg);
@@ -505,8 +505,8 @@ final class IntentRouter {
             return new LlmCommandResult(new Decision(Route.LIGHT, op, "", spoken, a, false), spoken);
         }
         if ("fav".equals(cmd)) {
-            if ("play".equals(arg)) return new LlmCommandResult(hubOp("fav.play", null, spoken), spoken);
-            if ("remove".equals(arg)) return new LlmCommandResult(new Decision(Route.FAV_CURRENT, "remove", "", spoken, null, false), spoken);
+            if ("play".equalsIgnoreCase(arg)) return new LlmCommandResult(hubOp("fav.play", null, spoken), spoken);
+            if ("remove".equalsIgnoreCase(arg)) return new LlmCommandResult(new Decision(Route.FAV_CURRENT, "remove", "", spoken, null, false), spoken);
             return new LlmCommandResult(new Decision(Route.FAV_CURRENT, "add", "", spoken, null, false), spoken);
         }
         if ("playmode".equals(cmd)) {
@@ -519,7 +519,8 @@ final class IntentRouter {
         }
         if ("bt".equals(cmd)) {
             JSONObject a = new JSONObject();
-            J.put(a, "on", Boolean.valueOf(!"off".equalsIgnoreCase(arg)));
+            boolean off = "off".equalsIgnoreCase(arg) || "disable".equalsIgnoreCase(arg) || "false".equalsIgnoreCase(arg) || "0".equals(arg);
+            J.put(a, "on", Boolean.valueOf(!off));
             return new LlmCommandResult(hubOp("bt.enable", a, spoken), spoken);
         }
         if ("sound".equals(cmd)) {
@@ -544,8 +545,9 @@ final class IntentRouter {
     }
 
     private static Decision matchSystemAndMedia(String t) {
-        boolean wantOff = t.contains("关") || t.contains("停") || t.contains("取消") || t.contains("禁用") || t.contains("退出");
-        boolean wantOn = t.contains("开") || t.contains("启") || t.contains("打开") || t.contains("启用");
+        String tVerb = t.replace("开关", "");
+        boolean wantOff = tVerb.contains("关") || tVerb.contains("停") || tVerb.contains("取消") || tVerb.contains("禁用") || tVerb.contains("退出");
+        boolean wantOn = tVerb.contains("开") || tVerb.contains("启") || tVerb.contains("打开") || tVerb.contains("启用");
 
         // 1. 收藏与播放收藏（先判「我喜欢的歌」，避免被本地收藏吞掉）
         if (t.contains("我喜欢的歌") || "喜欢的歌".equals(t)) {
@@ -679,6 +681,7 @@ final class IntentRouter {
         String unit = m.group(2) != null ? m.group(2) : m.group(4);
         int val = "半".equals(numStr) ? 30 : parseCnOrInt(numStr, -1);
         if (val <= 0) return null;
+        if ("半".equals(numStr) && "分钟".equals(unit)) val = 1;
         int minutes = ("小时".equals(unit) && !"半".equals(numStr)) ? val * 60 : val;
         if (minutes > 480) minutes = 480;
         JSONObject args = new JSONObject();
@@ -690,12 +693,21 @@ final class IntentRouter {
     private static Decision matchAlarm(String t, Calendar now) {
         Matcher m1 = P_REMIND_REL_MIN.matcher(t);
         if (m1.find()) {
-            String raw = m1.group(1);
-            int mins = (raw == null || "半".equals(raw)) ? 30 : parseCnOrInt(raw, -1);
+            int mins;
+            String gHr = m1.group(1);
+            String gHrMin = m1.group(2);
+            String gMin = m1.group(3);
+            if (gHr != null && gHrMin != null) {
+                int h = parseCnOrInt(gHr, -1);
+                int m = "半".equals(gHrMin) ? 30 : parseCnOrInt(gHrMin, -1);
+                mins = (h >= 0 && m >= 0) ? (h * 60 + m) : -1;
+            } else {
+                mins = (gMin == null || "半".equals(gMin)) ? 30 : parseCnOrInt(gMin, -1);
+            }
             if (mins > 0 && mins <= 1440) {
                 Calendar target = (Calendar) now.clone();
                 target.add(Calendar.MINUTE, mins);
-                String label = cleanLabel(m1.group(2));
+                String label = cleanLabel(m1.group(4));
                 return buildAlarmDecision(target.get(Calendar.HOUR_OF_DAY), target.get(Calendar.MINUTE), label);
             }
         }
@@ -727,7 +739,11 @@ final class IntentRouter {
         else if (mRaw != null && !mRaw.isEmpty()) mm = parseCnOrInt(mRaw, -1);
         if (h < 0 || h > 23 || mm < 0 || mm > 59) return null;
 
-        if (("下午".equals(ampm) || "晚上".equals(ampm)) && h < 12) {
+        if ("晚上".equals(ampm) && h == 12) {
+            h = 0;
+        } else if (("下午".equals(ampm) || "晚上".equals(ampm)) && h < 12) {
+            h += 12;
+        } else if ("中午".equals(ampm) && h >= 1 && h <= 10) {
             h += 12;
         } else if (ampm == null || ampm.isEmpty()) {
             int curMin = now.get(Calendar.HOUR_OF_DAY) * 60 + now.get(Calendar.MINUTE);
@@ -758,15 +774,6 @@ final class IntentRouter {
             J.put(args, "on", Boolean.FALSE);
             return new Decision(Route.LIGHT, "light.power", "", "好的，已关闭氛围灯", args, false);
         }
-        Matcher mb = P_LIGHT_BRIGHTNESS.matcher(t);
-        if (mb.find()) {
-            int val = parseCnOrInt(mb.group(1), -1);
-            if (val >= 0 && val <= 100) {
-                JSONObject args = new JSONObject();
-                J.put(args, "value", Integer.valueOf(val));
-                return new Decision(Route.LIGHT, "light.brightness", "", "已将灯光亮度调到" + val + "%", args, false);
-            }
-        }
         if (t.contains("调亮") || t.contains("亮一点")) {
             JSONObject args = new JSONObject();
             J.put(args, "value", Integer.valueOf(90));
@@ -776,6 +783,15 @@ final class IntentRouter {
             JSONObject args = new JSONObject();
             J.put(args, "value", Integer.valueOf(25));
             return new Decision(Route.LIGHT, "light.brightness", "", "已调暗灯光", args, false);
+        }
+        Matcher mb = P_LIGHT_BRIGHTNESS.matcher(t);
+        if (mb.find()) {
+            int val = parseCnOrInt(mb.group(1), -1);
+            if (val >= 0 && val <= 100) {
+                JSONObject args = new JSONObject();
+                J.put(args, "value", Integer.valueOf(val));
+                return new Decision(Route.LIGHT, "light.brightness", "", "已将灯光亮度调到" + val + "%", args, false);
+            }
         }
         if (t.contains("快一点") || t.contains("加速")) {
             JSONObject args = new JSONObject();
@@ -820,7 +836,8 @@ final class IntentRouter {
 
     private static Decision matchNightLight(String t) {
         JSONObject args = new JSONObject();
-        if (t.contains("关") || t.contains("停") || t.contains("取消") || t.contains("退出") || t.contains("熄灭")) {
+        String nlVerb = t.replace("开关", "");
+        if (nlVerb.contains("关") || nlVerb.contains("停") || nlVerb.contains("取消") || nlVerb.contains("退出") || nlVerb.contains("熄灭")) {
             J.put(args, "enabled", Boolean.FALSE);
             return new Decision(Route.LIGHT, "light.night.set", "", "好的，已关闭纯夜灯模式", args, false);
         }
@@ -832,14 +849,16 @@ final class IntentRouter {
         } else if (t.contains("全部") || t.contains("上下")) {
             J.put(args, "part", "both");
         }
-        Matcher mb = P_LIGHT_BRIGHTNESS.matcher(t);
-        if (mb.find()) {
-            int val = parseCnOrInt(mb.group(1), -1);
-            if (val >= 0 && val <= 100) J.put(args, "brightness", Integer.valueOf(val));
-        } else if (t.contains("调亮") || t.contains("亮一点")) {
+        if (t.contains("调亮") || t.contains("亮一点")) {
             J.put(args, "brightness", Integer.valueOf(65));
         } else if (t.contains("调暗") || t.contains("暗一点")) {
             J.put(args, "brightness", Integer.valueOf(18));
+        } else {
+            Matcher mb = P_LIGHT_BRIGHTNESS.matcher(t);
+            if (mb.find()) {
+                int val = parseCnOrInt(mb.group(1), -1);
+                if (val >= 0 && val <= 100) J.put(args, "brightness", Integer.valueOf(val));
+            }
         }
         if (t.contains("暖白")) J.put(args, "color", "#FFF0D4");
         else if (t.contains("暖黄")) J.put(args, "color", "#FFB84D");
@@ -862,8 +881,8 @@ final class IntentRouter {
 
         String city = t
                 .replaceAll("^(?:请问|帮我|给我|查一下|查询|查看|看看|我想知道|想问|今天|今日|明天|明日|后天|现在|最近|这几天)+", "")
-                .replaceAll("(?:今天|今日|明天|明日|后天|现在|最近|这几天)?(?:的)?(?:天气|气温|温度|预报|下雨|下雪|带伞|几度).*$", "")
-                .replaceAll("(?:怎么样|如何|好不好|会吗|吗|呢|啊|呀|吧|市|省|县|区)+$", "")
+                .replaceAll("(?:今天|今日|明天|明日|后天|现在|最近|这几天|会不会|会|的)?(?:天气|气温|温度|预报|下雨|下雪|带伞|几度).*$", "")
+                .replaceAll("(?:今天|今日|明天|明日|后天|现在|最近|这几天|会不会|怎么样|如何|好不好|会吗|吗|呢|啊|呀|吧|市|省|县|区)+$", "")
                 .trim();
         if (city.length() > 8) city = "";
         JSONObject args = new JSONObject();
@@ -975,6 +994,7 @@ final class IntentRouter {
             if (num > 0) {
                 long deltaMs;
                 if (unit.startsWith("秒")) {
+                    if ("半".equals(mr.group(2))) return null;
                     deltaMs = num * 1000L;
                 } else {
                     deltaMs = "半".equals(mr.group(2)) ? 30000L : num * 60000L;
@@ -991,8 +1011,13 @@ final class IntentRouter {
             String unit = ma.group(2);
             int sec = (ma.group(3) != null) ? parseCnOrInt(ma.group(3), 0) : 0;
             if (val >= 0) {
-                long ms = ("小时".equals(unit) ? val * 3600000L : ("半".equals(ma.group(1)) ? 30000L : val * 60000L))
-                        + Math.max(0, sec) * 1000L;
+                long baseMs;
+                if ("半".equals(ma.group(1))) {
+                    baseMs = "小时".equals(unit) ? 1800000L : 30000L;
+                } else {
+                    baseMs = "小时".equals(unit) ? val * 3600000L : val * 60000L;
+                }
+                long ms = baseMs + Math.max(0, sec) * 1000L;
                 JSONObject a = new JSONObject();
                 J.put(a, "position_ms", Long.valueOf(ms));
                 return hubOp("player.seek", a, "好的，已跳转播放位置");
@@ -1059,6 +1084,7 @@ final class IntentRouter {
         if (s == null) return defVal;
         String t = s.trim();
         if (t.isEmpty()) return defVal;
+        if (t.startsWith("零") && t.length() > 1) t = t.substring(1);
         if (t.matches("\\d+")) {
             try { return Integer.parseInt(t); } catch (Throwable ignore) { return defVal; }
         }

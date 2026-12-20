@@ -9,6 +9,7 @@ import json
 import os
 import re
 import threading
+import time
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -65,7 +66,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "xf_app_id": os.environ.get("XF_APP_ID", ""),
     "xf_api_key": os.environ.get("XF_API_KEY", ""),
     "xf_api_secret": os.environ.get("XF_API_SECRET", ""),
-    "xf_iat_pace_s": float(os.environ.get("XF_IAT_PACE_S", "0.005")),
+    "xf_iat_pace_s": float(os.environ.get("XF_IAT_PACE_S", "0.0")),
     "xf_voice": os.environ.get("XF_VCN", "xiaoyan"),
 
     # TTS 语音合成设置（按优先级链故障转移）
@@ -164,6 +165,9 @@ def _coerce_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         elif k == "ack_texts":
             lst = split_tokens(v)
             cfg[k] = lst if lst else list(DEFAULT_CONFIG["ack_texts"])
+        elif k in ("sf_base_url", "ai_base_url", "ai_backup_base_url"):
+            u = str(v or "").strip()
+            cfg[k] = u if (not u or u.startswith(("http://", "https://"))) else ""
         elif isinstance(DEFAULT_CONFIG[k], bool):
             if isinstance(v, bool):
                 cfg[k] = v
@@ -226,7 +230,7 @@ def save_config(patch: Dict[str, Any]) -> Dict[str, Any]:
         cfg = _coerce_config(merged)
         p = config_path()
         p.parent.mkdir(parents=True, exist_ok=True)
-        tmp = p.with_suffix(".tmp")
+        tmp = p.with_name(f".{p.name}.{os.getpid()}.{time.time_ns()}.tmp")
         tmp.write_text(json.dumps(cfg, ensure_ascii=False, indent=2), encoding="utf-8")
         tmp.replace(p)
         _CACHE = copy.deepcopy(cfg)
@@ -237,7 +241,7 @@ def pair_doubao_creds(cfg: Dict[str, Any], for_tts: bool = False):
     """对齐音箱 DoubaoClient.splitDoubaoCredentials：支持 AppID+Token 或纯 Token。"""
     ids = split_tokens(cfg.get("doubao_tts_app_id") if for_tts else cfg.get("doubao_app_id"))
     toks = split_tokens(cfg.get("doubao_tts_token") if for_tts else cfg.get("doubao_token"))
-    if for_tts and not toks:
+    if for_tts and not toks and not ids:
         ids = split_tokens(cfg.get("doubao_app_id"))
         toks = split_tokens(cfg.get("doubao_token"))
     if not toks:
@@ -259,12 +263,10 @@ def pair_xf_creds(cfg: Dict[str, Any]):
     secs = split_tokens(cfg.get("xf_api_secret"))
     if not (ids and keys and secs):
         return []
-    n = min(len(ids), len(keys), len(secs)) if (len(ids) == len(keys) == len(secs)) else max(len(ids), len(keys), len(secs))
+    n = min(len(ids), len(keys), len(secs))
     out = []
     for i in range(n):
-        aid = ids[i] if i < len(ids) else ids[-1]
-        ak = keys[i] if i < len(keys) else keys[-1]
-        sec = secs[i] if i < len(secs) else secs[-1]
+        aid, ak, sec = ids[i], keys[i], secs[i]
         if aid and ak and sec:
             out.append((aid, ak, sec))
     return out

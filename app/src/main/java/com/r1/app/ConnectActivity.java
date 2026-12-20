@@ -296,6 +296,7 @@ public class ConnectActivity extends Activity {
         progress.setVisibility(View.VISIBLE);
         progress.setIndeterminate(false);
         progress.setProgress(0);
+        if (scanner != null) scanner.shutdown();
         scanner = new DeviceScanner();
         scanner.scan(new DeviceScanner.Callback() {
             @Override
@@ -402,6 +403,6 @@ public class ConnectActivity extends Activity {
         super.onDestroy();
         ui.removeCallbacksAndMessages(null);
         if (probeClient != null) probeClient.close();
-        if (scanner != null) scanner.cancel();
+        if (scanner != null) scanner.shutdown();
     }
 }

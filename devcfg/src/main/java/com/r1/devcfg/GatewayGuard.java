@@ -60,6 +60,7 @@ public final class GatewayGuard extends ANTDuplexHandler {
 
     @Override
     protected boolean onTTSEventPlayingEnd(ANTHandlerContext ctx) {
+        VoiceGateway.notifyLocalTtsFinished();
         // 仅在录音结束点亮过加载灯后，于原厂 TTS 结束时调用 onTTSEnd() 灭加载灯（不碰唤醒白灯，且不误伤“我在”）。
         if (ctx != null && !VoiceGateway.isActive(ctx.androidContext()) && !VoiceGateway.isFactoryHandled()) {
             VoiceGateway.onFactoryTtsPlayingEnd(ctx, light);
@@ -69,6 +70,7 @@ public final class GatewayGuard extends ANTDuplexHandler {
 
     @Override
     protected boolean onTTSEventStop(ANTHandlerContext ctx) {
+        VoiceGateway.notifyLocalTtsFinished();
         if (ctx != null && !VoiceGateway.isActive(ctx.androidContext()) && !VoiceGateway.isFactoryHandled()) {
             VoiceGateway.turnOffLoadingLampIfActive(ctx, light);
         }

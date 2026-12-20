@@ -91,9 +91,9 @@ public class AdbShell {
     private final int port;
     private final Listener listener;
 
-    private Socket socket;
-    private DataInputStream in;
-    private OutputStream out;
+    private volatile Socket socket;
+    private volatile DataInputStream in;
+    private volatile OutputStream out;
 
     private volatile boolean connected = false;
     private volatile boolean closing = false;
@@ -123,6 +123,10 @@ public class AdbShell {
                 log("连接 " + host + ":" + port + " …");
                 socket = new Socket();
                 socket.connect(new java.net.InetSocketAddress(host, port), 5000);
+                if (closing) {
+                    try { socket.close(); } catch (Exception ignore) { }
+                    return;
+                }
                 socket.setSoTimeout(0);
                 socket.setTcpNoDelay(true);
                 in = new DataInputStream(socket.getInputStream());
@@ -142,6 +146,7 @@ public class AdbShell {
     }
 
     public void close() {
+        boolean wasConnected = connected;
         closing = true;
         connected = false;
         for (Channel ch : channels.values()) {
@@ -152,7 +157,7 @@ public class AdbShell {
         }
         channels.clear();
         try { if (socket != null) socket.close(); } catch (Exception ignore) { }
-        if (listener != null) listener.onClosed("主动断开");
+        if (wasConnected && listener != null) listener.onClosed("主动断开");
     }
 
     private void send(int command, int arg0, int arg1, byte[] payload) throws IOException {
@@ -187,11 +192,13 @@ public class AdbShell {
                 int arg1 = bb.getInt();
                 int len = bb.getInt();
                 bb.getInt();
-                bb.getInt();
-
-                int safeLen = Math.max(0, Math.min(len, 1 << 20));
-                byte[] payload = new byte[safeLen];
-                if (safeLen > 0) in.readFully(payload);
+                int magic = bb.getInt();
+                if (magic != (command ^ 0xFFFFFFFF) || len < 0 || len > (1 << 20)) {
+                    log("ADB 帧校验失败，断开连接");
+                    break;
+                }
+                byte[] payload = new byte[len];
+                if (len > 0) in.readFully(payload);
 
                 if (command == A_AUTH) {
                     authTries++;
@@ -227,7 +234,6 @@ public class AdbShell {
                         synchronized (ch.lock) {
                             if (payload.length > 0) {
                                 ch.rawOut.write(payload, 0, payload.length);
-                                ch.packets.add(payload);
                             }
                             ch.lock.notifyAll();
                         }
@@ -285,7 +291,7 @@ public class AdbShell {
         long t0 = System.currentTimeMillis();
         long limit = timeoutMs > 0 ? timeoutMs : 15000L;
         String mark = "__R1RC" + Long.toHexString(System.nanoTime() & 0xFFFFF) + "__";
-        String wrapped = cmd + " 2>&1; echo " + mark + "$?";
+        String wrapped = "(\n" + cmd + "\n) 2>&1; echo " + mark + "$?";
 
         Channel ch = allocChannel();
         try {
@@ -308,7 +314,7 @@ public class AdbShell {
 
             String text = new String(ch.rawOut.toByteArray(), StandardCharsets.UTF_8)
                     .replace("\r\n", "\n");
-            int exitCode = timedOut ? -1 : 0;
+            int exitCode = -1;
             int idx = text.lastIndexOf(mark);
             if (idx >= 0) {
                 String tail = text.substring(idx + mark.length()).trim();
@@ -482,11 +488,23 @@ public class AdbShell {
     private byte[] waitFirstPacket(Channel ch, long timeoutMs) throws InterruptedException {
         long deadline = System.currentTimeMillis() + timeoutMs;
         synchronized (ch.lock) {
-            while (ch.packets.isEmpty() && !ch.closed && System.currentTimeMillis() < deadline) {
+            while (!ch.closed && System.currentTimeMillis() < deadline) {
+                byte[] cur = ch.rawOut.toByteArray();
+                if (cur.length >= 4) {
+                    if (cur[0] == 'F' && cur[1] == 'A' && cur[2] == 'I' && cur[3] == 'L') {
+                        if (cur.length >= 8) {
+                            int msgLen = ByteBuffer.wrap(cur, 4, 4).order(ByteOrder.LITTLE_ENDIAN).getInt();
+                            if (msgLen < 0 || cur.length >= 8 + msgLen) return cur;
+                        }
+                    } else {
+                        return cur;
+                    }
+                }
                 long rem = deadline - System.currentTimeMillis();
                 if (rem > 0) ch.lock.wait(rem);
             }
-            return ch.packets.isEmpty() ? null : ch.packets.get(0);
+            byte[] cur = ch.rawOut.toByteArray();
+            return cur.length == 0 ? null : cur;
         }
     }
 

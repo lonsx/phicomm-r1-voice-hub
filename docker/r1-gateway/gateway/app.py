@@ -9,6 +9,7 @@
 """
 import asyncio
 import hashlib
+import ipaddress
 import json
 import logging
 import os
@@ -19,6 +20,7 @@ import time
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
+from urllib.parse import urlparse
 
 import httpx
 from fastapi import FastAPI, File, Request, UploadFile
@@ -35,6 +37,7 @@ from config_store import (
 )
 from doubao_free import (
     clear_web_session,
+    close_doubao_http_client,
     doubao_web_qr_check,
     doubao_web_qr_start,
     doubao_web_tts_chunks,
@@ -52,7 +55,9 @@ from speech_engines import (
     asr_doubao_web,
     asr_siliconflow,
     asr_xfyun,
+    close_shared_clients,
     edge_tts_chunks,
+    get_http_client,
     primary_voice_for_tts,
     run_asr_pipeline,
     run_tts_pipeline,
@@ -111,7 +116,28 @@ def _fallback_file() -> Path:
     return ACK_DIR / "fallback.mp3"
 
 
+_BG_TASKS: set = set()
+_LAST_FALLBACK_SIG = ""
+
+
+def _sweep_tts_streams(max_age_s: float = 300.0) -> None:
+    now = time.monotonic()
+    for k in list(_TTS_STREAMS):
+        ent = _TTS_STREAMS.get(k)
+        if not ent or now - ent["ts"] > max_age_s:
+            old = _TTS_STREAMS.pop(k, None)
+            if old and old.get("task") and not old["task"].done():
+                old["task"].cancel()
+
+
+def _write_bytes_atomic(dst: Path, data: bytes) -> None:
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.{secrets.token_hex(4)}.tmp")
+    tmp.write_bytes(data)
+    tmp.replace(dst)
+
+
 async def _ensure_ack_cache(cfg: Optional[Dict[str, Any]] = None) -> None:
+    global _LAST_FALLBACK_SIG
     use_cfg = cfg or load_config()
     ACK_DIR.mkdir(parents=True, exist_ok=True)
     ack_texts = use_cfg.get("ack_texts") or ["我在"]
@@ -121,20 +147,18 @@ async def _ensure_ack_cache(cfg: Optional[Dict[str, Any]] = None) -> None:
             try:
                 mp3, _ = await run_tts_pipeline(txt, use_cfg, force_engine="edge")
                 if mp3:
-                    tmp = dst.with_suffix(".tmp")
-                    tmp.write_bytes(mp3)
-                    tmp.replace(dst)
+                    _write_bytes_atomic(dst, mp3)
             except Exception as e:
                 log.warning("ack cache %d failed: %s", i, e)
+    fb_text = use_cfg.get("fallback_text") or "网络故障，请稍后重试"
+    fb_sig = hashlib.md5(f"{fb_text}|{primary_voice_for_tts('edge', use_cfg)}".encode("utf-8")).hexdigest()[:8]
     fb = _fallback_file()
-    if not fb.exists():
+    if not fb.exists() or (_LAST_FALLBACK_SIG and _LAST_FALLBACK_SIG != fb_sig):
         try:
-            mp3, _ = await run_tts_pipeline(use_cfg.get("fallback_text") or "网络故障，请稍后重试",
-                                            use_cfg, force_engine="edge")
+            mp3, _ = await run_tts_pipeline(fb_text, use_cfg, force_engine="edge")
             if mp3:
-                tmp = fb.with_suffix(".tmp")
-                tmp.write_bytes(mp3)
-                tmp.replace(fb)
+                _write_bytes_atomic(fb, mp3)
+                _LAST_FALLBACK_SIG = fb_sig
         except Exception as e:
             log.warning("fallback cache failed: %s", e)
 
@@ -142,14 +166,80 @@ async def _ensure_ack_cache(cfg: Optional[Dict[str, Any]] = None) -> None:
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     load_config()
-    asyncio.create_task(_ensure_ack_cache())
+    t = asyncio.create_task(_ensure_ack_cache())
+    _BG_TASKS.add(t)
+    t.add_done_callback(_BG_TASKS.discard)
     yield
+    for bg in list(_BG_TASKS):
+        bg.cancel()
+    _sweep_tts_streams(max_age_s=-1.0)
+    await close_shared_clients()
+    await close_doubao_http_client()
+
+
+_ALLOW_NON_LAN = os.environ.get("R1_ALLOW_NON_LAN", "0").strip() == "1"
+_LAN_ORIGIN_RE = (
+    r"^https?://(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|"
+    r"172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|"
+    r"169\.254\.\d+\.\d+|\[::1\]|\[f[cd][0-9a-fA-F:]*\]|"
+    r"\[fe[89abAB][0-9a-fA-F:]*\]|[A-Za-z0-9-]+\.local)(:\d+)?$"
+)
+
+
+def _is_lan_ip(raw_ip: str) -> bool:
+    s = (raw_ip or "").strip().strip("[]")
+    if not s:
+        return False
+    if s in ("testclient", "localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(s.split("%", 1)[0])
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        return ip.is_loopback or ip.is_private or ip.is_link_local
+    except ValueError:
+        return False
+
+
+def _is_lan_origin(origin: str) -> bool:
+    o = (origin or "").strip()
+    if not o or o.lower() == "null":
+        return True
+    try:
+        u = urlparse(o)
+        if u.scheme not in ("http", "https"):
+            return False
+        host = (u.hostname or "").lower()
+    except Exception:
+        return False
+    if host == "localhost" or host.endswith(".local"):
+        return True
+    return _is_lan_ip(host)
 
 
 app = FastAPI(title="R1 Voice Gateway", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def _lan_only_guard(request: Request, call_next):
+    if not _ALLOW_NON_LAN:
+        peer = request.client.host if request.client else ""
+        if not _is_lan_ip(peer):
+            return JSONResponse({"ok": False, "error": "LAN access only"}, status_code=403)
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff:
+            for part in xff.split(","):
+                if part.strip() and not _is_lan_ip(part):
+                    return JSONResponse({"ok": False, "error": "LAN access only"}, status_code=403)
+        origin = request.headers.get("origin", "")
+        if origin and not _is_lan_origin(origin):
+            return JSONResponse({"ok": False, "error": "LAN origin only"}, status_code=403)
+    return await call_next(request)
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=_LAN_ORIGIN_RE if not _ALLOW_NON_LAN else r".*",
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -179,7 +269,10 @@ async def api_save_config(request: Request):
 
 @app.post("/api/test/asr")
 async def api_test_asr(request: Request):
-    body = await request.json()
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
     eng = str(body.get("engine") or "").strip().lower()
     raw_cfg = body.get("config")
     cfg = _coerce_config({**load_config(), **(raw_cfg if isinstance(raw_cfg, dict) else {})})
@@ -232,7 +325,10 @@ async def api_test_asr(request: Request):
 
 @app.post("/api/test/tts")
 async def api_test_tts(request: Request):
-    body = await request.json()
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
     eng = str(body.get("engine") or "edge").strip().lower()
     text = str(body.get("text") or "你好，语音网关合成测试").strip()
     raw_cfg = body.get("config")
@@ -248,7 +344,10 @@ async def api_test_tts(request: Request):
 
 @app.post("/api/test/llm")
 async def api_test_llm(request: Request):
-    body = await request.json()
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
     role = str(body.get("role") or "primary")
     raw_cfg = body.get("config")
     cfg = _coerce_config({**load_config(), **(raw_cfg if isinstance(raw_cfg, dict) else {})})
@@ -274,7 +373,10 @@ async def api_test_llm(request: Request):
 
 @app.post("/api/test/nlu")
 async def api_test_nlu(request: Request):
-    body = await request.json()
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
     text = str(body.get("text") or "").strip()
     has_ha = bool(body.get("has_ha", True))
     has_weather = bool(body.get("has_weather", True))
@@ -377,9 +479,12 @@ async def tts(text: str, request: Request):
     voice_override = request.query_params.get("voice", "").strip()
     if cfg.get("allow_header_override"):
         if not force_engine and request.headers.get("X-TTS-Engine"):
-            force_engine = request.headers.get("X-TTS-Engine", "")
+            force_engine = request.headers.get("X-TTS-Engine", "").strip().lower()
         if not voice_override:
-            voice_override = request.headers.get("X-Edge-Voice") or request.headers.get("X-XF-Voice") or ""
+            if force_engine == "edge":
+                voice_override = request.headers.get("X-Edge-Voice") or ""
+            elif force_engine == "xf":
+                voice_override = request.headers.get("X-XF-Voice") or ""
     mp3, used = await run_tts_pipeline(text, cfg, force_engine=force_engine, voice_override=voice_override)
     if mp3 is not None:
         mtype = "audio/aac" if (used == "doubao_web" and cfg.get("doubao_web_tts_format") == "aac") else "audio/mpeg"
@@ -395,10 +500,18 @@ async def tts_request(text: str, request: Request):
     primary = chain[0]
     voice = primary_voice_for_tts(primary, cfg, request.query_params.get("voice", ""))
 
+    mtype = "audio/aac" if (primary == "doubao_web" and cfg.get("doubao_web_tts_format") == "aac") else "audio/mpeg"
     q: asyncio.Queue = asyncio.Queue(maxsize=256)
     sid = secrets.token_urlsafe(16)
 
+    def _safe_end() -> None:
+        try:
+            q.put_nowait(None)
+        except asyncio.QueueFull:
+            pass
+
     async def _produce():
+        sent_any = False
         try:
             if primary == "edge":
                 buf = bytearray()
@@ -406,9 +519,11 @@ async def tts_request(text: str, request: Request):
                 cached = tts_cache_get(ckey)
                 if cached is not None:
                     await q.put(cached)
+                    sent_any = True
                     return
                 async for chunk in edge_tts_chunks(text, voice):
                     await q.put(chunk)
+                    sent_any = True
                     buf += chunk
                 if len(buf) >= 64:
                     tts_cache_put(ckey, bytes(buf))
@@ -424,41 +539,49 @@ async def tts_request(text: str, request: Request):
                 cached = tts_cache_get(ckey)
                 if cached is not None:
                     await q.put(cached)
+                    sent_any = True
                     return
                 async for chunk in doubao_web_tts_chunks(text, cfg, voice_override=voice):
                     await q.put(chunk)
+                    sent_any = True
                     buf += chunk
                 if len(buf) >= 64:
                     tts_cache_put(ckey, bytes(buf))
                     return
                 raise RuntimeError("doubao_web tts stream empty")
-            mp3, _ = await run_tts_pipeline(text, cfg)
+            mp3, used = await run_tts_pipeline(text, cfg)
             if mp3:
+                if used == "doubao_web" and cfg.get("doubao_web_tts_format") == "aac":
+                    _TTS_STREAMS.get(sid, {})["media_type"] = "audio/aac"
+                if sid in _TTS_STREAMS:
+                    _TTS_STREAMS[sid]["engine"] = used
                 await q.put(mp3)
+                sent_any = True
         except Exception as e:
-            log.warning("tts_request primary(%s) failed (%s), fallback chain", primary, e)
-            mp3, _ = await run_tts_pipeline(text, cfg)
-            if mp3:
-                await q.put(mp3)
+            if sent_any:
+                log.warning("tts_request primary(%s) failed mid-stream (%s), aborting without double audio", primary, e)
+            else:
+                log.warning("tts_request primary(%s) failed (%s), fallback chain", primary, e)
+                mp3, used = await run_tts_pipeline(text, cfg)
+                if mp3:
+                    if sid in _TTS_STREAMS:
+                        _TTS_STREAMS[sid]["media_type"] = (
+                            "audio/aac" if (used == "doubao_web" and cfg.get("doubao_web_tts_format") == "aac") else "audio/mpeg"
+                        )
+                        _TTS_STREAMS[sid]["engine"] = used
+                    await q.put(mp3)
         finally:
-            try:
-                await q.put(None)
-            except Exception:
-                pass
+            _safe_end()
 
     task = asyncio.ensure_future(_produce())
-    _TTS_STREAMS[sid] = {"q": q, "task": task, "ts": time.monotonic()}
-    now = time.monotonic()
-    for k in list(_TTS_STREAMS):
-        if now - _TTS_STREAMS[k]["ts"] > 300:
-            old = _TTS_STREAMS.pop(k, None)
-            if old and old.get("task") and not old["task"].done():
-                old["task"].cancel()
+    _TTS_STREAMS[sid] = {"q": q, "task": task, "ts": time.monotonic(), "media_type": mtype, "engine": primary}
+    _sweep_tts_streams()
     return {"id": sid, "engine": primary}
 
 
 @app.get("/tts_stream")
 async def tts_stream(id: str = ""):
+    _sweep_tts_streams()
     st = _TTS_STREAMS.pop(id, None)
     if st is None:
         return JSONResponse({"error": "invalid or expired handle"}, status_code=404)
@@ -478,7 +601,11 @@ async def tts_stream(id: str = ""):
             if task is not None and not task.done():
                 task.cancel()
 
-    return StreamingResponse(gen(), media_type="audio/mpeg")
+    return StreamingResponse(
+        gen(),
+        media_type=st.get("media_type", "audio/mpeg"),
+        headers={"X-TTS-Engine": st.get("engine", "")},
+    )
 
 
 @app.get("/ack")
@@ -497,9 +624,7 @@ async def ack(request: Request):
             for i, txt in enumerate(ack_texts):
                 mp3, _ = await run_tts_pipeline(txt, cfg)
                 if mp3:
-                    tmp = files[i].with_suffix(".tmp")
-                    tmp.write_bytes(mp3)
-                    tmp.replace(files[i])
+                    _write_bytes_atomic(files[i], mp3)
             existing = [f for f in files if f.exists()]
         except Exception as e:
             log.warning("ack gen failed: %s", e)
@@ -547,15 +672,16 @@ def _ai_hist(conv_id: str, system_prompt: str) -> List[Dict[str, str]]:
 async def _ai_request(msgs: List[Dict[str, str]], base_url: str, api_key: str, model: str,
                       temperature: float = 0.7, max_tokens: int = 1024, timeout_s: float = 12.0) -> str:
     endpoint = _norm_chat_url(base_url)
-    async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_s, connect=4.0)) as c:
-        resp = await c.post(
-            endpoint,
-            headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
-            json={"model": model, "messages": msgs, "temperature": temperature, "max_tokens": max_tokens},
-        )
-        if resp.status_code != 200:
-            raise RuntimeError(f"ai http {resp.status_code}: {resp.text[:160]}")
-        content = ((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content", "")
+    c = get_http_client()
+    resp = await c.post(
+        endpoint,
+        headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+        json={"model": model, "messages": msgs, "temperature": temperature, "max_tokens": max_tokens},
+        timeout=httpx.Timeout(timeout_s, connect=4.0),
+    )
+    if resp.status_code != 200:
+        raise RuntimeError(f"ai http {resp.status_code}: {resp.text[:160]}")
+    content = ((resp.json().get("choices") or [{}])[0].get("message") or {}).get("content", "")
     if not str(content).strip():
         raise RuntimeError("empty ai reply")
     return str(content).strip()
@@ -661,59 +787,103 @@ def _drain_sentences(buf: str, min_len: int = 6, early: bool = False):
     return out, buf[pos:].strip()
 
 
+def _trim_hist(hist: List[Dict[str, str]], rounds: int) -> None:
+    keep = max(0, rounds) * 2
+    if keep == 0:
+        del hist[1:]
+    elif len(hist) > 1 + keep:
+        del hist[1:len(hist) - keep]
+
+
 async def _ai_chat_stream(text: str, conv_id: str, cfg: Dict[str, Any]):
     hist = _ai_hist(conv_id, cfg.get("ai_prompt") or "")
-    hist.append({"role": "user", "content": text})
     rounds = int(cfg.get("chat_rounds", 5))
-    msgs = hist if len(hist) <= 2 else hist[:1] + hist[-(rounds * 2):]
+    msgs = list(hist if len(hist) <= 2 else hist[:1] + hist[-(rounds * 2):])
+    msgs.append({"role": "user", "content": text})
     temp = float(cfg.get("ai_temperature", 0.7))
     max_tok = int(cfg.get("ai_max_tokens", 1024))
+
+    attempts: List[tuple] = []
     keys = split_tokens(cfg.get("ai_api_key"))
+    for k in keys:
+        attempts.append((cfg["ai_base_url"], k, cfg["ai_model"], 17.0))
+    if cfg.get("ai_backup_enabled"):
+        bk_base = cfg.get("ai_backup_base_url") or cfg.get("ai_base_url")
+        bk_keys = split_tokens(cfg.get("ai_backup_api_key")) or keys
+        bk_model = cfg.get("ai_backup_model") or cfg.get("ai_model")
+        if bk_base and bk_keys and bk_model:
+            for k in bk_keys:
+                attempts.append((bk_base, k, bk_model, 12.0))
+
     produced: List[str] = []
-    try:
-        async with httpx.AsyncClient(timeout=httpx.Timeout(17.0, connect=4.0)) as c:
+    last_err: Optional[Exception] = None
+    c = get_http_client()
+    for base_u, key, model, t_out in attempts:
+        try:
             async with c.stream(
-                "POST", _norm_chat_url(cfg["ai_base_url"]),
-                headers={"Authorization": f"Bearer {keys[0]}", "Content-Type": "application/json"},
-                json={"model": cfg["ai_model"], "messages": msgs,
+                "POST", _norm_chat_url(base_u),
+                headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"},
+                json={"model": model, "messages": msgs,
                       "temperature": temp, "max_tokens": max_tok, "stream": True},
+                timeout=httpx.Timeout(t_out, connect=4.0),
             ) as resp:
-                if resp.status_code != 200:
-                    raise RuntimeError(f"ai http {resp.status_code}")
-                buf = ""
-                first_out = False
-                async for line in resp.aiter_lines():
-                    if not line.startswith("data:"):
-                        continue
-                    pl = line[5:].strip()
-                    if pl == "[DONE]":
-                        break
-                    try:
-                        obj = json.loads(pl)
-                    except ValueError:
-                        continue
-                    delta = ((obj.get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
-                    if not delta:
-                        continue
-                    buf += delta
-                    if first_out or not buf.lstrip().startswith("[CMD:"):
-                        clean_buf = re.sub(r"[*#`>]+", "", buf)
-                        sents, buf = _drain_sentences(clean_buf, early=not first_out)
-                        for s in sents:
-                            first_out = True
-                            produced.append(s)
-                            yield s
-                tail = re.sub(r"[*#`>]+", "", buf).strip()
-                if tail:
-                    produced.append(tail)
-                    yield tail
-        hist.append({"role": "assistant", "content": "".join(produced)})
-    except Exception:
-        if produced:
-            hist.append({"role": "assistant", "content": "".join(produced)})
-            return
-        hist.pop()
-        raise
+                    if resp.status_code != 200:
+                        raise RuntimeError(f"ai http {resp.status_code}")
+                    buf = ""
+                    first_out = False
+                    cmd_gate_open = False
+                    async for line in resp.aiter_lines():
+                        if not line.startswith("data:"):
+                            continue
+                        pl = line[5:].strip()
+                        if pl == "[DONE]":
+                            break
+                        try:
+                            obj = json.loads(pl)
+                        except ValueError:
+                            continue
+                        delta = ((obj.get("choices") or [{}])[0].get("delta") or {}).get("content") or ""
+                        if not delta:
+                            continue
+                        buf += delta
+                        if not first_out and not cmd_gate_open:
+                            ls = buf.lstrip()
+                            if ls.startswith("["):
+                                end_b = ls.find("]")
+                                if end_b >= 0:
+                                    cmd_gate_open = True
+                                elif len(ls) < 96:
+                                    continue
+                                else:
+                                    cmd_gate_open = True
+                            else:
+                                cmd_gate_open = True
+                        if first_out or cmd_gate_open:
+                            clean_buf = re.sub(r"[*#`>]+", "", buf)
+                            sents, buf = _drain_sentences(clean_buf, early=not first_out)
+                            for s in sents:
+                                if "[CMD:" in s:
+                                    continue
+                                first_out = True
+                                produced.append(s)
+                                yield s
+                    tail = re.sub(r"[*#`>]+", "", buf).strip()
+                    if tail and "[CMD:" not in tail:
+                        produced.append(tail)
+                        yield tail
+            if produced:
+                hist.append({"role": "user", "content": text})
+                hist.append({"role": "assistant", "content": "".join(produced)})
+                _trim_hist(hist, rounds)
+                return
+        except Exception as e:
+            last_err = e
+            if produced:
+                hist.append({"role": "user", "content": text})
+                hist.append({"role": "assistant", "content": "".join(produced)})
+                _trim_hist(hist, rounds)
+                return
+    raise last_err or RuntimeError("ai stream failed")
 
 
 @app.post("/nlu_stream")
@@ -742,37 +912,73 @@ async def nlu_stream(text: str, request: Request):
                 return
 
             tts_chain = cfg.get("tts_chain") or ["edge"]
+            _sweep_tts_streams()
             if tts_chain[0] == "edge":
                 pipe_q = asyncio.Queue(maxsize=512)
                 pipe_id = secrets.token_urlsafe(16)
-                _TTS_STREAMS[pipe_id] = {"q": pipe_q, "task": None, "ts": time.monotonic()}
+                _TTS_STREAMS[pipe_id] = {"q": pipe_q, "task": None, "ts": time.monotonic(), "media_type": "audio/mpeg", "engine": "edge"}
                 yield await ev("tts", {"id": pipe_id})
 
             edge_voice = primary_voice_for_tts("edge", cfg)
-            sentences = 0
-            try:
-                async for s in _ai_chat_stream(text, conv_id, cfg):
-                    sentences += 1
-                    yield await ev("sentence", {"text": s})
-                    if pipe_q is not None:
-                        ckey = tts_cache_key("edge", edge_voice, s)
-                        cached = tts_cache_get(ckey)
-                        if cached is not None:
-                            await pipe_q.put(cached)
-                        else:
+            sent_q: Optional[asyncio.Queue] = None
+            tts_task: Optional[asyncio.Task] = None
+            if pipe_q is not None:
+                sent_q = asyncio.Queue(maxsize=64)
+
+                async def _tts_consumer() -> None:
+                    assert sent_q is not None and pipe_q is not None
+                    try:
+                        while True:
+                            sent = await sent_q.get()
+                            if sent is None:
+                                break
+                            ckey = tts_cache_key("edge", edge_voice, sent)
+                            cached = tts_cache_get(ckey)
+                            if cached is not None:
+                                await pipe_q.put(cached)
+                                continue
                             buf = bytearray()
                             try:
-                                async for ch in edge_tts_chunks(s, edge_voice):
+                                async for ch in edge_tts_chunks(sent, edge_voice):
                                     await pipe_q.put(ch)
                                     buf += ch
                                 if len(buf) >= 64:
                                     tts_cache_put(ckey, bytes(buf))
                             except Exception:
                                 pass
+                    finally:
+                        try:
+                            pipe_q.put_nowait(None)
+                        except Exception:
+                            pass
+
+                tts_task = asyncio.create_task(_tts_consumer())
+                if pipe_id in _TTS_STREAMS:
+                    _TTS_STREAMS[pipe_id]["task"] = tts_task
+
+            sentences = 0
+            try:
+                async for s in _ai_chat_stream(text, conv_id, cfg):
+                    sentences += 1
+                    yield await ev("sentence", {"text": s})
+                    if sent_q is not None:
+                        await sent_q.put(s)
             except Exception:
-                res = await _nlu_process(text, cfg, conv_id=conv_id, has_ha=has_ha, has_weather=has_weather)
-                yield await ev("result", res)
+                if sentences == 0:
+                    if tts_task is not None:
+                        tts_task.cancel()
+                    res = await _nlu_process(text, cfg, conv_id=conv_id, has_ha=has_ha, has_weather=has_weather)
+                    yield await ev("result", res)
+                else:
+                    yield await ev("done", {"source": "ai", "conversation_id": conv_id, "partial": True})
                 return
+            finally:
+                if sent_q is not None:
+                    try:
+                        sent_q.put_nowait(None)
+                    except Exception:
+                        if tts_task is not None:
+                            tts_task.cancel()
             if sentences:
                 yield await ev("done", {"source": "ai", "conversation_id": conv_id})
                 return
@@ -781,7 +987,7 @@ async def nlu_stream(text: str, request: Request):
             log.warning("nlu_stream error: %s", e)
             yield await ev("result", {"type": "none", "stream_error": 1})
         finally:
-            if pipe_q is not None:
+            if pipe_q is not None and tts_task is None:
                 try:
                     pipe_q.put_nowait(None)
                 except Exception:
@@ -798,11 +1004,16 @@ async def health():
     ack_texts = cfg.get("ack_texts") or ["我在"]
     ack_n = sum(1 for i in range(len(ack_texts)) if _ack_file(i).exists())
     ws_st = web_session_status()
+    try:
+        import opuslib  # noqa: F401
+        ime_ok = True
+    except Exception:
+        ime_ok = False
     return {
         "ok": True,
         "config_managed": True,
         "doubao_asr": bool(pair_doubao_creds(cfg, for_tts=False)),
-        "doubao_ime_asr": True,
+        "doubao_ime_asr": ime_ok and ("doubao_ime" in (cfg.get("asr_chain") or [])),
         "doubao_web_asr": bool(ws_st["logged"]),
         "doubao_web_logged": bool(ws_st["logged"]),
         "doubao_web_nickname": ws_st["nickname"],

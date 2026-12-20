@@ -142,6 +142,9 @@ public final class ConfigAgent {
         DEFAULTS.put("music.netease.cookie", "");
         DEFAULTS.put("music.qq.cookie", "");
         DEFAULTS.put("music.kuwo.cookie", "");
+        DEFAULTS.put("music.kugou.cookie", "");
+        DEFAULTS.put("music.soda.cookie", "");
+        DEFAULTS.put("music.bilibili.cookie", "");
         /* 登录态展示用（直登 / Docker 多容器 / 聚合 API 扫码成功后回填） */
         DEFAULTS.put("auth.netease.nick", "");
         DEFAULTS.put("auth.netease.uid", "");
@@ -200,6 +203,8 @@ public final class ConfigAgent {
         DEFAULTS.put("weather.kid", "");
         DEFAULTS.put("weather.projectId", "");
         DEFAULTS.put("weather.iss", "");
+        DEFAULTS.put("weather.privateKey", "");
+        DEFAULTS.put("weather.privateKeyPath", "");
         /* 默认地点：语音问「明天天气」且没带城市名时用（老汪 qw_city） */
         DEFAULTS.put("weather.city", "");
 
@@ -436,13 +441,14 @@ public final class ConfigAgent {
             if (err != null) return err;
             save(next);
         }
-        syncToDeviceAsync();
+        if (needsDeviceSync(key)) syncToDeviceAsync();
         return null;
     }
 
     /** 批量写：任一 key 非法则整体不落盘（要么全成功要么全不动） */
     public static String setAll(JSONObject values) {
         if (values == null) return "E_BAD_ARG";
+        boolean needSync = false;
         synchronized (LOCK) {
             // 1) 先全部校验，不碰存储
             java.util.List<String> keys = new java.util.ArrayList<String>();
@@ -451,6 +457,7 @@ public final class ConfigAgent {
                 String k = it.next();
                 if (!DEFAULTS.containsKey(k)) return "E_UNKNOWN_KEY:" + k;
                 keys.add(k);
+                if (needsDeviceSync(k)) needSync = true;
             }
             // 2) 备份当前快照，逐项写入内存副本
             JSONObject o = load();
@@ -468,7 +475,7 @@ public final class ConfigAgent {
             // 3) 一次性落盘
             save(next);
         }
-        syncToDeviceAsync();
+        if (needSync) syncToDeviceAsync();
         return null;
     }
 
@@ -508,7 +515,10 @@ public final class ConfigAgent {
             v = value;
         } else {
             String s = value == null ? "" : String.valueOf(value);
-            if (s.length() > 2000) return "E_TOO_LONG";
+            int maxLen = (key.endsWith(".cookie") || "music.agg.token".equals(key))
+                    ? 16384
+                    : ("weather.privateKey".equals(key) ? 4096 : 2000);
+            if (s.length() > maxLen) return "E_TOO_LONG";
             v = s;
         }
         try { target.put(key, v); } catch (Throwable t) { return "E_BAD_ARG"; }
@@ -749,6 +759,7 @@ public final class ConfigAgent {
         J.put(w, "qw_kid", wOn ? s.optString("weather.kid", "") : "");
         J.put(w, "qw_project_id", wOn ? s.optString("weather.projectId", "") : "");
         J.put(w, "qw_iss", wOn ? s.optString("weather.iss", "") : "");
+        J.put(w, "qw_private_key_path", wOn ? s.optString("weather.privateKeyPath", "") : "");
 
         // 音源（device 直登模式自动指向 EchoHub 本机回环 /direct/* 代理）
         boolean neOn = s.optBoolean("music.netease.enabled", false);
@@ -837,21 +848,46 @@ public final class ConfigAgent {
         return sb.toString();
     }
 
+    private static final java.util.concurrent.ScheduledExecutorService SYNC_EXEC =
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(new java.util.concurrent.ThreadFactory() {
+                @Override
+                public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "hub-webcfg-sync");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+    private static final Object SYNC_LOCK = new Object();
+    private static java.util.concurrent.ScheduledFuture<?> pendingSync;
+
+    /** 仅当变更键会影响 device 侧 WebConfig 时才触发同步，避免高频 UI 配置产生无效 IPC */
+    private static boolean needsDeviceSync(String key) {
+        if (key == null || key.isEmpty()) return true;
+        return key.startsWith("ai.") || key.startsWith("ha.") || key.startsWith("weather.")
+                || key.startsWith("music.") || key.startsWith("gw.") || key.startsWith("voice.")
+                || key.startsWith("book.") || key.startsWith("fm.") || key.startsWith("device.")
+                || "alarm.volume".equals(key) || "light.night.enabled".equals(key);
+    }
+
     public static JSONObject syncToDeviceNow() {
         return DevProxy.forward("dev.webcfg.set", toWebCfgPayload());
     }
 
+    /** 防抖合并（200ms 窗口），避免连续滑块/批量切换并发乱序写 /webcfg */
     public static void syncToDeviceAsync() {
-        Thread t = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                try {
-                    syncToDeviceNow();
-                } catch (Throwable ignore) { }
+        synchronized (SYNC_LOCK) {
+            if (pendingSync != null) {
+                pendingSync.cancel(false);
             }
-        }, "hub-webcfg-sync");
-        t.setDaemon(true);
-        t.start();
+            pendingSync = SYNC_EXEC.schedule(new Runnable() {
+                @Override
+                public void run() {
+                    try {
+                        syncToDeviceNow();
+                    } catch (Throwable ignore) { }
+                }
+            }, 200L, java.util.concurrent.TimeUnit.MILLISECONDS);
+        }
     }
 
     /** Hub 启动后异步重试同步到 device（18080 进程可能比 8080 晚起几秒） */

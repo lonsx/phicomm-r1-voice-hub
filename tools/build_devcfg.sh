@@ -80,7 +80,13 @@ mkdir -p dist/devcfg
 #   起因：改了 DevCfgServer / 新增 VoiceBridge 后，构建"成功"但包里
 #   还是旧的 dex（gradle 静默没重编），装到机器上表现为路由 404。
 #   把这件事变成硬失败，别让它再靠肉眼发现。
-OUT_APK="releases/Unisound_MOD_v30.apk"
+DEVCFG_VER="$(grep -E '^devcfgVersion=' version.properties 2>/dev/null | cut -d= -f2 || true)"
+if [ -z "$DEVCFG_VER" ]; then
+    OUT_APK="$(ls -1 releases/Unisound_MOD_v*.apk 2>/dev/null | sort -V | tail -n 1 || true)"
+    [ -z "$OUT_APK" ] && OUT_APK="releases/Unisound_MOD_v32.apk"
+else
+    OUT_APK="releases/Unisound_MOD_v${DEVCFG_VER}.apk"
+fi
 mkdir -p releases
 python3 tools/janus_pack_v2.py --dex "$FRONT" --apk "$ORIG_APK" \
     --require-class com.r1.devcfg.DevCfgServer \

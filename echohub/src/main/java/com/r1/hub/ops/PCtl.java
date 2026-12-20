@@ -249,10 +249,12 @@ public final class PCtl {
     public static boolean pause() {
         Object p = player();
         if (p == null) return false;
-        userPaused = true;
-        pauseEpoch++;
         boolean ok = Ref.callBool(p, "pause");
-        if (ok) LightAgent.onPlaybackStateHint(false);
+        if (ok) {
+            userPaused = true;
+            pauseEpoch++;
+            LightAgent.onPlaybackStateHint(false);
+        }
         return ok;
     }
 
@@ -260,10 +262,12 @@ public final class PCtl {
     public static boolean resume() {
         Object p = player();
         if (p == null) return false;
+        boolean prevPaused = userPaused;
         userPaused = false;
         MiPlay.disconnectActiveCast();
         boolean ok = resumePlayer(p, easyPlayer());
         if (ok) LightAgent.syncPlaybackAsync();
+        else userPaused = prevPaused;
         return ok;
     }
 
@@ -290,10 +294,12 @@ public final class PCtl {
     public static boolean stop() {
         Object p = player();
         if (p == null) return false;
-        userPaused = false;
-        pauseEpoch++;
         boolean ok = Ref.callBool(p, "stop");
-        if (ok) LightAgent.onPlaybackStateHint(false);
+        if (ok) {
+            userPaused = false;
+            pauseEpoch++;
+            LightAgent.onPlaybackStateHint(false);
+        }
         return ok;
     }
 
@@ -572,11 +578,13 @@ public final class PCtl {
         }
 
         java.util.ArrayList<Object> songs = new java.util.ArrayList<Object>();
+        int mappedStart = 0;
         for (int i = 0; i < queue.length(); i++) {
             JSONObject o = queue.optJSONObject(i);
             if (o == null) continue;
             String url = o.optString("url", "");
             if (url.length() == 0) continue;
+            if (i == startIndex) mappedStart = songs.size();
             Object s = newSong(songCls, o.optString("title", ""), url,
                     o.optString("artist", ""), o.optString("album", ""),
                     o.optString("id", o.optString("itemId", "")),
@@ -586,7 +594,7 @@ public final class PCtl {
         if (songs.isEmpty()) return false;
 
         Ref.call(req, "setItemList", songs);
-        Ref.call(req, "setIndex", Integer.valueOf(Math.max(0, Math.min(startIndex, songs.size() - 1))));
+        Ref.call(req, "setIndex", Integer.valueOf(Math.max(0, Math.min(mappedStart, songs.size() - 1))));
         return dispatchPlayReq(p, req, true);
     }
 
@@ -671,7 +679,7 @@ public final class PCtl {
             if (old == null) continue;
             Object copy = newSong(songCls, str(Ref.call(old, "getTitle")), str(Ref.call(old, "getUrl")),
                     str(Ref.call(old, "getArtist")), str(Ref.call(old, "getAlbum")),
-                    str(Ref.call(old, "getItemId")), "");
+                    str(Ref.call(old, "getItemId")), str(Ref.call(old, "getAlbumUrl")));
             if (copy != null) out.add(copy);
         }
         return out;

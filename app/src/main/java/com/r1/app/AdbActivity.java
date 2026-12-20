@@ -591,7 +591,7 @@ public class AdbActivity extends Activity {
             ui.post(() -> {
                 list.removeAllViews();
                 java.util.regex.Pattern lsPat = java.util.regex.Pattern.compile(
-                        "^([dl\\-cbps][rwxstST\\-]{9})\\s+\\S+\\s+\\S+(?:\\s+(\\d+))?\\s+\\d{4}-\\d{2}-\\d{2}\\s+\\d{2}:\\d{2}\\s+(.+)$");
+                        "^([dl\\-cbps][rwxstST\\-]{9})\\s+(?:\\d+\\s+)?\\S+\\s+\\S+(?:\\s+(\\d+|\\d+,\\s*\\d+))?\\s+(?:\\d{4}-\\d{2}-\\d{2}|[A-Z][a-z]{2}\\s+\\d{1,2})\\s+[\\d:]{4,5}\\s+(.+)$");
                 String[] items = r.out.split("\n");
                 int n = 0;
                 for (String it : items) {
@@ -652,7 +652,7 @@ public class AdbActivity extends Activity {
     }
 
     private static String shellQuote(String s) {
-        return "'" + s.replace("'", "") + "'";
+        return "'" + (s == null ? "" : s.replace("'", "'\\''")) + "'";
     }
 
     // ==================== 标签页 3：应用管理 ====================
@@ -694,11 +694,14 @@ public class AdbActivity extends Activity {
         final Button third = Ui.button(this, "第三方", "-3".equals(curAppsFlag));
         final Button sys = Ui.button(this, "系统", "-s".equals(curAppsFlag));
         final Button all = Ui.button(this, "全部", "".equals(curAppsFlag));
-        LinearLayout.LayoutParams fLp = new LinearLayout.LayoutParams(0,
+        LinearLayout.LayoutParams fLp1 = new LinearLayout.LayoutParams(0,
                 ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        fLp.rightMargin = Ui.dp(this, 6);
-        filters.addView(third, fLp);
-        filters.addView(sys, fLp);
+        fLp1.rightMargin = Ui.dp(this, 6);
+        LinearLayout.LayoutParams fLp2 = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        fLp2.rightMargin = Ui.dp(this, 6);
+        filters.addView(third, fLp1);
+        filters.addView(sys, fLp2);
         filters.addView(all, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         LinearLayout.LayoutParams flLp = Ui.matchWrap();
         flLp.topMargin = Ui.dp(this, 8);
@@ -768,22 +771,26 @@ public class AdbActivity extends Activity {
     }
 
     private void showPackage(final String pkg, final LinearLayout list, final TextView hint, final String flag) {
+        final AdbShell client = adb;
+        if (client == null) return;
         new Thread(() -> {
-            AdbShell.Result info = adb.exec("dumpsys package " + pkg
+            AdbShell.Result info = client.exec("dumpsys package " + shellQuote(pkg)
                     + " | grep -E 'versionName|versionCode|codePath|firstInstallTime|lastUpdateTime|flags='", 15000);
-            AdbShell.Result path = adb.exec(PM_CMD + " path " + pkg, 10000);
+            AdbShell.Result path = client.exec(PM_CMD + " path " + shellQuote(pkg), 10000);
             final String pathOut = path.out.trim();
             final String infoOut = info.out.trim();
             final String text = infoOut + "\n" + pathOut;
-            final boolean isSys = "-s".equals(flag) || infoOut.contains(" SYSTEM ");
+            final boolean isSys = "-s".equals(flag) || infoOut.matches("(?s).*\\bSYSTEM\\b.*");
             final boolean canUninstall = "-3".equals(flag) || pathOut.contains("/data/app/");
             ui.post(() -> {
+                if (isFinishing() || isDestroyed()) return;
                 android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(this)
                         .setTitle(pkg)
                         .setMessage(text)
                         .setPositiveButton("关闭", null)
                         .setNeutralButton("停用应用", (d, w) -> confirmDanger(
-                                "停用 " + pkg, "am force-stop " + pkg, "进程会被杀掉，可能立即重启。"));
+                                "停用 " + pkg, PM_CMD + " disable-user --user 0 " + shellQuote(pkg),
+                                "应用将被停用（不会卸载，数据保留）。"));
                 if (canUninstall) {
                     b.setNegativeButton(isSys ? "卸载更新" : "卸载应用",
                             (d, w) -> confirmUninstall(pkg, !isSys, list, hint, flag));
@@ -1093,10 +1100,15 @@ public class AdbActivity extends Activity {
             return;
         }
         final Uri uri = data.getData();
-        final String fname = queryFileName(uri);
+        final String rawFname = queryFileName(uri);
+        final String fname = rawFname.replaceAll("[/\\\\:*?\"<>|\\r\\n]", "_").replace("..", "_");
         final long fsize = queryFileSize(uri);
         final boolean autoInstall = pendingAutoInstall;
         pendingAutoInstall = false;
+        if (autoInstall && !fname.toLowerCase().endsWith(".apk")) {
+            Toast.makeText(this, "请选择 .apk 安装包文件", Toast.LENGTH_SHORT).show();
+            return;
+        }
         String dir = ("/sdcard".equals(curDir) || curDir.startsWith("/sdcard/")
                 || "/data/local/tmp".equals(curDir)) ? curDir : "/data/local/tmp";
         if (autoInstall) dir = "/data/local/tmp";
@@ -1258,6 +1270,7 @@ public class AdbActivity extends Activity {
     @Override
     protected void onDestroy() {
         super.onDestroy();
+        ui.removeCallbacksAndMessages(null);
         if (adb != null) adb.close();
     }
 }

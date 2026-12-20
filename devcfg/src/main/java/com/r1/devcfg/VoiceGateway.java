@@ -70,9 +70,42 @@ final class VoiceGateway {
     }
 
     private static final ExecutorService EXEC = Executors.newSingleThreadExecutor();
+    /** 快通道执行器：专门运行免唤醒控制与打断指令，不被慢 LLM/TTS 会话阻塞 */
+    private static final ExecutorService CTL_EXEC = Executors.newSingleThreadExecutor();
     private static final ExecutorService ACK_EXEC = Executors.newSingleThreadExecutor();
     private static final ExecutorService TTS_PREP_EXEC = Executors.newFixedThreadPool(2);
+    private static final ExecutorService ABORT_EXEC = Executors.newSingleThreadExecutor();
+    private static final java.util.Set<HttpURLConnection> ACTIVE_CONNS =
+            Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>());
+    private static final Object LOCAL_TTS_WAIT_LOCK = new Object();
+    private static final AtomicInteger LOCAL_TTS_DONE_SEQ = new AtomicInteger(0);
+    private static final Object MP3_WAIT_LOCK = new Object();
+    private static final int SILENT_RMS_THRESHOLD = 45;
     private static volatile Handler mainHandler;
+
+    static void notifyLocalTtsFinished() {
+        LOCAL_TTS_DONE_SEQ.incrementAndGet();
+        synchronized (LOCAL_TTS_WAIT_LOCK) {
+            LOCAL_TTS_WAIT_LOCK.notifyAll();
+        }
+    }
+
+    static void abortActiveConnections() {
+        synchronized (MP3_WAIT_LOCK) {
+            MP3_WAIT_LOCK.notifyAll();
+        }
+        if (ACTIVE_CONNS.isEmpty()) return;
+        final List<HttpURLConnection> snapshot = new ArrayList<HttpURLConnection>(ACTIVE_CONNS);
+        ACTIVE_CONNS.clear();
+        ABORT_EXEC.submit(new Runnable() {
+            @Override
+            public void run() {
+                for (int i = 0; i < snapshot.size(); i++) {
+                    try { snapshot.get(i).disconnect(); } catch (Throwable ignore) { }
+                }
+            }
+        });
+    }
     private static final AtomicBoolean SESSION_BUSY = new AtomicBoolean(false);
     private static final AtomicInteger SPEECH_GEN = new AtomicInteger(0);
     private static final Pattern P_LLM_CMD_INLINE = Pattern.compile("\\[CMD:[^\\]]*\\]");
@@ -682,7 +715,16 @@ final class VoiceGateway {
                 if (light != null) lastLight = light;
                 L.i("[wake-free] 免唤醒指令命中: [" + wakeText + "] route=" + dec.route + " action=" + dec.action);
                 final IntentRouter.Decision fDec = dec;
-                EXEC.submit(new Runnable() {
+                // 打断语义的免唤醒指令立即递增代次并中止在途 HTTP 流，随后走快通道 CTL_EXEC
+                if (dec.route == IntentRouter.Route.LOCAL_ACTION
+                        && ("pause".equals(dec.action) || "stop".equals(dec.action)
+                        || "exit_chat".equals(dec.action) || "sleep".equals(dec.action)
+                        || "next".equals(dec.action) || "prev".equals(dec.action))) {
+                    SPEECH_GEN.incrementAndGet();
+                    abortActiveConnections();
+                    notifyLocalTtsFinished();
+                }
+                CTL_EXEC.submit(new Runnable() {
                     @Override
                     public void run() {
                         try {
@@ -760,6 +802,8 @@ final class VoiceGateway {
         }
 
         SPEECH_GEN.incrementAndGet();
+        abortActiveConnections();
+        notifyLocalTtsFinished();
         abortLiveAsrSessions();
         applyRecordingFlag(true);
         sessionStartMs = now;
@@ -795,6 +839,7 @@ final class VoiceGateway {
                 }
             }, 300L);
         } else {
+            final int ackGen = SPEECH_GEN.get();
             ACK_EXEC.submit(new Runnable() {
                 @Override
                 public void run() {
@@ -802,7 +847,7 @@ final class VoiceGateway {
                     postMain(new Runnable() {
                         @Override
                         public void run() {
-                            enterAsrSafe(ctx);
+                            if (SPEECH_GEN.get() == ackGen) enterAsrSafe(ctx);
                         }
                     }, 0L);
                 }
@@ -1087,10 +1132,12 @@ final class VoiceGateway {
     /** 原厂云知声报错/超时时，若用户配置了除 unisound 外的备选 ASR（如 sf_direct/gateway_sf/xf），用同轮录音走备选 ASR 链路 */
     static boolean onFactoryAsrErrorFallback(final Object ctx, final Object light, final Object appCtx) {
         ensurePrefsLoaded(appCtx);
-        if (!gwEnabled || !isPrimaryUnisound() || !hasNonUnisoundAsr() || factoryUtteranceHandled) {
-            return false;
+        synchronized (VoiceGateway.class) {
+            if (!gwEnabled || !isPrimaryUnisound() || !hasNonUnisoundAsr() || factoryUtteranceHandled) {
+                return false;
+            }
+            factoryUtteranceHandled = true;
         }
-        factoryUtteranceHandled = true;
         cancelPendingLocalAsr();
         final Object fCtx = ctx != null ? ctx : lastCtx;
         final Object fLight = resolveLight(light, fCtx);
@@ -1110,8 +1157,19 @@ final class VoiceGateway {
 
     private static void deleteLatestRecordingQuiet() {
         try {
-            byte[] drop = findLatestRecording();
-            if (drop != null) deleteLastRecording();
+            deleteLastRecording();
+            File dir = new File(Environment.getExternalStorageDirectory(), "unisound/record/asr");
+            File[] fs = dir.listFiles();
+            if (fs == null || fs.length == 0) return;
+            File latest = null;
+            for (int i = 0; i < fs.length; i++) {
+                File f = fs[i];
+                if (!f.isFile() || !f.getName().endsWith(".pcm")) continue;
+                if (latest == null || f.lastModified() > latest.lastModified()) latest = f;
+            }
+            if (latest != null) {
+                try { latest.delete(); } catch (Throwable ignore) { }
+            }
         } catch (Throwable ignore) { }
     }
 
@@ -1213,8 +1271,15 @@ final class VoiceGateway {
             }
         }
 
-        byte[] pcm = findLatestRecording();
-        deleteLastRecording();
+        boolean liveHit = !streamedText.isEmpty() && streamedMono != null;
+        byte[] pcm = null;
+        if (liveHit) {
+            // 流式 ASR 已命中且已持有单声道 PCM，跳过整文件读盘与 WAV 打包，仅异步清理最新录音文件
+            deleteLatestRecordingQuiet();
+        } else {
+            pcm = findLatestRecording();
+            deleteLastRecording();
+        }
 
         long durMs = (asrRecordStopMs > asrRecordStartMs && asrRecordStartMs > 0L)
                 ? (asrRecordStopMs - asrRecordStartMs) : 0L;
@@ -1234,7 +1299,6 @@ final class VoiceGateway {
             restoreWakeup(ctx, light);
             return;
         }
-        byte[] wav = wavBytes(mono, SAMPLE_RATE);
         int chEst = (pcm != null && mono.length > 0) ? Math.max(1, Math.round((float) pcm.length / (float) mono.length)) : 1;
         int rms = calcPcmRms(mono);
         L.i("[asr] 采集音频 dur=" + durMs + "ms ch=" + chEst
@@ -1243,8 +1307,15 @@ final class VoiceGateway {
         String[] statusOut = new String[]{""};
         String text = streamedText;
         if (text.isEmpty()) {
-            text = transcribeByAsrChain(appCtx, wav, mono, startIdx, statusOut,
-                    liveDoubaoTried, liveDoubaoErr, liveXunfeiTried);
+            if (startIdx == 0 && rms < SILENT_RMS_THRESHOLD) {
+                // 极低能量纯静音剪枝：跳过主备 ASR 全链空转超时
+                L.i("[asr] 纯静音能量剪枝 rms=" + rms + " (<" + SILENT_RMS_THRESHOLD + ")");
+                statusOut[0] = "no_speech";
+            } else {
+                byte[] wav = wavBytes(mono, SAMPLE_RATE);
+                text = transcribeByAsrChain(appCtx, wav, mono, startIdx, statusOut,
+                        liveDoubaoTried, liveDoubaoErr, liveXunfeiTried);
+            }
         } else {
             L.i("[asr] " + liveEngine + " 流式实时识别命中");
         }
@@ -1281,7 +1352,10 @@ final class VoiceGateway {
                 boolean[] gwNoSpeech = new boolean[]{false};
                 String t = transcribeViaGatewayChain(appCtx, wav, gwNoSpeech);
                 if (!t.isEmpty()) return t;
-                if (gwNoSpeech[0]) sawNoSpeech = true;
+                if (gwNoSpeech[0]) {
+                    sawNoSpeech = true;
+                    break; // 网关明确判定无人说话，剪枝退出避免后续主备级联空转
+                }
             } else if ("doubao".equals(p)) {
                 List<String[]> creds = splitDoubaoCredentials(doubaoAppId, doubaoToken);
                 List<String> resources = splitMulti(doubaoAsrResource);
@@ -1307,6 +1381,8 @@ final class VoiceGateway {
                                 return t;
                             }
                             sawNoSpeech = true;
+                            if (statusOut != null && statusOut.length > 0) statusOut[0] = "no_speech";
+                            return "";
                         } catch (Throwable t) {
                             L.w("[asr] doubao 识别失败 credIdx=" + ci + " res=" + res + ": " + t.getMessage());
                         }
@@ -1325,6 +1401,8 @@ final class VoiceGateway {
                                 return t;
                             }
                             sawNoSpeech = true;
+                            if (statusOut != null && statusOut.length > 0) statusOut[0] = "no_speech";
+                            return "";
                         } catch (Throwable t) {
                             L.w("[asr] sf_direct 失败 keyIdx=" + ki + " model=" + models.get(mi) + ": " + t.getMessage());
                         }
@@ -1342,6 +1420,8 @@ final class VoiceGateway {
                             return t;
                         }
                         sawNoSpeech = true;
+                        if (statusOut != null && statusOut.length > 0) statusOut[0] = "no_speech";
+                        return "";
                     } catch (Throwable t) {
                         L.w("[asr] 讯飞直连识别失败 credIdx=" + ci + ": " + t.getMessage());
                     }
@@ -1421,16 +1501,23 @@ final class VoiceGateway {
             else if ("action".equals(type)) route = IntentRouter.Route.LOCAL_ACTION;
             else route = IntentRouter.Route.REPLY;
         }
-        return new IntentRouter.Decision(route, action, query.isEmpty() ? nz(fallbackText) : query, reply, args, cont);
+        String finalQuery = (route == IntentRouter.Route.MUSIC) ? query : (query.isEmpty() ? nz(fallbackText) : query);
+        return new IntentRouter.Decision(route, action, finalQuery, reply, args, cont);
     }
 
     private static boolean handleGatewayNlu(Object appCtx, Object ctx, Object light, String text) {
         List<String> urls = splitMulti(gwUrl);
         if (urls.isEmpty()) return false;
+        int gen = SPEECH_GEN.get();
         for (int i = 0; i < urls.size(); i++) {
             String base = urls.get(i);
             String proto = detectGatewayProtocol(base);
             if ("openai".equals(proto)) continue;
+            // 优先走端到端流式 /nlu_stream + /tts_stream（网关 404/405 时自动回退阻塞 /nlu）
+            int streamRc = tryHandleGatewayNluStream(appCtx, ctx, light, base, text, gen);
+            if (streamRc > 0) return true;
+            if (streamRc == 0) continue; // 明确判定未命中/可尝试下一网关
+            if (SPEECH_GEN.get() != gen) return true;
             try {
                 Map<String, String> hdr = new LinkedHashMap<String, String>();
                 hdr.put("X-Client", "r1-speaker");
@@ -1440,56 +1527,274 @@ final class VoiceGateway {
                 String u = base + "/nlu?text=" + URLEncoder.encode(text, "UTF-8");
                 byte[] raw = httpRequestBytes("POST", u, hdr, new byte[0], 22000);
                 JSONObject obj = new JSONObject(new String(raw, "UTF-8"));
-                String nextConv = nz(obj.optString("conversation_id", ""));
-                if (!nextConv.isEmpty()) convId = nextConv;
-
-                IntentRouter.Decision dec = decisionFromGatewayJson(obj, text);
-                if (dec == null || dec.route == IntentRouter.Route.FALLBACK) continue;
-
-                if (dec.route == IntentRouter.Route.WEATHER) {
-                    if (handleQWeather(appCtx, ctx, light, dec)) return true;
-                    playTtsSync(appCtx, "暂时无法获取实时天气，请检查网络连接");
-                    restoreWakeup(ctx, light);
-                    return true;
-                }
-                if (dec.route == IntentRouter.Route.HOME_ASSISTANT) {
-                    if (hasHaConfigured(appCtx) && handleDirectHomeAssistant(appCtx, ctx, light, text)) {
-                        return true;
-                    }
-                    if (!dec.reply.isEmpty()) {
-                        playTtsSync(appCtx, dec.reply);
-                        restoreWakeup(ctx, light);
-                        return true;
-                    }
-                    playTtsSync(appCtx, "智能家居指令执行失败，请检查 Home Assistant 配置");
-                    restoreWakeup(ctx, light);
-                    return true;
-                }
-                if (dec.route == IntentRouter.Route.REPLY) {
-                    String reply = nz(dec.reply);
-                    if (reply.isEmpty()) continue;
-                    IntentRouter.LlmCommandResult lcr = IntentRouter.parseLlmCommand(reply);
-                    if (lcr.command != null && IntentRouter.allowsLlmDeviceCommand(text)) {
-                        executeDecision(appCtx, ctx, light, lcr.command);
-                        return true;
-                    }
-                    playTtsSync(appCtx, lcr.cleanReply.isEmpty() ? reply : lcr.cleanReply);
-                    lastChatAtMs = monotonicMs();
-                    if (chatLeft > 0 && !musicPausedByWakeup) {
-                        chatLeft--;
-                        reenterChat(ctx, light);
-                    } else {
-                        restoreWakeup(ctx, light);
-                    }
-                    return true;
-                }
-                executeDecision(appCtx, ctx, light, dec);
-                return true;
+                if (handleGatewayNluResultJson(appCtx, ctx, light, text, obj)) return true;
             } catch (Throwable t) {
                 L.w("[gw] Docker 网关 /nlu 调用失败 url=" + base + ": " + t.getMessage());
             }
         }
         return false;
+    }
+
+    /**
+     * 调用网关 POST /nlu_stream（SSE）。
+     * @return 1=已处理完成，0=结果为空/FALLBACK可试下一网关，-1=接口不支持或首句前出错需回退 /nlu
+     */
+    private static int tryHandleGatewayNluStream(
+            final Object appCtx, Object ctx, Object light, final String base, String text, final int gen) {
+        HttpURLConnection conn = null;
+        BufferedReader br = null;
+        Thread streamPlayer = null;
+        final AtomicBoolean streamPlayDone = new AtomicBoolean(false);
+        final AtomicBoolean streamPlayOk = new AtomicBoolean(false);
+        final LinkedBlockingQueue<AudioChunkTask> fallbackQueue = new LinkedBlockingQueue<AudioChunkTask>();
+        Thread fallbackConsumer = null;
+        boolean startedOutput = false;
+        StringBuilder fullReply = new StringBuilder();
+        try {
+            String u = base + "/nlu_stream?text=" + URLEncoder.encode(text, "UTF-8");
+            conn = (HttpURLConnection) new URL(u).openConnection();
+            if (conn instanceof javax.net.ssl.HttpsURLConnection) {
+                ((javax.net.ssl.HttpsURLConnection) conn).setSSLSocketFactory(WsClient.tls12Factory());
+            }
+            conn.setConnectTimeout(2500);
+            conn.setReadTimeout(25000);
+            conn.setRequestMethod("POST");
+            conn.setDoOutput(true);
+            conn.setRequestProperty("Accept", "text/event-stream");
+            conn.setRequestProperty("X-Client", "r1-speaker");
+            conn.setRequestProperty("X-Has-Ha", hasHaConfigured(appCtx) ? "1" : "0");
+            conn.setRequestProperty("X-Has-Weather", (hasWeatherConfigured(appCtx) || hasAiConfigured(appCtx) || isGatewayActive()) ? "1" : "0");
+            if (!convId.isEmpty()) conn.setRequestProperty("X-Conversation-Id", convId);
+            ACTIVE_CONNS.add(conn);
+            OutputStream os = conn.getOutputStream();
+            os.close();
+            int code = conn.getResponseCode();
+            if (code == 404 || code == 405) return -1;
+            if (code < 200 || code >= 300) return -1;
+            InputStream is = conn.getInputStream();
+            if (is == null) return -1;
+            br = new BufferedReader(new InputStreamReader(is, "UTF-8"));
+            String curEvent = "";
+            StringBuilder dataBuf = new StringBuilder();
+            String line;
+            boolean hasPipeTts = false;
+            boolean anySentence = false;
+            final List<String> localChain = effectiveTtsChain();
+
+            while ((line = br.readLine()) != null) {
+                if (SPEECH_GEN.get() != gen) break;
+                if (line.isEmpty()) {
+                    if (dataBuf.length() > 0) {
+                        String payload = dataBuf.toString().trim();
+                        dataBuf.setLength(0);
+                        String ev = curEvent;
+                        curEvent = "";
+                        if (!payload.isEmpty()) {
+                            JSONObject obj = new JSONObject(payload);
+                            if ("result".equals(ev)) {
+                                if (obj.optInt("stream_error", 0) == 1 && !startedOutput) return -1;
+                                return handleGatewayNluResultJson(appCtx, ctx, light, text, obj) ? 1 : 0;
+                            } else if ("tts".equals(ev)) {
+                                final String pipeId = nz(obj.optString("id", ""));
+                                if (!pipeId.isEmpty()) {
+                                    hasPipeTts = true;
+                                    startedOutput = true;
+                                    final String streamUrl = base + "/tts_stream?id=" + URLEncoder.encode(pipeId, "UTF-8");
+                                    streamPlayer = new Thread(new Runnable() {
+                                        @Override
+                                        public void run() {
+                                            boolean ok = playStreamUrl(streamUrl, gen);
+                                            streamPlayOk.set(ok);
+                                            streamPlayDone.set(true);
+                                        }
+                                    }, "gw-tts-stream");
+                                    streamPlayer.setDaemon(true);
+                                    streamPlayer.start();
+                                }
+                            } else if ("sentence".equals(ev)) {
+                                String s = nz(obj.optString("text", ""));
+                                if (!s.isEmpty()) {
+                                    anySentence = true;
+                                    startedOutput = true;
+                                    fullReply.append(s);
+                                    if (!hasPipeTts) {
+                                        if (fallbackConsumer == null) {
+                                            fallbackConsumer = startFallbackAudioConsumer(appCtx, fallbackQueue, gen);
+                                        }
+                                        enqueueSpeechChunk(fallbackQueue, appCtx, s, gen);
+                                    }
+                                }
+                            } else if ("done".equals(ev)) {
+                                String nextConv = nz(obj.optString("conversation_id", ""));
+                                if (!nextConv.isEmpty()) convId = nextConv;
+                                break;
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if (line.startsWith("event:")) {
+                    curEvent = line.substring(6).trim();
+                } else if (line.startsWith("data:")) {
+                    if (dataBuf.length() > 0) dataBuf.append('\n');
+                    dataBuf.append(line.substring(5).trim());
+                }
+            }
+            if (!anySentence && !startedOutput) {
+                return SPEECH_GEN.get() != gen ? 1 : -1;
+            }
+            if (fallbackConsumer != null) {
+                fallbackQueue.offer(new AudioChunkTask(true, "", null, null, false));
+                try { fallbackConsumer.join(35000L); } catch (InterruptedException ignore) { }
+            }
+            if (streamPlayer != null) {
+                long waitEnd = System.currentTimeMillis() + 60000L;
+                while (!streamPlayDone.get() && SPEECH_GEN.get() == gen && System.currentTimeMillis() < waitEnd) {
+                    sleep(80);
+                }
+                if (SPEECH_GEN.get() == gen && !streamPlayOk.get() && fullReply.length() > 0) {
+                    // 若 MediaPlayer 直连流式失败，兜底本地/主链播报文本
+                    playTtsChain(appCtx, fullReply.toString(), localChain, 0, gen);
+                }
+            }
+            if (SPEECH_GEN.get() == gen) {
+                lastChatAtMs = monotonicMs();
+                if (chatLeft > 0 && !musicPausedByWakeup) {
+                    chatLeft--;
+                    reenterChat(ctx, light);
+                } else {
+                    restoreWakeup(ctx, light);
+                }
+            }
+            return 1;
+        } catch (Throwable t) {
+            if (startedOutput) {
+                L.w("[gw] /nlu_stream 播放中异常 url=" + base + ": " + t.getMessage());
+                if (fallbackConsumer != null) {
+                    fallbackQueue.offer(new AudioChunkTask(true, "", null, null, false));
+                    try { fallbackConsumer.join(5000L); } catch (InterruptedException ignore) { }
+                }
+                if (SPEECH_GEN.get() == gen) restoreWakeup(ctx, light);
+                return 1;
+            }
+            L.w("[gw] /nlu_stream 不可用，回退 /nlu url=" + base + ": " + t.getMessage());
+            return -1;
+        } finally {
+            if (br != null) try { br.close(); } catch (Throwable ignore) { }
+            if (conn != null) {
+                ACTIVE_CONNS.remove(conn);
+                try { conn.disconnect(); } catch (Throwable ignore) { }
+            }
+        }
+    }
+
+    private static Thread startFallbackAudioConsumer(
+            final Object appCtx, final java.util.concurrent.BlockingQueue<AudioChunkTask> queue, final int gen) {
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                while (SPEECH_GEN.get() == gen) {
+                    AudioChunkTask task;
+                    try {
+                        task = queue.poll(35, TimeUnit.SECONDS);
+                    } catch (InterruptedException ie) {
+                        break;
+                    }
+                    if (task == null || task.isEnd || SPEECH_GEN.get() != gen) break;
+                    byte[] mp3 = null;
+                    if (task.futureMp3 != null) {
+                        try { mp3 = task.futureMp3.get(25, TimeUnit.SECONDS); } catch (Throwable ignore) { }
+                    }
+                    if (SPEECH_GEN.get() != gen) break;
+                    if (mp3 != null && mp3.length >= 64) {
+                        playMp3Bytes(appCtx, mp3, "gw_nlu_stream.mp3", gen);
+                    } else {
+                        int fbIdx = streamingFallbackStartIndex(task.ttsChain, task.onlinePreSynthAttempted);
+                        playTtsChain(appCtx, task.text, task.ttsChain, fbIdx, gen);
+                    }
+                }
+            }
+        }, "gw-nlu-audio");
+        t.setDaemon(true);
+        t.start();
+        return t;
+    }
+
+    private static boolean playStreamUrl(String url, int expectedGen) {
+        if (url == null || url.isEmpty() || SPEECH_GEN.get() != expectedGen) return false;
+        MediaPlayer mp = new MediaPlayer();
+        final AtomicBoolean done = new AtomicBoolean(false);
+        final AtomicBoolean failed = new AtomicBoolean(false);
+        try {
+            mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            MpWaitHelper.attach(mp, done, failed, MP3_WAIT_LOCK);
+            mp.setDataSource(url);
+            mp.prepare();
+            if (SPEECH_GEN.get() != expectedGen) return false;
+            mp.start();
+            long endAt = System.currentTimeMillis() + 90000L;
+            synchronized (MP3_WAIT_LOCK) {
+                while (!done.get() && SPEECH_GEN.get() == expectedGen && System.currentTimeMillis() < endAt) {
+                    MP3_WAIT_LOCK.wait(150L);
+                }
+            }
+            return !failed.get() && SPEECH_GEN.get() == expectedGen;
+        } catch (Throwable t) {
+            L.w("[gw] 流式 TTS URL 播放失败: " + t.getMessage());
+            return false;
+        } finally {
+            try { mp.stop(); } catch (Throwable ignore) { }
+            try { mp.release(); } catch (Throwable ignore) { }
+        }
+    }
+
+    private static boolean handleGatewayNluResultJson(
+            Object appCtx, Object ctx, Object light, String text, JSONObject obj) {
+        String nextConv = nz(obj.optString("conversation_id", ""));
+        if (!nextConv.isEmpty()) convId = nextConv;
+
+        IntentRouter.Decision dec = decisionFromGatewayJson(obj, text);
+        if (dec == null || dec.route == IntentRouter.Route.FALLBACK) return false;
+
+        if (dec.route == IntentRouter.Route.WEATHER) {
+            if (handleQWeather(appCtx, ctx, light, dec)) return true;
+            playTtsSync(appCtx, "暂时无法获取实时天气，请检查网络连接");
+            restoreWakeup(ctx, light);
+            return true;
+        }
+        if (dec.route == IntentRouter.Route.HOME_ASSISTANT) {
+            if (hasHaConfigured(appCtx) && handleDirectHomeAssistant(appCtx, ctx, light, text)) {
+                return true;
+            }
+            if (!dec.reply.isEmpty()) {
+                playTtsSync(appCtx, dec.reply);
+                restoreWakeup(ctx, light);
+                return true;
+            }
+            playTtsSync(appCtx, "智能家居指令执行失败，请检查 Home Assistant 配置");
+            restoreWakeup(ctx, light);
+            return true;
+        }
+        if (dec.route == IntentRouter.Route.REPLY) {
+            String reply = nz(dec.reply);
+            if (reply.isEmpty()) return false;
+            IntentRouter.LlmCommandResult lcr = IntentRouter.parseLlmCommand(reply);
+            if (lcr.command != null && IntentRouter.allowsLlmDeviceCommand(text)) {
+                executeDecision(appCtx, ctx, light, lcr.command);
+                return true;
+            }
+            playTtsSync(appCtx, lcr.cleanReply.isEmpty() ? reply : lcr.cleanReply);
+            lastChatAtMs = monotonicMs();
+            if (dec.continueChat && chatLeft > 0 && !musicPausedByWakeup) {
+                chatLeft--;
+                reenterChat(ctx, light);
+            } else {
+                restoreWakeup(ctx, light);
+            }
+            return true;
+        }
+        executeDecision(appCtx, ctx, light, dec);
+        return true;
     }
 
     // ==================== 本地动作 & 音乐 & 在线喜马拉雅 ====================
@@ -1922,6 +2227,8 @@ final class VoiceGateway {
     static boolean playLocalTtsWithWait(String text) {
         EngineBridge eb = DevCfg.engineBridge();
         if (eb == null || text == null || text.isEmpty()) return false;
+        int startSeq = LOCAL_TTS_DONE_SEQ.get();
+        int gen = SPEECH_GEN.get();
         synchronized (LOCAL_TTS_LOCK) {
             localTtsPassThroughText = text;
             localTtsPassThroughUntilMs = System.currentTimeMillis() + 5000L;
@@ -1936,12 +2243,23 @@ final class VoiceGateway {
             }
             return false;
         }
-        sleep(350);
-        long deadline = System.currentTimeMillis() + calcLocalTtsWaitMs(text);
-        while (System.currentTimeMillis() < deadline && eb.isTTSPlaying()) {
-            sleep(120);
+        long startAt = System.currentTimeMillis();
+        long deadline = startAt + calcLocalTtsWaitMs(text);
+        synchronized (LOCAL_TTS_WAIT_LOCK) {
+            while (LOCAL_TTS_DONE_SEQ.get() == startSeq
+                    && SPEECH_GEN.get() == gen
+                    && System.currentTimeMillis() < deadline) {
+                try {
+                    LOCAL_TTS_WAIT_LOCK.wait(200L);
+                } catch (InterruptedException ie) {
+                    break;
+                }
+                // 兜底：若 ROM 未回调 PlayingEnd 事件，400ms 后允许用 isTTSPlaying() 收尾退出
+                if ((System.currentTimeMillis() - startAt) >= 400L && !eb.isTTSPlaying()) {
+                    break;
+                }
+            }
         }
-        sleep(350);
         return true;
     }
 
@@ -2307,7 +2625,7 @@ final class VoiceGateway {
             }
             JSONArray days = res.optJSONArray("weatherDays");
             if (days == null || days.length() == 0) return "";
-            int idx = res.optInt("focusDateIndex", dayOffset);
+            int idx = dayOffset > 0 ? res.optInt("focusDateIndex", dayOffset) : 0;
             if (dayOffset > 0 && idx == 0 && days.length() > dayOffset) idx = dayOffset;
             if (idx < 0) idx = 0;
             if (idx >= days.length()) idx = days.length() - 1;
@@ -2437,7 +2755,7 @@ final class VoiceGateway {
             if (!commandGateOpen) {
                 String trimmed = rawAll.toString().trim();
                 if (trimmed.isEmpty()) return;
-                if (trimmed.startsWith("[") && trimmed.indexOf(']') < 0 && rawAll.length() < 64) {
+                if (trimmed.startsWith("[") && trimmed.indexOf(']') < 0 && rawAll.length() < 192) {
                     return; // 等待 [CMD:...] 标签闭合，避免被误切分播报
                 }
                 commandGateOpen = true;
@@ -2609,12 +2927,15 @@ final class VoiceGateway {
                         ok = postChatCompletionsStream(baseUrl, apiKey, model, prompt, text, maxTok, temp,
                                 splitter, audioQueue, appCtx, gen);
                     } catch (Throwable t) {
+                        streamFailed.set(true);
                         L.w("[gw] AI 流式主模型失败: " + t.getMessage());
                     }
                     if (!ok && splitter.emittedCount() == 0 && !bkUrl.isEmpty() && SPEECH_GEN.get() == gen) {
                         L.i("[gw] 切换备用 AI 流式模型: " + bkModel);
-                        postChatCompletionsStream(bkUrl, bkKey, bkModel, prompt, text, maxTok, temp,
-                                splitter, audioQueue, appCtx, gen);
+                        if (postChatCompletionsStream(bkUrl, bkKey, bkModel, prompt, text, maxTok, temp,
+                                splitter, audioQueue, appCtx, gen)) {
+                            streamFailed.set(false);
+                        }
                     }
                 } catch (Throwable t) {
                     streamFailed.set(true);
@@ -2825,6 +3146,7 @@ final class VoiceGateway {
         conn.setRequestProperty("Accept", "text/event-stream, application/json");
         if (!apiKey.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + apiKey);
 
+        ACTIVE_CONNS.add(conn);
         BufferedReader br = null;
         boolean okConn = false;
         try {
@@ -2879,20 +3201,21 @@ final class VoiceGateway {
             }
             String finalReply = splitter.fullRawText().trim();
             okConn = true;
-            if (!finalReply.isEmpty()) {
+            if (SPEECH_GEN.get() == gen && !finalReply.isEmpty()) {
                 synchronized (DIRECT_HISTORY) {
                     DIRECT_HISTORY.add(usr);
                     JSONObject ast = new JSONObject();
                     ast.put("role", "assistant");
                     ast.put("content", finalReply);
                     DIRECT_HISTORY.add(ast);
-                    int maxKeep = Math.max(2, chatRounds * 2);
+                    int maxKeep = Math.max(0, chatRounds * 2);
                     while (DIRECT_HISTORY.size() > maxKeep) DIRECT_HISTORY.remove(0);
                 }
                 return true;
             }
             return false;
         } finally {
+            ACTIVE_CONNS.remove(conn);
             if (br != null) try { br.close(); } catch (Throwable ignore) { }
             if (!okConn) try { conn.disconnect(); } catch (Throwable ignore) { }
         }
@@ -2930,16 +3253,23 @@ final class VoiceGateway {
             } catch (Throwable ignore) { }
         }
         String detected = "r1_gateway";
+        boolean probedOk = false;
         try {
             String health = httpGetText(b + "/health", null, 1500);
             JSONObject jo = new JSONObject(health);
             if (!jo.has("ack_cached") && !jo.has("sf_asr")) {
                 detected = "openai";
             }
+            probedOk = true;
         } catch (HttpStatusException he) {
-            if (he.code == 404 || he.code == 405) detected = "openai";
+            if (he.code == 404 || he.code == 405) {
+                detected = "openai";
+                probedOk = true;
+            }
         } catch (Throwable ignore) { }
-        GATEWAY_PROTO_CACHE.put(b, new String[]{detected, String.valueOf(now)});
+        if (probedOk) {
+            GATEWAY_PROTO_CACHE.put(b, new String[]{detected, String.valueOf(now)});
+        }
         return detected;
     }
 
@@ -2968,6 +3298,7 @@ final class VoiceGateway {
                                 return t;
                             }
                             if (outNoSpeech != null && outNoSpeech.length > 0) outNoSpeech[0] = true;
+                            return ""; // HTTP 200 返回空文本代表无人说话，剪枝退出不再遍历其余 key/model
                         } catch (Throwable t) {
                             L.w("[asr] OpenAI 兼容网关 ASR 失败 url=" + base + ": " + t.getMessage());
                         }
@@ -3010,6 +3341,7 @@ final class VoiceGateway {
         conn.setDoOutput(true);
         if (!effKey.isEmpty()) conn.setRequestProperty("Authorization", "Bearer " + effKey);
         conn.setRequestProperty("Content-Type", "multipart/form-data; boundary=" + boundary);
+        ACTIVE_CONNS.add(conn);
         try {
             OutputStream out = conn.getOutputStream();
             try {
@@ -3045,6 +3377,8 @@ final class VoiceGateway {
         } catch (Exception e) {
             conn.disconnect();
             throw e;
+        } finally {
+            ACTIVE_CONNS.remove(conn);
         }
     }
 
@@ -3456,12 +3790,16 @@ final class VoiceGateway {
         if (audio == null || audio.length < 64 || ctx == null) return false;
         if (SPEECH_GEN.get() != expectedGen) return false;
         MediaPlayer mp = new MediaPlayer();
+        final AtomicBoolean done = new AtomicBoolean(false);
+        final AtomicBoolean failed = new AtomicBoolean(false);
         File dir = (File) Ref.call(ctx, "getCacheDir");
-        File tmp = new File(dir != null ? dir : new File("/data/local/tmp"), fileName);
+        File tmp = new File(dir != null ? dir : new File("/data/local/tmp"),
+                fileName + "." + System.nanoTime() + ".tmp");
         try {
             FileOutputStream fos = new FileOutputStream(tmp);
             try { fos.write(audio); } finally { fos.close(); }
             mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            MpWaitHelper.attach(mp, done, failed, MP3_WAIT_LOCK);
             mp.setDataSource(tmp.getAbsolutePath());
             mp.prepare();
             int durMs = 0;
@@ -3469,26 +3807,20 @@ final class VoiceGateway {
             long timeoutMs = calcMp3PlaybackTimeoutMs(durMs, audio.length);
             if (SPEECH_GEN.get() != expectedGen) return false;
             mp.start();
-            long startAt = System.currentTimeMillis();
-            long endAt = startAt + timeoutMs;
-            while (System.currentTimeMillis() < endAt) {
-                if (SPEECH_GEN.get() != expectedGen) {
-                    return false;
+            long endAt = System.currentTimeMillis() + timeoutMs;
+            synchronized (MP3_WAIT_LOCK) {
+                while (!done.get() && SPEECH_GEN.get() == expectedGen && System.currentTimeMillis() < endAt) {
+                    MP3_WAIT_LOCK.wait(200L);
                 }
-                long elapsed = System.currentTimeMillis() - startAt;
-                if (!mp.isPlaying() && (durMs <= 0 || elapsed >= Math.min(durMs, 600L))) {
-                    break;
-                }
-                sleep(60);
             }
-            sleep(120);
-            return SPEECH_GEN.get() == expectedGen;
+            return !failed.get() && SPEECH_GEN.get() == expectedGen;
         } catch (Throwable t) {
             L.w("[gw] MP3 播放异常: " + t.getMessage());
             return false;
         } finally {
             try { mp.stop(); } catch (Throwable ignore) { }
             try { mp.release(); } catch (Throwable ignore) { }
+            try { tmp.delete(); } catch (Throwable ignore) { }
         }
     }
 
@@ -3872,15 +4204,43 @@ final class VoiceGateway {
         });
     }
 
+    /** 隔离 MediaPlayer 回调接口引用，避免纯 JVM 桌面测试加载 VoiceGateway 时触发 NoClassDefFoundError */
+    private static final class MpWaitHelper {
+        static void attach(MediaPlayer mp, final AtomicBoolean done, final AtomicBoolean failed, final Object lock) {
+            mp.setOnCompletionListener(new MediaPlayer.OnCompletionListener() {
+                @Override
+                public void onCompletion(MediaPlayer m) {
+                    done.set(true);
+                    synchronized (lock) { lock.notifyAll(); }
+                }
+            });
+            mp.setOnErrorListener(new MediaPlayer.OnErrorListener() {
+                @Override
+                public boolean onError(MediaPlayer m, int what, int extra) {
+                    if (failed != null) failed.set(true);
+                    done.set(true);
+                    synchronized (lock) { lock.notifyAll(); }
+                    return true;
+                }
+            });
+        }
+    }
+
     private static void playMp3FileShort(File mp3File) {
         MediaPlayer mp = new MediaPlayer();
+        final AtomicBoolean done = new AtomicBoolean(false);
         try {
             mp.setAudioStreamType(AudioManager.STREAM_MUSIC);
+            MpWaitHelper.attach(mp, done, null, MP3_WAIT_LOCK);
             mp.setDataSource(mp3File.getAbsolutePath());
             mp.prepare();
             mp.start();
             long end = System.currentTimeMillis() + 1800L;
-            while (mp.isPlaying() && System.currentTimeMillis() < end) sleep(60);
+            synchronized (MP3_WAIT_LOCK) {
+                while (!done.get() && System.currentTimeMillis() < end) {
+                    MP3_WAIT_LOCK.wait(150L);
+                }
+            }
         } catch (Throwable ignore) {
         } finally {
             try { mp.stop(); } catch (Throwable ignore) { }
@@ -4186,6 +4546,14 @@ final class VoiceGateway {
                 if (watchdogTask != this) return;
                 L.w("[gw] ASR " + sec + "s 超时看门狗触发");
                 stopAsrSafe(ctx);
+                postMain(new Runnable() {
+                    @Override
+                    public void run() {
+                        if (sessionStartMs != 0L && !SESSION_BUSY.get()) {
+                            onAsrSessionEnd(ctx, resolveLight(lastLight, ctx), DevCfg.appContextRef(), "watchdog");
+                        }
+                    }
+                }, 1500L);
             }
         };
         watchdogTask = r;
@@ -4258,7 +4626,11 @@ final class VoiceGateway {
             int channels = bytesPerSec >= 80000L ? 4 : 2;
             return extractBestChannel(pcm, channels);
         }
-        return deinterleaveCh0(pcm);
+        int cachedCh = LivePcmTailer.cachedChannels();
+        if (cachedCh == 1) return pcm;
+        if (cachedCh == 2) return extractBestChannel(pcm, 2);
+        if (cachedCh == 4) return extractBestChannel(pcm, 4);
+        return pcm;
     }
 
     private static byte[] extractBestChannel(byte[] pcm, int channels) {
@@ -4376,6 +4748,7 @@ final class VoiceGateway {
                 }
             }
         }
+        ACTIVE_CONNS.add(conn);
         try {
             OutputStream out = conn.getOutputStream();
             try {
@@ -4400,6 +4773,8 @@ final class VoiceGateway {
         } catch (Exception e) {
             conn.disconnect();
             throw e;
+        } finally {
+            ACTIVE_CONNS.remove(conn);
         }
     }
 
@@ -4435,6 +4810,7 @@ final class VoiceGateway {
                 }
             }
         }
+        ACTIVE_CONNS.add(conn);
         try {
             if (body != null) {
                 conn.setDoOutput(true);
@@ -4458,6 +4834,8 @@ final class VoiceGateway {
         } catch (Exception e) {
             conn.disconnect();
             throw e;
+        } finally {
+            ACTIVE_CONNS.remove(conn);
         }
     }
 
@@ -4475,6 +4853,8 @@ final class VoiceGateway {
 
     static void onPauseOrStopCleared(Object ctx) {
         SPEECH_GEN.incrementAndGet();
+        abortActiveConnections();
+        notifyLocalTtsFinished();
         musicPausedByWakeup = false;
         HandlerRegistrar.clearMusicShouldResume(ctx != null ? ctx : lastCtx);
     }

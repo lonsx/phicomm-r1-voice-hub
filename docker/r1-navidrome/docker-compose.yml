@@ -4,11 +4,12 @@ services:
     container_name: r1-navidrome
     restart: unless-stopped
     ports:
-      - "4533:4533"
+      # 仅建议绑定局域网 IP，如：R1_BIND_HOST=192.168.1.12 docker compose up -d
+      - "${R1_BIND_HOST:-0.0.0.0}:4533:4533"
     environment:
       ND_MUSICFOLDER: /music
       ND_DATAFOLDER: /data
-      ND_SCANNER_SCHEDULE: "0 0 */6 * * *"
+      ND_SCANNER_SCHEDULE: "0 */6 * * *"
       ND_LOGLEVEL: info
       ND_SESSIONTIMEOUT: 24h
       ND_ENABLETRANSCODINGCONFIG: "true"

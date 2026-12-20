@@ -271,7 +271,6 @@ public class MainActivity extends Activity {
         if (errorOverlay != null) errorOverlay.setVisibility(View.GONE);
         if (webView != null) {
             webView.setVisibility(View.VISIBLE);
-            webView.clearCache(true);
             webView.loadUrl("http://" + ip + ":" + DeviceScanner.PORT_ECHO + "/?client=app&embed=1");
         }
     }
@@ -280,7 +279,7 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void onStatus(final boolean connected, final String ver) {
             runOnUiThread(() -> {
-                if (pageFailed) return;
+                if (pageFailed || isFinishing() || isDestroyed()) return;
                 setDotColor(Ui.color(MainActivity.this, connected ? R.color.ok : R.color.warn));
                 if (statusTitle != null) {
                     String suffix = (ver != null && !ver.isEmpty()) ? (" · v" + ver) : "";
@@ -359,9 +358,10 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (webView != null) {
             webView.evaluateJavascript(
-                    "(function(){var s=document.getElementById('sub');if(s&&s.style.display==='block'){var b=document.getElementById('btnBackTop');if(b)b.click();else s.style.display='none';return 'sub';}return '';})()",
+                    "(function(){var q=document.querySelector('.qrMask');if(q&&q.parentNode){q.parentNode.removeChild(q);return 'ov';}var dm=document.getElementById('dlgMask');if(dm&&dm.style.display==='flex'){dm.style.display='none';return 'ov';}var mm=document.getElementById('moreMask');if(mm&&mm.style.display==='flex'){mm.style.display='none';return 'ov';}var s=document.getElementById('sub');if(s&&s.style.display==='block'){var b=document.getElementById('btnBackTop');if(b)b.click();else s.style.display='none';return 'sub';}return '';})()",
                     val -> {
-                        if (val != null && val.contains("sub")) return;
+                        if (isFinishing() || isDestroyed() || webView == null) return;
+                        if (val != null && (val.contains("sub") || val.contains("ov"))) return;
                         if (webView.canGoBack()) {
                             webView.goBack();
                         } else {

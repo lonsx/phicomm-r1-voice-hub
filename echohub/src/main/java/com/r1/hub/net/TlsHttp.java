@@ -61,6 +61,12 @@ public final class TlsHttp {
                 followRedirects, DEFAULT_TIMEOUT_MS);
     }
 
+    public static Resp get(String url, Map<String, String> headers,
+                           String cookieHeader, boolean followRedirects, int timeoutMs) throws IOException {
+        return request("GET", url, null, null, headers, cookieHeader,
+                followRedirects, timeoutMs);
+    }
+
     public static Resp postForm(String url, String formBody, Map<String, String> headers,
                                 String cookieHeader, boolean followRedirects) throws IOException {
         byte[] payload = formBody == null ? new byte[0] : formBody.getBytes("UTF-8");
@@ -115,7 +121,21 @@ public final class TlsHttp {
                     conn.disconnect();
                     conn = null;
                     if (loc != null && loc.length() > 0) {
-                        curUrl = new URL(u, loc).toString();
+                        URL nextU = new URL(u, loc);
+                        if (!u.getHost().equalsIgnoreCase(nextU.getHost())) {
+                            cookieHeader = null;
+                            if (headers != null) {
+                                Map<String, String> stripped = new LinkedHashMap<String, String>();
+                                for (Map.Entry<String, String> e : headers.entrySet()) {
+                                    String ek = e.getKey() == null ? "" : e.getKey().toLowerCase(java.util.Locale.ROOT);
+                                    if (!"authorization".equals(ek) && !"cookie".equals(ek) && !"x-user-token".equals(ek)) {
+                                        stripped.put(e.getKey(), e.getValue());
+                                    }
+                                }
+                                headers = stripped;
+                            }
+                        }
+                        curUrl = nextU.toString();
                         continue;
                     }
                 }
@@ -184,7 +204,23 @@ public final class TlsHttp {
                     && (resp.code == 301 || resp.code == 302 || resp.code == 303
                         || resp.code == 307 || resp.code == 308)
                     && resp.location != null && resp.location.length() > 0) {
-                curUrl = new URL(new URL(curUrl), resp.location).toString();
+                URL curU = new URL(curUrl);
+                URL nextU = new URL(curU, resp.location);
+                if (!curU.getHost().equalsIgnoreCase(nextU.getHost())) {
+                    cookieHeader = null;
+                    extraCookies.clear();
+                    if (headers != null) {
+                        Map<String, String> stripped = new LinkedHashMap<String, String>();
+                        for (Map.Entry<String, String> e : headers.entrySet()) {
+                            String ek = e.getKey() == null ? "" : e.getKey().toLowerCase(java.util.Locale.ROOT);
+                            if (!"authorization".equals(ek) && !"cookie".equals(ek) && !"x-user-token".equals(ek)) {
+                                stripped.put(e.getKey(), e.getValue());
+                            }
+                        }
+                        headers = stripped;
+                    }
+                }
+                curUrl = nextU.toString();
                 if (resp.code != 307 && resp.code != 308 && !"HEAD".equalsIgnoreCase(curMethod)) {
                     curMethod = "GET";
                     curBody = null;

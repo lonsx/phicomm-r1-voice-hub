@@ -164,7 +164,7 @@ public final class QqDirect {
             if (AID_QQ_MUSIC.equals(sess.pt3rdAid)) {
                 String pSkey = sess.cookies.get("p_skey");
                 if (pSkey == null || pSkey.length() == 0) pSkey = sess.cookies.get("skey");
-                long gtk = hash33(pSkey == null ? "" : pSkey);
+                long gtk = hash33(pSkey == null ? "" : pSkey, 5381L);
                 String redirUri = "https://y.qq.com/portal/wx_redirect.html?login_type=1&surl="
                         + TlsHttp.urlEnc("https://y.qq.com/");
                 String form = "response_type=code&client_id=" + AID_QQ_MUSIC
@@ -206,7 +206,7 @@ public final class QqDirect {
                 try {
                     String pSkey = sess.cookies.get("p_skey");
                     if (pSkey == null || pSkey.length() == 0) pSkey = sess.cookies.get("skey");
-                    long gtk = hash33(pSkey == null ? "" : pSkey);
+                    long gtk = hash33(pSkey == null ? "" : pSkey, 5381L);
                     String kwCallback = "http://i.kuwo.cn/US/platform/qq.jsp?f=web&callbackUrl="
                             + TlsHttp.urlEnc("https://www.kuwo.cn/callback");
                     String form = "response_type=code&client_id=" + AID_KUWO_QQ
@@ -229,7 +229,7 @@ public final class QqDirect {
                             TlsHttp.Resp cb = TlsHttp.get(cbUrl, ah, TlsHttp.joinCookies(sess.cookies), false);
                             sess.cookies.putAll(cb.cookies);
                             if (cb.code >= 300 && cb.code < 400 && cb.location.length() > 0) {
-                                cbUrl = cb.location;
+                                cbUrl = new java.net.URL(new java.net.URL(cbUrl), cb.location).toString();
                             } else {
                                 break;
                             }
@@ -406,7 +406,7 @@ public final class QqDirect {
             throws Exception {
         String uid = cookieField(cookieJson, "musicid", "0");
         String mkey = cookieField(cookieJson, "musickey", "");
-        long gtk = hash33(mkey);
+        long gtk = hash33(mkey, 5381L);
         JSONObject comm = J.obj();
         J.put(comm, "uin", uid);
         J.put(comm, "format", "json");
@@ -431,8 +431,12 @@ public final class QqDirect {
     }
 
     public static long hash33(String s) {
-        if (s == null) return 5381L;
-        long h = 0L;
+        return hash33(s, 0L);
+    }
+
+    public static long hash33(String s, long init) {
+        if (s == null) return init & 0x7fffffffL;
+        long h = init;
         for (int i = 0; i < s.length(); i++) {
             h += (h << 5) + s.charAt(i);
         }

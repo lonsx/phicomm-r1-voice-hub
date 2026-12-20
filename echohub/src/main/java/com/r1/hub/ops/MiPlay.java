@@ -65,7 +65,7 @@ public final class MiPlay {
     /** Host 绑定时用的 action，必须与 tools/patch/NetPlayerService.smali 里一致 */
     public static final String ACTION_BIND = "com.phicomm.speaker.player.MiPlay.BIND";
 
-    private static boolean inited = false;
+    private static volatile boolean inited = false;
     private static String lastErr = "";
 
     private MiPlay() { }
@@ -105,7 +105,7 @@ public final class MiPlay {
     }
 
     /** 初始化（幂等）。init(Context, EasyPlayer)，传 EasyPlayer 实例作为宿主。 */
-    public static boolean ensureInit() {
+    public static synchronized boolean ensureInit() {
         Class<?> c = hostCls();
         if (c == null) return false;
         if (inited) {
@@ -117,9 +117,10 @@ public final class MiPlay {
             lastErr = "EasyPlayer 单例为空，无法初始化 MiPlay";
             return false;
         }
+        Ref.clearError();
         Ref.callStatic(c, "init", (android.content.Context) com.r1.hub.Hub.ctx(), easy);
         String e = Ref.lastError();
-        if (!e.isEmpty() && e.startsWith("NoMethod")) {
+        if (!e.isEmpty()) {
             lastErr = "MiPlayHost.init 调用失败：" + e;
             return false;
         }
@@ -174,9 +175,10 @@ public final class MiPlay {
     public static boolean setOpen(boolean on) {
         if (!ensureInit()) return false;
         Class<?> c = hostCls();
+        Ref.clearError();
         Ref.callStatic(c, "setMiPlayEnabled", Boolean.valueOf(on));
         String e = Ref.lastError();
-        if (!e.isEmpty() && e.startsWith("NoMethod")) {
+        if (!e.isEmpty()) {
             lastErr = "setMiPlayEnabled 调用失败：" + e;
             return false;
         }
@@ -189,9 +191,10 @@ public final class MiPlay {
     public static boolean setChannel(int mode) {
         if (!ensureInit()) return false;
         Class<?> c = hostCls();
+        Ref.clearError();
         Ref.callStatic(c, "setMiPlayChannel", Integer.valueOf(mode));
         String e = Ref.lastError();
-        if (!e.isEmpty() && e.startsWith("NoMethod")) {
+        if (!e.isEmpty()) {
             lastErr = "setMiPlayChannel 调用失败：" + e;
             return false;
         }
@@ -209,9 +212,10 @@ public final class MiPlay {
             return d;
         }
         Class<?> c = hostCls();
+        Ref.clearError();
         Object r = Ref.callStatic(c, "setMiPlaySyncDelayConfirmed", Integer.valueOf(ms));
         String e = Ref.lastError();
-        if (!e.isEmpty() && e.startsWith("NoMethod")) {
+        if (!e.isEmpty()) {
             J.put(d, "ok", false);
             J.put(d, "note", "setMiPlaySyncDelayConfirmed 不可用：" + e);
             return d;

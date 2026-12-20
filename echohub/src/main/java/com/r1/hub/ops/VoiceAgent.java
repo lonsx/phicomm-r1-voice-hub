@@ -618,15 +618,17 @@ public final class VoiceAgent {
                 }
                 int speed = clamp(args.optInt("speed", 70), 0, 100);
                 int pitch = clamp(args.optInt("pitch", 50), 0, 100);
-
-                JSONObject a = J.obj();
-                J.put(a, "speed", Integer.valueOf(speed));
-                J.put(a, "pitch", Integer.valueOf(pitch));
-                JSONObject q = J.obj();
-                J.put(q, "m", "handleModifyTtsPlayer");
-                J.put(q, "args", a);
-                JSONObject r1 = DevProxy.forward("api.call", q);
-                boolean applied = r1 != null && r1.optBoolean("ok", false);
+                boolean applied = false;
+                if (args.has("speed") || args.has("pitch")) {
+                    JSONObject a = J.obj();
+                    J.put(a, "speed", Integer.valueOf(speed));
+                    J.put(a, "pitch", Integer.valueOf(pitch));
+                    JSONObject q = J.obj();
+                    J.put(q, "m", "handleModifyTtsPlayer");
+                    J.put(q, "args", a);
+                    JSONObject r1 = DevProxy.forward("api.call", q);
+                    applied = r1 != null && r1.optBoolean("ok", false);
+                }
 
                 JSONObject vals = J.obj();
                 if (args.has("speed")) J.put(vals, "voice.ttsSpeed", String.valueOf(speed));
@@ -1226,10 +1228,13 @@ public final class VoiceAgent {
         r.register("gateway.toggle", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
-                boolean cur = Boolean.TRUE.equals(cfgRaw("gw.enabled"));
+                boolean cur = ConfigAgent.getBool("gw.enabled");
                 boolean next = args.has("on") ? args.optBoolean("on", false)
                         : (args.has("enabled") ? args.optBoolean("enabled", false) : !cur);
                 String mode = args.optString("gw_mode", args.optString("mode", cfgStr("gw.mode", "direct_ai")));
+                if (!"direct_ai".equals(mode) && !"gateway".equals(mode) && !"xiaoai".equals(mode)) {
+                    mode = "direct_ai";
+                }
                 java.util.List<String> asr = args.has("asr_chain")
                         ? parseChain(args.optString("asr_chain", ""), ASR_PROVIDERS)
                         : parseChain(cfgStr("gw.asrChain", ""), ASR_PROVIDERS);
@@ -1266,7 +1271,7 @@ public final class VoiceAgent {
         if (text.length() == 0) return J.err("", "E_BAD_ARG", "请输入要播报的文字");
         if (text.length() > 300) text = text.substring(0, 300);
 
-        boolean gwOn = Boolean.TRUE.equals(cfgRaw("gw.enabled"));
+        boolean gwOn = ConfigAgent.getBool("gw.enabled");
         if (gwOn) {
             java.util.List<String> tts = effectiveTtsChain();
             for (int i = 0; i < tts.size(); i++) {

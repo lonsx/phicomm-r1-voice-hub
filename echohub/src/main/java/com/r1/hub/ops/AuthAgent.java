@@ -111,40 +111,66 @@ public final class AuthAgent {
 
         r.register("auth.status", new OpRouter.Handler() {
             @Override
-            public JSONObject handle(String op, JSONObject args) {
-                boolean verify = args.optBoolean("verify", false);
-                JSONObject d = J.obj();
-                J.put(d, "netease", platformStatus("netease", verify));
-                J.put(d, "qq", platformStatus("qq", verify));
-                JSONObject kwSt = platformStatus("kuwo", false);
-                String kwApi = DockerAuthAgent.normBase(args.optString("kuwoUrl", ConfigAgent.getStr("music.kuwo.api")));
-                if (kwApi.length() > 0 && ("docker".equals(ConfigAgent.str("music.kuwo.mode", "device"))
-                        || args.optBoolean("kuwo", false))) {
-                    JSONObject remoteKw = DockerAuthAgent.fetchKuwoStatus(kwApi);
-                    if (remoteKw.optBoolean("logged", false) && !kwSt.optBoolean("logged", false)) {
-                        J.put(kwSt, "logged", Boolean.TRUE);
-                        J.put(kwSt, "hasCookie", Boolean.TRUE);
-                        J.put(kwSt, "uid", remoteKw.optString("uid", ""));
-                        J.put(kwSt, "nick", remoteKw.optString("nick", ""));
+            public JSONObject handle(String op, final JSONObject args) {
+                final boolean verify = args.optBoolean("verify", false);
+                final String kwApi = DockerAuthAgent.normBase(args.optString("kuwoUrl", ConfigAgent.getStr("music.kuwo.api")));
+                final boolean checkKwDocker = kwApi.length() > 0 && ("docker".equals(ConfigAgent.str("music.kuwo.mode", "device"))
+                        || args.optBoolean("kuwo", false));
+                String rawAgg = args.optString("aggUrl", "").trim();
+                if (rawAgg.length() == 0) rawAgg = ConfigAgent.getStr("music.agg.api");
+                final String aggApi = DockerAuthAgent.normBase(rawAgg);
+                final boolean isLxAgg = "lxserver".equalsIgnoreCase(ConfigAgent.str("music.agg.provider", "gomusic"));
+                final boolean checkAgg = !isLxAgg && aggApi.length() > 0 && ("docker_agg".equals(ConfigAgent.str("music.online.mode", "device"))
+                        || args.optBoolean("agg", false));
+                final String bookUrl = DockerAuthAgent.normBase(args.optString("bookUrl", ""));
+
+                java.util.concurrent.Future<JSONObject> fNetease = MusicAgent.submitSharedIo(new java.util.concurrent.Callable<JSONObject>() {
+                    @Override public JSONObject call() { return platformStatus("netease", verify); }
+                });
+                java.util.concurrent.Future<JSONObject> fQq = MusicAgent.submitSharedIo(new java.util.concurrent.Callable<JSONObject>() {
+                    @Override public JSONObject call() { return platformStatus("qq", verify); }
+                });
+                java.util.concurrent.Future<JSONObject> fKuwo = MusicAgent.submitSharedIo(new java.util.concurrent.Callable<JSONObject>() {
+                    @Override public JSONObject call() {
+                        JSONObject kwSt = platformStatus("kuwo", false);
+                        if (checkKwDocker) {
+                            JSONObject remoteKw = DockerAuthAgent.fetchKuwoStatus(kwApi);
+                            if (remoteKw.optBoolean("logged", false) && !kwSt.optBoolean("logged", false)) {
+                                J.put(kwSt, "logged", Boolean.TRUE);
+                                J.put(kwSt, "hasCookie", Boolean.TRUE);
+                                J.put(kwSt, "uid", remoteKw.optString("uid", ""));
+                                J.put(kwSt, "nick", remoteKw.optString("nick", ""));
+                            }
+                            J.put(kwSt, "dockerReachable", Boolean.valueOf(remoteKw.optBoolean("reachable", false)));
+                        }
+                        return kwSt;
                     }
-                    J.put(kwSt, "dockerReachable", Boolean.valueOf(remoteKw.optBoolean("reachable", false)));
+                });
+                java.util.concurrent.Future<JSONObject> fAgg = checkAgg ? MusicAgent.submitSharedIo(new java.util.concurrent.Callable<JSONObject>() {
+                    @Override public JSONObject call() { return DockerAuthAgent.fetchAggCookieStatus(aggApi); }
+                }) : null;
+                java.util.concurrent.Future<JSONObject> fXmly = MusicAgent.submitSharedIo(new java.util.concurrent.Callable<JSONObject>() {
+                    @Override public JSONObject call() {
+                        return bookUrl.length() > 0
+                                ? DockerAuthAgent.fetchXimalayaStatus(bookUrl)
+                                : platformStatus("ximalaya", verify);
+                    }
+                });
+                java.util.concurrent.Future<JSONObject> fQt = MusicAgent.submitSharedIo(new java.util.concurrent.Callable<JSONObject>() {
+                    @Override public JSONObject call() { return platformStatus("qingting", verify); }
+                });
+
+                long deadline = System.currentTimeMillis() + 10000L;
+                JSONObject d = J.obj();
+                J.put(d, "netease", awaitStatusFuture(fNetease, deadline, "netease"));
+                J.put(d, "qq", awaitStatusFuture(fQq, deadline, "qq"));
+                J.put(d, "kuwo", awaitStatusFuture(fKuwo, deadline, "kuwo"));
+                if (fAgg != null) {
+                    JSONObject agg = awaitStatusFuture(fAgg, deadline, "agg");
+                    if (agg != null) J.put(d, "agg", agg);
                 }
-                J.put(d, "kuwo", kwSt);
-                String aggApi = args.optString("aggUrl", "").trim();
-                if (aggApi.length() == 0) aggApi = ConfigAgent.getStr("music.agg.api");
-                aggApi = DockerAuthAgent.normBase(aggApi);
-                boolean isLxAgg = "lxserver".equalsIgnoreCase(ConfigAgent.str("music.agg.provider", "gomusic"));
-                if (!isLxAgg && aggApi.length() > 0 && ("docker_agg".equals(ConfigAgent.str("music.online.mode", "device"))
-                        || args.optBoolean("agg", false))) {
-                    J.put(d, "agg", DockerAuthAgent.fetchAggCookieStatus(aggApi));
-                }
-                String bookUrl = DockerAuthAgent.normBase(args.optString("bookUrl", ""));
-                if (bookUrl.length() > 0) {
-                    J.put(d, "ximalaya", DockerAuthAgent.fetchXimalayaStatus(bookUrl));
-                } else {
-                    J.put(d, "ximalaya", platformStatus("ximalaya", verify));
-                }
-                J.put(d, "qingting", platformStatus("qingting", verify));
+                J.put(d, "ximalaya", awaitStatusFuture(fXmly, deadline, "ximalaya"));
+                J.put(d, "qingting", awaitStatusFuture(fQt, deadline, "qingting"));
                 return J.ok("", d);
             }
         });
@@ -234,7 +260,8 @@ public final class AuthAgent {
                         if (uid.length() == 0) uid = acct.optString("uid", "");
                     }
                 }
-                persistLogin(src, cookie, nick, uid, null);
+                String err = persistLogin(src, cookie, nick, uid, null);
+                if (err != null) return J.err("", err, "登录态保存失败：" + err);
                 JSONObject d = platformStatus(src, false);
                 J.put(d, "saved", Boolean.TRUE);
                 return J.ok("", d);
@@ -248,7 +275,7 @@ public final class AuthAgent {
         return "music." + src + ".cookie";
     }
 
-    static void persistLogin(String src, String cookie, String nick, String uid, String forceMode) {
+    static String persistLogin(String src, String cookie, String nick, String uid, String forceMode) {
         JSONObject vals = J.obj();
         if (cookie != null && cookie.length() > 0) {
             J.put(vals, cookieKeyFor(src), cookie);
@@ -264,6 +291,7 @@ public final class AuthAgent {
         }
         String err = ConfigAgent.setAll(vals);
         if (err != null) L.w("persistLogin 落盘失败: " + err);
+        return err;
     }
 
     private static void clearKeys(JSONObject vals, String src) {
@@ -277,6 +305,20 @@ public final class AuthAgent {
         for (int i = 0; i < extra.length; i++) {
             J.put(vals, "auth." + extra[i] + ".nick", "");
             J.put(vals, "auth." + extra[i] + ".uid", "");
+        }
+    }
+
+    private static JSONObject awaitStatusFuture(java.util.concurrent.Future<JSONObject> f, long deadlineMs, String label) {
+        long rem = Math.max(200L, deadlineMs - System.currentTimeMillis());
+        try {
+            JSONObject r = f.get(rem, java.util.concurrent.TimeUnit.MILLISECONDS);
+            return r != null ? r : J.obj();
+        } catch (Throwable t) {
+            f.cancel(true);
+            JSONObject fallback = J.obj();
+            J.put(fallback, "logged", Boolean.FALSE);
+            if ("agg".equals(label)) J.put(fallback, "reachable", Boolean.FALSE);
+            return fallback;
         }
     }
 

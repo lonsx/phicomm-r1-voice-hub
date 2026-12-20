@@ -45,6 +45,7 @@ public final class HubServer implements WsSession.OpDispatcher {
 
     private final List<WsSession> sessions = new ArrayList<WsSession>();
     private final AtomicInteger sessionSeq = new AtomicInteger(0);
+    private java.util.concurrent.ExecutorService rpcPool;
 
     public HubServer(int port, OpRouter router, WebUi ui) {
         this.port = port;
@@ -56,10 +57,25 @@ public final class HubServer implements WsSession.OpDispatcher {
 
     public synchronized void start() throws IOException {
         if (running) return;
-        server = new ServerSocket(port, 64, null);
+        String bindHost = System.getProperty("r1.bind.host", "").trim();
+        InetAddress bindAddr = bindHost.isEmpty() ? null : InetAddress.getByName(bindHost);
+        server = new ServerSocket(port, 64, bindAddr);
+        rpcPool = new java.util.concurrent.ThreadPoolExecutor(
+                2, 4, 60L, java.util.concurrent.TimeUnit.SECONDS,
+                new java.util.concurrent.LinkedBlockingQueue<Runnable>(64),
+                new java.util.concurrent.ThreadFactory() {
+                    private final AtomicInteger n = new AtomicInteger(0);
+                    @Override
+                    public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, "hub-rpc-" + n.incrementAndGet());
+                        t.setDaemon(true);
+                        return t;
+                    }
+                });
         // 关掉 Nagle：播放控制是小包，延迟比吞吐重要
         running = true;
-        L.i("Hub 监听 0.0.0.0:" + port + "  ops=" + router.ops().size());
+        L.i("Hub 监听 " + (bindAddr == null ? "0.0.0.0" : bindHost) + ":" + port
+                + " (仅允许局域网/本机访问)  ops=" + router.ops().size());
 
         acceptThread = new Thread(new Runnable() {
             @Override
@@ -72,6 +88,10 @@ public final class HubServer implements WsSession.OpDispatcher {
     public synchronized void stop() {
         running = false;
         try { if (server != null) server.close(); } catch (Throwable ignore) { }
+        if (rpcPool != null) {
+            try { rpcPool.shutdownNow(); } catch (Throwable ignore) { }
+            rpcPool = null;
+        }
         List<WsSession> copy;
         synchronized (sessions) { copy = new ArrayList<WsSession>(sessions); }
         for (WsSession s : copy) s.close(1001, "服务重启");
@@ -110,86 +130,122 @@ public final class HubServer implements WsSession.OpDispatcher {
         t.start();
     }
 
-    /** 处理一条 TCP 连接：可能是普通 HTTP，也可能是 WS 升级 */
+    /** 处理一条 TCP 连接：仅允许局域网/本机访问，支持 HTTP Keep-Alive 与 WS 升级 */
     private void serve(Socket sock) {
         String peer = String.valueOf(sock.getRemoteSocketAddress());
         try {
-            InputStream in = sock.getInputStream();
-            OutputStream out = new BufferedOutputStream(sock.getOutputStream(), 8192);
-
-            HttpRequest req = HttpRequest.parse(in);
-            if (req == null) {
-                sock.close();
-                return;
-            }
-
-            // --- WS 升级 ---
-            // 注意：stripSlash 已去掉首尾斜杠，同时兼容旧客户端连 "/" 与新客户端连 "/ws"
-            String wsPath = stripSlash(req.path);
-            if (req.isWebSocketUpgrade() && ("ws".equals(wsPath) || wsPath.isEmpty())) {
-                String key = req.header("sec-websocket-key");
-                if (key == null) {
-                    HttpResp.error(out, 400, "缺少 Sec-WebSocket-Key", false);
-                    sock.close();
-                    return;
+            if (!NetAcl.isLanOrLoopback(sock.getInetAddress())) {
+                L.w("拒绝非局域网访问 peer=" + peer);
+                try {
+                    OutputStream errOut = sock.getOutputStream();
+                    HttpResp.setContext(null, Boolean.FALSE);
+                    HttpResp.error(errOut, 403, "仅允许局域网或本机访问", false);
+                } finally {
+                    HttpResp.clearContext();
+                    try { sock.close(); } catch (Throwable ignore) { }
                 }
-                out.write(WsCodec.handshakeResponse(key).getBytes("ASCII"));
-                out.flush();
-
-                try { sock.setSoTimeout(0); } catch (Throwable ignore) { }
-                WsSession s = new WsSession(peer, in, out, this);
-                // 从 query 或 Origin 判断客户端类型：App 会带 ?c=app
-                String kind = req.param("c");
-                s.setClientKind(kind == null ? "web" : kind);
-                s.run();  // onOpen 发出 welcome 后再入 sessions，直到连接结束
                 return;
             }
 
+            InputStream in = new java.io.BufferedInputStream(sock.getInputStream(), 8192);
+            OutputStream out = new BufferedOutputStream(sock.getOutputStream(), 8192);
             boolean isLoopback = sock.getInetAddress() != null
                     && sock.getInetAddress().isLoopbackAddress();
-            String spath = stripSlash(req.path);
 
-            // --- 本地回环内部 RPC：POST /op（供 device 侧网关/闹钟调 player op）---
-            if ("POST".equals(req.method) && "op".equals(spath)) {
-                if (!isLoopback) {
-                    HttpResp.error(out, 403, "只允许本机回环访问", false);
-                    sock.close();
+            for (int reqIdx = 0; reqIdx < 64; reqIdx++) {
+                HttpRequest req = HttpRequest.parse(in);
+                if (req == null) break;
+
+                String origin = req.header("origin");
+                if (!NetAcl.isAllowedOrigin(origin)) {
+                    L.w("拒绝非局域网 Origin peer=" + peer + " origin=" + origin);
+                    HttpResp.setContext(null, Boolean.FALSE);
+                    HttpResp.error(out, 403, "仅允许局域网来源访问", false);
+                    break;
+                }
+
+                // --- CORS 预检 ---
+                if ("OPTIONS".equals(req.method)) {
+                    boolean ka = req.keepAlive();
+                    HttpResp.preflight(out, origin, ka);
+                    if (!ka) break;
+                    continue;
+                }
+
+                // --- WS 升级 ---
+                // 注意：stripSlash 已去掉首尾斜杠，同时兼容旧客户端连 "/" 与新客户端连 "/ws"
+                String wsPath = stripSlash(req.path);
+                if (req.isWebSocketUpgrade() && ("ws".equals(wsPath) || wsPath.isEmpty())) {
+                    String key = req.header("sec-websocket-key");
+                    if (key == null) {
+                        HttpResp.setContext(origin, Boolean.FALSE);
+                        HttpResp.error(out, 400, "缺少 Sec-WebSocket-Key", false);
+                        break;
+                    }
+                    out.write(WsCodec.handshakeResponse(key).getBytes("ASCII"));
+                    out.flush();
+
+                    HttpResp.clearContext();
+                    try { sock.setSoTimeout(0); } catch (Throwable ignore) { }
+                    WsSession s = new WsSession(peer, in, out, this);
+                    // 从 query 判断客户端类型：App 会带 ?c=app
+                    String kind = req.param("c");
+                    s.setClientKind(kind == null ? "web" : kind);
+                    s.run();  // onOpen 发出 welcome 后再入 sessions，直到连接结束
                     return;
                 }
-                String reqBody = req.readBody(in, 512 * 1024);
-                JSONObject resp = router.dispatch(reqBody);
-                HttpResp.json(out, 200, (resp == null ? J.err("", "E_NULL", "无响应") : resp).toString(), false);
-                sock.close();
-                return;
-            }
 
-            // --- 文件上传：POST /upload?name=xxx.apk（写到 /data/local/tmp/）---
-            if ("POST".equals(req.method) && "upload".equals(spath)) {
-                handleUpload(req, in, out);
-                sock.close();
-                return;
-            }
+                String spath = stripSlash(req.path);
+                boolean ka = req.keepAlive();
 
-            // --- 普通 HTTP（只支持 GET，/play 兼容 HEAD）---
-            if (!"GET".equals(req.method) && !("HEAD".equals(req.method) && "/play".equals(req.path))) {
-                HttpResp.error(out, 405, "只支持 GET", false);
-                sock.close();
-                return;
+                // --- 本地回环内部 RPC：POST /op（供 device 侧网关/闹钟调 player op）---
+                if ("POST".equals(req.method) && "op".equals(spath)) {
+                    if (!isLoopback) {
+                        HttpResp.setContext(origin, Boolean.FALSE);
+                        HttpResp.error(out, 403, "只允许本机回环访问", false);
+                        break;
+                    }
+                    HttpResp.setContext(origin, Boolean.valueOf(ka));
+                    String reqBody = req.readBody(in, 512 * 1024);
+                    JSONObject resp = router.dispatch(reqBody);
+                    HttpResp.json(out, 200, (resp == null ? J.err("", "E_NULL", "无响应") : resp).toString(), ka);
+                    if (!ka) break;
+                    continue;
+                }
+
+                // --- 文件上传：POST /upload?name=xxx.apk（写到 /data/local/tmp/）---
+                if ("POST".equals(req.method) && "upload".equals(spath)) {
+                    HttpResp.setContext(origin, Boolean.FALSE);
+                    handleUpload(req, in, out);
+                    break;
+                }
+
+                // --- 普通 HTTP（只支持 GET，/play 兼容 HEAD）---
+                if (!"GET".equals(req.method) && !("HEAD".equals(req.method) && "/play".equals(req.path))) {
+                    HttpResp.setContext(origin, Boolean.FALSE);
+                    HttpResp.error(out, 405, "只支持 GET", false);
+                    break;
+                }
+
+                HttpResp.setContext(origin, Boolean.valueOf(ka));
+                if (com.r1.hub.ops.DirectMusicProxy.handle(req, out, isLoopback)) {
+                    break; // 代理流直接接管并结束连接
+                }
+                serveHttp(req, out, isLoopback, ka);
+                if (!ka || "favicon.ico".equals(spath)) break;
             }
-            serveHttp(req, out, isLoopback);
             sock.close();
         } catch (Throwable t) {
             if (!(t instanceof java.net.SocketTimeoutException)) {
                 L.w("连接处理异常 peer=" + peer + " " + t.getMessage());
             }
             try { sock.close(); } catch (Throwable ignore) { }
+        } finally {
+            HttpResp.clearContext();
         }
     }
 
-    private void serveHttp(HttpRequest req, OutputStream out, boolean isLoopback) throws IOException {
-        if (com.r1.hub.ops.DirectMusicProxy.handle(req, out, isLoopback)) {
-            return;
-        }
+    private void serveHttp(HttpRequest req, OutputStream out, boolean isLoopback, boolean ka) throws IOException {
         String path = stripSlash(req.path);
 
         if (path.isEmpty()) {
@@ -368,8 +424,33 @@ public final class HubServer implements WsSession.OpDispatcher {
                 return;
             }
         }
+        final WsSession targetSession = s;
+        final String rawMsg = text;
+        final String opName = peekOp;
+        final String reqId = peek != null ? peek.optString("id", "") : "";
+        java.util.concurrent.ExecutorService pool = this.rpcPool;
+        if (pool == null) {
+            dispatchRpcAndSend(targetSession, rawMsg, opName);
+            return;
+        }
+        try {
+            pool.execute(new Runnable() {
+                @Override
+                public void run() {
+                    dispatchRpcAndSend(targetSession, rawMsg, opName);
+                }
+            });
+        } catch (java.util.concurrent.RejectedExecutionException re) {
+            L.w("RPC 队列已满，拒绝 op=" + opName);
+            if ("screen.stream.start".equals(opName)) targetSession.setScreenStreaming(false);
+            targetSession.send(J.err(reqId, "E_BUSY", "服务繁忙，请稍后重试"));
+        }
+    }
+
+    private void dispatchRpcAndSend(WsSession s, String text, String peekOp) {
+        if (s.isClosed()) return;
         JSONObject resp = router.dispatch(text);
-        if (resp != null) s.send(resp);
+        if (resp != null && !s.isClosed()) s.send(resp);
         if ("screen.stream.start".equals(peekOp) && (resp == null || !resp.optBoolean("ok", false))) {
             s.setScreenStreaming(false);
         }

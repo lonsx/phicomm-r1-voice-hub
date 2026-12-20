@@ -17,6 +17,7 @@
 import ast
 import base64
 import html
+import ipaddress
 import json
 import logging
 import os
@@ -24,6 +25,7 @@ import re
 import time
 import uuid as uuidlib
 import zlib
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import parse_qs, quote, urljoin, urlparse
@@ -64,10 +66,86 @@ _QR_SESSIONS: Dict[str, Dict[str, Any]] = {}
 _QR_TTL = 300.0
 _AUTH_STATE: Dict[str, Any] = {"cookie": "", "uid": "", "nick": "", "vip": False}
 
-app = FastAPI(title="R1 Kuwo Music API")
+_SHARED_HTTP: Optional[httpx.AsyncClient] = None
+_ALLOW_NON_LAN = os.environ.get("R1_ALLOW_NON_LAN", "0").strip() == "1"
+_LAN_ORIGIN_RE = (
+    r"^https?://(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|"
+    r"172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|"
+    r"169\.254\.\d+\.\d+|\[::1\]|\[f[cd][0-9a-fA-F:]*\]|"
+    r"\[fe[89abAB][0-9a-fA-F:]*\]|[A-Za-z0-9-]+\.local)(:\d+)?$"
+)
+
+
+def _get_http() -> httpx.AsyncClient:
+    global _SHARED_HTTP
+    if _SHARED_HTTP is None or _SHARED_HTTP.is_closed:
+        _SHARED_HTTP = httpx.AsyncClient(
+            timeout=httpx.Timeout(12.0, connect=6.0),
+            limits=httpx.Limits(max_connections=32, max_keepalive_connections=16),
+            follow_redirects=True,
+        )
+    return _SHARED_HTTP
+
+
+def _is_lan_ip(raw_ip: str) -> bool:
+    s = (raw_ip or "").strip().strip("[]")
+    if not s:
+        return False
+    if s in ("testclient", "localhost"):
+        return True
+    try:
+        ip = ipaddress.ip_address(s.split("%", 1)[0])
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped:
+            ip = ip.ipv4_mapped
+        return ip.is_loopback or ip.is_private or ip.is_link_local
+    except ValueError:
+        return False
+
+
+def _is_lan_origin(origin: str) -> bool:
+    o = (origin or "").strip()
+    if not o or o.lower() == "null":
+        return True
+    try:
+        u = urlparse(o)
+        if u.scheme not in ("http", "https"):
+            return False
+        host = (u.hostname or "").lower()
+    except Exception:
+        return False
+    return host == "localhost" or host.endswith(".local") or _is_lan_ip(host)
+
+
+@asynccontextmanager
+async def _lifespan(_app: FastAPI):
+    yield
+    global _SHARED_HTTP
+    if _SHARED_HTTP is not None and not _SHARED_HTTP.is_closed:
+        await _SHARED_HTTP.aclose()
+    _SHARED_HTTP = None
+
+
+app = FastAPI(title="R1 Kuwo Music API", lifespan=_lifespan)
+
+
+@app.middleware("http")
+async def _lan_only_guard(request: Request, call_next):
+    if not _ALLOW_NON_LAN:
+        peer = request.client.host if request.client else ""
+        if not _is_lan_ip(peer):
+            return JSONResponse({"error": "LAN access only"}, status_code=403)
+        xff = request.headers.get("x-forwarded-for", "")
+        if xff and any(p.strip() and not _is_lan_ip(p) for p in xff.split(",")):
+            return JSONResponse({"error": "LAN access only"}, status_code=403)
+        origin = request.headers.get("origin", "")
+        if origin and not _is_lan_origin(origin):
+            return JSONResponse({"error": "LAN origin only"}, status_code=403)
+    return await call_next(request)
+
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origin_regex=_LAN_ORIGIN_RE if not _ALLOW_NON_LAN else r".*",
     allow_methods=["*"],
     allow_headers=["*"],
 )
@@ -149,7 +227,8 @@ def _save_persisted_auth(cookie: str, uid: str, nick: str, vip: bool = False) ->
     _URL_CACHE.clear()
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        COOKIE_FILE.write_text(
+        tmp = COOKIE_FILE.with_name(f".{COOKIE_FILE.name}.{os.getpid()}.tmp")
+        tmp.write_text(
             json.dumps(
                 {"cookie": cookie, "uid": uid, "nick": nick, "vip": vip, "updated_at": int(time.time())},
                 ensure_ascii=False,
@@ -157,6 +236,11 @@ def _save_persisted_auth(cookie: str, uid: str, nick: str, vip: bool = False) ->
             ),
             encoding="utf-8",
         )
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        tmp.replace(COOKIE_FILE)
     except Exception as exc:
         log.warning("save cookie.json failed: %s", exc)
 
@@ -291,7 +375,8 @@ async def _resolve_kuwo_url(rid: str, br: str = "", ck: Optional[Dict[str, str]]
         headers["Cookie"] = ck_hdr
 
     user_param = uid if (uid and uid != "0") else f"C_APK_guanwang_{int(time.time() * 1000)}"
-    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
+    client = _get_http()
+    if True:
         # 1) 主路径：mobi.kuwo.cn/mobi.s（携用户 Cookie + uid/sid 解析高码率/会员权限曲目）
         for b in candidates:
             params: Dict[str, str] = {
@@ -398,11 +483,12 @@ async def kuwo_search(
         hdrs["Cookie"] = ck_hdr
 
     raw_list: List[Dict[str, Any]] = []
-    async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-        # 1) 主搜：www.kuwo.cn/search/searchMusicBykeyWord
+    client = _get_http()
+    if True:
+        # 1) 主搜：www.kuwo.cn/search/searchMusicBykeyWord（走 HTTPS 防止明文 Cookie 泄露）
         try:
             r = await client.get(
-                "http://www.kuwo.cn/search/searchMusicBykeyWord",
+                "https://www.kuwo.cn/search/searchMusicBykeyWord",
                 params={
                     "vipver": "1",
                     "client": "kt",
@@ -468,14 +554,15 @@ async def kuwo_toplist(
     if ck_hdr:
         hdrs["Cookie"] = ck_hdr
     try:
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client:
-            r = await client.get(
-                "http://kbangserver.kuwo.cn/ksong.s",
-                params={"from": "pc", "fmt": "json", "pn": "0", "rn": str(limit), "type": "bang", "data": "content", "id": top_id},
-                headers=hdrs,
-            )
-            r.raise_for_status()
-            raw = r.json()
+        client = _get_http()
+        r = await client.get(
+            "http://kbangserver.kuwo.cn/ksong.s",
+            params={"from": "pc", "fmt": "json", "pn": "0", "rn": str(limit), "type": "bang", "data": "content", "id": top_id},
+            headers=hdrs,
+            timeout=10.0,
+        )
+        r.raise_for_status()
+        raw = r.json()
     except Exception as exc:
         return JSONResponse({"songs": [], "error": str(exc)}, status_code=502)
 
@@ -520,48 +607,58 @@ async def kuwo_stream(request: Request, id: str = Query(..., min_length=1), br: 
     if rng:
         req_headers["Range"] = rng
 
-    client = httpx.AsyncClient(timeout=httpx.Timeout(25.0, connect=8.0), follow_redirects=True)
-    req = client.build_request(request.method, resolved["url"], headers=req_headers)
+    client = _get_http()
+    req = client.build_request(request.method, resolved["url"], headers=req_headers, timeout=httpx.Timeout(25.0, connect=8.0))
     try:
         resp = await client.send(req, stream=True)
     except Exception as exc:
-        await client.aclose()
         return JSONResponse({"error": str(exc)}, status_code=502)
 
     out_headers = {}
-    for hk in ("content-type", "content-length", "content-range", "accept-ranges"):
+    for hk in ("content-length", "content-range", "accept-ranges"):
         if hk in resp.headers:
             out_headers[hk] = resp.headers[hk]
     out_headers.setdefault("accept-ranges", "bytes")
 
+    if resp.status_code in (403, 404, 410):
+        uid = (ck.get("userid") or ck.get("uid") or "").strip()
+        _URL_CACHE.pop(f"{uid or 'anon'}:{rid}:{br or DEFAULT_BR}", None)
+
     if request.method == "HEAD":
         await resp.aclose()
-        await client.aclose()
+        if "content-type" in resp.headers:
+            out_headers["content-type"] = resp.headers["content-type"]
         return Response(status_code=resp.status_code, headers=out_headers)
+
+    from starlette.background import BackgroundTask
+
+    async def _cleanup():
+        await resp.aclose()
 
     async def body_iter():
         try:
             async for chunk in resp.aiter_bytes(65536):
                 yield chunk
         finally:
-            await resp.aclose()
-            await client.aclose()
+            await _cleanup()
 
     return StreamingResponse(
         body_iter(),
         status_code=resp.status_code,
         headers=out_headers,
         media_type=resp.headers.get("content-type", "audio/mpeg"),
+        background=BackgroundTask(_cleanup),
     )
 
 
 @app.get("/lyric")
 async def kuwo_lyric(id: str = Query(..., min_length=1)):
     rid = _clean_rid(id)
-    async with httpx.AsyncClient(timeout=8.0, follow_redirects=True) as client:
+    client = _get_http()
+    if True:
         try:
             u = f"https://m.kuwo.cn/newh5/singles/songinfoandlrc?musicId={quote(rid)}&httpsStatus=1"
-            r = await client.get(u, headers={"User-Agent": UA, "Referer": "https://m.kuwo.cn/"})
+            r = await client.get(u, headers={"User-Agent": UA, "Referer": "https://m.kuwo.cn/"}, timeout=8.0)
             if r.status_code == 200:
                 j = r.json()
                 lrc_list = ((j.get("data") or {}).get("lrclist")) or []
@@ -752,8 +849,11 @@ async def kuwo_qr_state(key: str = Query("")):
             uid = (cookies.get("userid") or cookies.get("uid") or "").strip()
             nick = (cookies.get("uname") or cookies.get("nick") or "").strip()
             ck_hdr = format_cookie_header(cookies)
+            if not ck_hdr or not any(cookies.get(k) for k in ("userid", "uid", "websig", "sid", "t3", "lt")):
+                _QR_SESSIONS.pop(key.strip(), None)
+                return {"ok": False, "state": "error", "msg": "微信授权成功但未返回有效酷我 Cookie"}
             _save_persisted_auth(ck_hdr, uid, nick, vip=False)
-            _QR_SESSIONS.pop(key, None)
+            _QR_SESSIONS.pop(key.strip(), None)
             return {"ok": True, "state": "ok", "uid": uid, "nick": nick, "cookie": ck_hdr}
 
     # QQ 扫码会话轮询 + OAuth2 authorize -> i.kuwo.cn 回调兑换 .kuwo.cn 会话 Cookie
@@ -829,11 +929,15 @@ async def kuwo_qr_state(key: str = Query("")):
             )
             for ck_k, ck_v in kw_cookies.items():
                 cookies[ck_k] = ck_v
+        has_kw_session = any(cookies.get(k) for k in ("userid", "uid", "websig", "sid", "t3", "lt"))
+        if not oauth_code or not has_kw_session:
+            _QR_SESSIONS.pop(key.strip(), None)
+            return {"ok": False, "state": "error", "msg": "QQ 授权成功但未兑换到有效的酷我会话 Cookie"}
         uid = (cookies.get("userid") or cookies.get("uid") or cookies.get("uin") or "").lstrip("o0") or ""
         nick = (cookies.get("uname") or cookies.get("nick") or nick_hint or "").strip()
         ck_hdr = format_cookie_header(cookies)
         _save_persisted_auth(ck_hdr, uid, nick, vip=False)
-        _QR_SESSIONS.pop(key, None)
+        _QR_SESSIONS.pop(key.strip(), None)
         return {"ok": True, "state": "ok", "uid": uid, "nick": nick, "cookie": ck_hdr}
 
 

@@ -4,11 +4,12 @@ services:
     container_name: r1-navidrome
     restart: unless-stopped
     ports:
-      - "4533:4533"
+      # 仅建议绑定局域网 IP，如：R1_BIND_HOST=192.168.1.12 docker compose up -d
+      - "${R1_BIND_HOST:-0.0.0.0}:4533:4533"
     environment:
       ND_MUSICFOLDER: /music
       ND_DATAFOLDER: /data
-      ND_SCANNER_SCHEDULE: "0 0 */6 * * *"
+      ND_SCANNER_SCHEDULE: "0 */6 * * *"
       ND_LOGLEVEL: info
       ND_SESSIONTIMEOUT: 24h
       ND_ENABLETRANSCODINGCONFIG: "true"
@@ -25,7 +26,7 @@ services:
     container_name: r1-netease-api
     restart: unless-stopped
     ports:
-      - "3000:3000"
+      - "${R1_BIND_HOST:-0.0.0.0}:3000:3000"
     environment:
       NODE_ENV: production
 
@@ -36,14 +37,16 @@ services:
     container_name: r1-qq-api
     restart: unless-stopped
     ports:
-      - "3300:3300"
+      - "${R1_BIND_HOST:-0.0.0.0}:3300:3300"
     volumes:
+      # 宿主机 ./qq-data 目录需确保 UID 999 可写：chown -R 999:999 ./qq-data
       - ./qq-data:/app/web/data
     environment:
       - TZ=Asia/Shanghai
       - QQMUSIC_SERVER_HOST=0.0.0.0
       - QQMUSIC_SERVER_PORT=3300
       - QQ_COOKIE=
+      - R1_ALLOW_NON_LAN=0
 
   kuwo-api:
     # 默认拉取在线多架构镜像；如需本地构建，取消下方 build 注释并执行 docker compose up -d --build
@@ -52,7 +55,7 @@ services:
     container_name: r1-kuwo-api
     restart: unless-stopped
     ports:
-      - "3301:3301"
+      - "${R1_BIND_HOST:-0.0.0.0}:3301:3301"
     volumes:
       - ./kuwo-data:/data
     environment:
@@ -61,3 +64,4 @@ services:
       - KUWO_DEFAULT_BR=320kmp3
       - PROXY_AUDIO=1
       - KUWO_COOKIE=
+      - R1_ALLOW_NON_LAN=0

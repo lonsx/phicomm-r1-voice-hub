@@ -2,16 +2,26 @@ package com.r1.hub.ops;
 
 import com.r1.hub.J;
 import com.r1.hub.L;
+import com.r1.hub.net.Ed25519;
 import com.r1.hub.net.TlsHttp;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileInputStream;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.concurrent.Callable;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+
 /**
  * 实时天气查询（weather.query）：
- * 1. 若用户启用了和风天气（weather.enabled=true），使用 TlsHttp 请求用户配置的
- *    weather.url（API Host，兼容新老和风控制台专属域名）与 weather.key；
- * 2. 若未启用和风或和风返回异常（如 403 Invalid Host），自动回退 Open-Meteo 与 wttr.in
- *    免费实时天气接口，确保音箱端询问天气永不误入离线大模型幻觉。
+ * 1. 若用户启用了和风天气（weather.enabled=true），优先使用 Ed25519 JWT 认证
+ *    （weather.kid + weather.projectId/iss + weather.privateKey 或 weather.privateKeyPath），
+ *    未配置 JWT 时回退传统 API Key（weather.key）；
+ * 2. 若未启用和风或和风返回异常，自动回退 Open-Meteo 与 wttr.in 免费实时天气接口。
  */
 public final class WeatherAgent {
 
@@ -34,10 +44,17 @@ public final class WeatherAgent {
                 String spoken = "";
 
                 if (ConfigAgent.getBool("weather.enabled")) {
-                    String key = ConfigAgent.str("weather.key", "").trim();
-                    if (!key.isEmpty()) {
-                        spoken = queryQWeather(city, dayOffset, key);
-                        if (!spoken.isEmpty()) source = "qweather";
+                    String jwt = tryBuildQWeatherJwt();
+                    if (!jwt.isEmpty()) {
+                        spoken = queryQWeather(city, dayOffset, "", jwt);
+                        if (!spoken.isEmpty()) source = "qweather-jwt";
+                    }
+                    if (spoken.isEmpty()) {
+                        String key = ConfigAgent.str("weather.key", "").trim();
+                        if (!key.isEmpty()) {
+                            spoken = queryQWeather(city, dayOffset, key, "");
+                            if (!spoken.isEmpty()) source = "qweather";
+                        }
                     }
                 }
                 if (spoken.isEmpty()) {
@@ -61,12 +78,68 @@ public final class WeatherAgent {
         });
     }
 
-    private static String queryQWeather(String city, int dayOffset, String key) {
+    /** 构造和风 Ed25519 JWT；缺少任一必要项或私钥解析失败时返回空串 */
+    static String tryBuildQWeatherJwt() {
+        String kid = ConfigAgent.str("weather.kid", "").trim();
+        String projectId = ConfigAgent.str("weather.projectId", "").trim();
+        String iss = ConfigAgent.str("weather.iss", "").trim();
+        String sub = !projectId.isEmpty() ? projectId : iss;
+        if (kid.isEmpty() || sub.isEmpty()) return "";
+        String rawKey = ConfigAgent.str("weather.privateKey", "").trim();
+        if (rawKey.isEmpty()) {
+            String keyPath = ConfigAgent.str("weather.privateKeyPath", "").trim();
+            if (!keyPath.isEmpty()) rawKey = readKeyFile(keyPath);
+        }
+        if (rawKey.isEmpty()) return "";
+        byte[] seed = Ed25519.parseSeed(rawKey);
+        if (seed == null) {
+            L.w("[weather] 和风 Ed25519 私钥格式无法解析（支持 PKCS#8 PEM / Base64 / 64 位 Hex）");
+            return "";
+        }
+        try {
+            return Ed25519.buildQWeatherJwt(kid, sub, seed, System.currentTimeMillis() / 1000L);
+        } catch (Throwable t) {
+            L.w("[weather] 生成和风 JWT 失败: " + t.getMessage());
+            return "";
+        }
+    }
+
+    private static String readKeyFile(String path) {
+        File f = new File(path);
+        if (!f.exists() || !f.isFile() || f.length() <= 0 || f.length() > 16384L) return "";
+        FileInputStream fis = null;
+        try {
+            fis = new FileInputStream(f);
+            ByteArrayOutputStream bos = new ByteArrayOutputStream((int) f.length());
+            byte[] buf = new byte[1024];
+            int n;
+            while ((n = fis.read(buf)) > 0) bos.write(buf, 0, n);
+            return new String(bos.toByteArray(), "UTF-8").trim();
+        } catch (Throwable t) {
+            L.w("[weather] 读取私钥文件失败: " + t.getMessage());
+            return "";
+        } finally {
+            if (fis != null) try { fis.close(); } catch (Throwable ignore) { }
+        }
+    }
+
+    private static String queryQWeather(String city, int dayOffset, String key, String jwt) {
         try {
             String host = ConfigAgent.str("weather.url", "https://devapi.qweather.com").trim();
             if (host.isEmpty()) host = "https://devapi.qweather.com";
             if (!host.startsWith("http://") && !host.startsWith("https://")) host = "https://" + host;
             while (host.endsWith("/")) host = host.substring(0, host.length() - 1);
+
+            final Map<String, String> headers;
+            final String keyQuery;
+            if (jwt != null && !jwt.isEmpty()) {
+                headers = new HashMap<String, String>();
+                headers.put("Authorization", "Bearer " + jwt);
+                keyQuery = "";
+            } else {
+                headers = null;
+                keyQuery = "&key=" + TlsHttp.urlEnc(key);
+            }
 
             // GeoAPI 与 Weather API 共用自定义 Host（新控制台），老域名需走 geoapi.qweather.com/v2/city/lookup
             String geoHost = host.contains("devapi.qweather.com")
@@ -75,8 +148,8 @@ public final class WeatherAgent {
             String geoPath = geoHost.contains("geoapi.qweather.com")
                     ? "/v2/city/lookup?location="
                     : "/geo/v2/city/lookup?location=";
-            String geoUrl = geoHost + geoPath + TlsHttp.urlEnc(city) + "&key=" + TlsHttp.urlEnc(key);
-            TlsHttp.Resp gr = TlsHttp.get(geoUrl, null, "", false);
+            String geoUrl = geoHost + geoPath + TlsHttp.urlEnc(city) + keyQuery;
+            TlsHttp.Resp gr = TlsHttp.get(geoUrl, headers, "", false);
             JSONObject gJson = new JSONObject(gr.text());
             if (!"200".equals(gJson.optString("code", ""))) {
                 L.w("[weather] 和风 Geo 失败: " + gr.code + " body=" + gr.text());
@@ -89,27 +162,45 @@ public final class WeatherAgent {
             String locName = loc.optString("name", city);
             if (locId.isEmpty()) return "";
 
-            String d3Url = host + "/v7/weather/3d?location=" + TlsHttp.urlEnc(locId) + "&key=" + TlsHttp.urlEnc(key);
-            TlsHttp.Resp d3r = TlsHttp.get(d3Url, null, "", false);
+            final String d3Url = host + "/v7/weather/3d?location=" + TlsHttp.urlEnc(locId) + keyQuery;
+            final String nowUrl = host + "/v7/weather/now?location=" + TlsHttp.urlEnc(locId) + keyQuery;
+            Future<TlsHttp.Resp> nowFuture = null;
+            if (dayOffset == 0) {
+                nowFuture = MusicAgent.submitSharedIo(new Callable<TlsHttp.Resp>() {
+                    @Override
+                    public TlsHttp.Resp call() throws Exception {
+                        return TlsHttp.get(nowUrl, headers, "", false);
+                    }
+                });
+            }
+            TlsHttp.Resp d3r = TlsHttp.get(d3Url, headers, "", false);
             JSONObject d3Json = new JSONObject(d3r.text());
             if (!"200".equals(d3Json.optString("code", ""))) {
+                if (nowFuture != null) nowFuture.cancel(true);
                 L.w("[weather] 和风 3d 失败: " + d3r.code + " body=" + d3r.text());
                 return "";
             }
             JSONArray daily = d3Json.optJSONArray("daily");
-            if (daily == null || daily.length() == 0) return "";
+            if (daily == null || daily.length() == 0) {
+                if (nowFuture != null) nowFuture.cancel(true);
+                return "";
+            }
             JSONObject day = daily.optJSONObject(Math.min(dayOffset, daily.length() - 1));
-            if (day == null) return "";
+            if (day == null) {
+                if (nowFuture != null) nowFuture.cancel(true);
+                return "";
+            }
 
             String nowTemp = "";
-            if (dayOffset == 0) {
+            if (nowFuture != null) {
                 try {
-                    TlsHttp.Resp nr = TlsHttp.get(host + "/v7/weather/now?location="
-                            + TlsHttp.urlEnc(locId) + "&key=" + TlsHttp.urlEnc(key), null, "", false);
+                    TlsHttp.Resp nr = nowFuture.get(4000L, TimeUnit.MILLISECONDS);
                     JSONObject nj = new JSONObject(nr.text());
                     JSONObject nowObj = "200".equals(nj.optString("code", "")) ? nj.optJSONObject("now") : null;
                     if (nowObj != null) nowTemp = nowObj.optString("temp", "");
-                } catch (Throwable ignore) { }
+                } catch (Throwable ignore) {
+                    nowFuture.cancel(true);
+                }
             }
             String textDay = day.optString("textDay", "");
             String tMin = day.optString("tempMin", "");

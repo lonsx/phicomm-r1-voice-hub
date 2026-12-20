@@ -89,7 +89,7 @@ final class EdgeTtsClient {
                 throw he;
             }
         }
-        return synthesizeOne(text, ssmlVoice, timeoutMs);
+        throw new IOException("Edge-TTS 合成失败");
     }
 
     static boolean isRateLimitStatus(int statusCode) {
@@ -162,7 +162,11 @@ final class EdgeTtsClient {
                     }
                     ws = popped;
                 }
-                if (ws == null) ws = connectFreshWs(timeoutMs);
+                if (ws == null) {
+                    ws = connectFreshWs(timeoutMs);
+                } else {
+                    ws.setSoTimeout(Math.max(5000, timeoutMs));
+                }
             } else {
                 ws = connectFreshWs(timeoutMs);
             }
@@ -239,8 +243,7 @@ final class EdgeTtsClient {
             fmt.setTimeZone(TimeZone.getTimeZone("GMT"));
             Date parsed = fmt.parse(rfc1123Date.trim());
             if (parsed == null) return false;
-            long clientNow = System.currentTimeMillis() + clockSkewMs;
-            clockSkewMs += (parsed.getTime() - clientNow);
+            clockSkewMs = parsed.getTime() - System.currentTimeMillis();
             return true;
         } catch (Throwable ignore) {
             return false;
