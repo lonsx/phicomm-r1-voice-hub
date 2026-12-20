@@ -99,11 +99,11 @@ WEB_TTS_SPEAKERS: Dict[str, str] = {
     "en_male": "en_male_adam_conversation_bigtts",
 }
 WEB_ORIGIN = "https://www.doubao.com"
-WEB_LOGIN_URL = "https://www.doubao.com/chat/"
-WEB_QR_GET_URL = "https://www.doubao.com/passport/web/get_qrcode/"
-WEB_QR_CHECK_URL = "https://www.doubao.com/passport/web/check_qrconnect/"
+WEB_LOGIN_URL = "https://www.doubao.com/chat/?from=r1gw"
 WEB_PROFILE_URL = "https://www.doubao.com/alice/profile/self"
 WEB_AID = "497858"
+WEB_REQUIRED_COOKIES = ("sessionid", "sid_guard", "uid_tt")
+WEB_KNOWN_COOKIES = ("sessionid", "sid_guard", "uid_tt", "ttwid", "odin_tt")
 
 WEB_FIXED_QUERY: Dict[str, str] = {
     "version_code": "20800",
@@ -125,21 +125,6 @@ WEB_USER_AGENT = (
     "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
 
-
-def _web_qr_headers(csrf_tok: str = "") -> Dict[str, str]:
-    h = {
-        "User-Agent": WEB_USER_AGENT,
-        "Accept": "application/json, text/javascript, */*; q=0.01",
-        "Accept-Language": "zh-CN,zh;q=0.9",
-        "Origin": WEB_ORIGIN,
-        "Referer": WEB_LOGIN_URL,
-        "Sec-Fetch-Site": "same-origin",
-        "Sec-Fetch-Mode": "cors",
-        "Sec-Fetch-Dest": "empty",
-    }
-    if csrf_tok:
-        h["x-tt-passport-csrf-token"] = csrf_tok
-    return h
 
 WEB_AUTH_ERROR_CODE = 709599054
 WEB_AUTH_KEYWORDS = ("cookie", "auth", "login", "session", "unauthorized", "expired")
@@ -177,8 +162,8 @@ _WS_HDR_PARAM = (
 
 _LOCK = threading.RLock()
 _IME_ASYNC_LOCK: Optional[asyncio.Lock] = None
-_QR_SESSIONS: Dict[str, Dict[str, Any]] = {}
-_QR_MAX_SESSIONS = 12
+_PENDING_WEB_COOKIE: Optional[Dict[str, Any]] = None
+_PENDING_TTL_S = 600
 
 
 class DoubaoNoSpeech(Exception):
@@ -1032,200 +1017,9 @@ async def _fetch_profile_nickname(cookies: Dict[str, str], timeout_s: float = 8.
     return ""
 
 
-async def doubao_web_qr_start(timeout_s: float = 10.0) -> Dict[str, Any]:
-    """申请豆包官网 Passport 扫码登录二维码（返回 data:image/png;base64,... 与 token）。"""
-    qp = {
-        "aid": WEB_AID,
-        "service": WEB_ORIGIN,
-        "account_sdk_source": "web",
-        "language": "zh",
-        "next": WEB_LOGIN_URL,
-    }
-    headers = _web_qr_headers()
-    async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=True) as c:
-        # 先访问 /chat/ 预热拿到 ttwid / hook_slardar_session_id，避免 Passport 扫码确认时缺会话 Cookie 报 2156
-        try:
-            await c.get(
-                WEB_LOGIN_URL,
-                headers={
-                    "User-Agent": WEB_USER_AGENT,
-                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                    "Accept-Language": "zh-CN,zh;q=0.9",
-                },
-            )
-        except Exception as e:
-            log.warning("doubao_web /chat/ warmup warning: %s", e)
-        r = await c.get(WEB_QR_GET_URL, params=qp, headers=headers)
-        r.raise_for_status()
-        j = r.json()
-        jar_cookies = {ck.name: ck.value for ck in c.cookies.jar if ck.value}
-        log.info("doubao_web qr/get msg=%s cookies=%s logid=%s",
-                 j.get("message"), sorted(jar_cookies.keys()), r.headers.get("x-tt-logid", ""))
-    data = j.get("data") or {}
-    if j.get("message") != "success" or not data.get("token"):
-        err_code = data.get("error_code")
-        desc = data.get("description") or j.get("message") or "获取二维码失败"
-        raise RuntimeError(f"豆包二维码接口异常 ({err_code}): {desc}")
-
-    token = str(data["token"])
-    qr_img = str(data.get("qrcode") or "")
-    if qr_img and not qr_img.startswith("data:"):
-        qr_img = "data:image/png;base64," + qr_img
-
-    with _LOCK:
-        # 清理过期临时会话
-        now = time.time()
-        expired_keys = [k for k, v in _QR_SESSIONS.items() if now - v.get("ts", 0) > 600]
-        for k in expired_keys:
-            _QR_SESSIONS.pop(k, None)
-        while len(_QR_SESSIONS) >= _QR_MAX_SESSIONS:
-            oldest = min(_QR_SESSIONS, key=lambda k: _QR_SESSIONS[k].get("ts", 0))
-            _QR_SESSIONS.pop(oldest, None)
-        _QR_SESSIONS[token] = {"cookies": jar_cookies, "ts": now, "created": time.monotonic()}
-
-    return {
-        "ok": True,
-        "token": token,
-        "qrcode": qr_img,
-        "qrcode_index_url": str(data.get("qrcode_index_url") or ""),
-        "expire_time": data.get("expire_time") or 0,
-        "web_name": str(data.get("web_name") or "豆包 Web"),
-        "captcha": bool(data.get("captcha")),
-    }
-
-
-async def doubao_web_qr_check(token: str, timeout_s: float = 10.0) -> Dict[str, Any]:
-    """轮询豆包扫码状态；confirmed 时自动跟随 redirect_url 提取完整 Cookie 并持久化。"""
-    tok = (token or "").strip()
-    if not tok:
-        return {"ok": False, "status": "error", "error": "缺少二维码 token"}
-
-    with _LOCK:
-        sess_buf = _QR_SESSIONS.get(tok)
-        if not sess_buf or time.monotonic() - float(sess_buf.get("created", 0)) > 600:
-            _QR_SESSIONS.pop(tok, None)
-            return {"ok": True, "status": "expired", "message": "二维码已过期，请点击刷新"}
-        init_cookies = dict(sess_buf.get("cookies") or {})
-
-    qp = {
-        "aid": WEB_AID,
-        "service": WEB_ORIGIN,
-        "account_sdk_source": "web",
-        "language": "zh",
-        "next": WEB_LOGIN_URL,
-        "token": tok,
-        "need_short_url": "true",
-    }
-    csrf_tok = init_cookies.get("passport_csrf_token") or init_cookies.get("passport_csrf_token_default") or ""
-    headers = _web_qr_headers(csrf_tok)
-    async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False, cookies=init_cookies) as c:
-        r = await c.get(WEB_QR_CHECK_URL, params=qp, headers=headers)
-        r.raise_for_status()
-        try:
-            j = r.json()
-        except Exception:
-            return {"ok": False, "status": "error", "error": "豆包扫码接口返回非 JSON 响应"}
-        merged_cookies = dict(init_cookies)
-        for ck in c.cookies.jar:
-            if ck.value:
-                merged_cookies[ck.name] = ck.value
-        with _LOCK:
-            if tok in _QR_SESSIONS:
-                _QR_SESSIONS[tok]["cookies"] = dict(merged_cookies)
-
-        data = j.get("data") or {}
-        if data.get("captcha"):
-            return {"ok": True, "status": "captcha", "message": "触发豆包安全验证，请改用手动导入 Cookie 登录"}
-
-        st = str(data.get("status") or "").lower()
-        if st in ("new", "waiting"):
-            return {"ok": True, "status": "new", "message": "等待手机豆包 App 扫码…"}
-        if st == "scanned":
-            return {"ok": True, "status": "scanned", "message": "已扫码，请在手机豆包 App 点击确认登录"}
-        if st == "expired":
-            with _LOCK:
-                _QR_SESSIONS.pop(tok, None)
-            return {"ok": True, "status": "expired", "message": "二维码已过期，请点击刷新"}
-        if st == "refused":
-            with _LOCK:
-                _QR_SESSIONS.pop(tok, None)
-            return {"ok": True, "status": "refused", "message": "已在手机端取消登录"}
-        if st != "confirmed":
-            err_code = data.get("error_code")
-            desc = data.get("description") or j.get("message") or st or "未知状态"
-            err_num = 0
-            try:
-                err_num = int(err_code) if err_code not in (None, "") else 0
-            except (TypeError, ValueError):
-                err_num = -1
-            if err_num != 0:
-                log.warning("doubao_web qr/check err=%s status=%s desc=%s logid=%s",
-                            err_code, st, desc, r.headers.get("x-tt-logid", ""))
-                if err_num == 2156 or "繁忙" in desc:
-                    return {
-                        "ok": True,
-                        "status": "busy",
-                        "error_code": err_code,
-                        "retryable": True,
-                        "message": f"豆包服务繁忙 ({err_code})，正在自动重试…",
-                    }
-                return {"ok": False, "status": "error", "error_code": err_code, "error": f"({err_code}) {desc}"}
-            return {"ok": True, "status": st or "new", "message": desc}
-
-        # confirmed：跟随 redirect_url 与访问 /chat 收集完整 Cookie（含 sessionid / sid_tt / ttwid）
-        redirect_url = str(data.get("redirect_url") or "").strip()
-        if redirect_url and urlparse(redirect_url).scheme not in ("http", "https"):
-            redirect_url = ""
-        html_text = ""
-        follow_client = httpx.AsyncClient(timeout=timeout_s, follow_redirects=True, cookies=merged_cookies)
-        async with follow_client as fc:
-            if redirect_url:
-                try:
-                    rr = await fc.get(redirect_url, headers={"User-Agent": WEB_USER_AGENT, "Referer": WEB_LOGIN_URL})
-                    html_text = rr.text or ""
-                except Exception as e:
-                    log.warning("doubao_web redirect follow warning: %s", e)
-            try:
-                cr = await fc.get(WEB_LOGIN_URL, headers={"User-Agent": WEB_USER_AGENT, "Referer": WEB_ORIGIN})
-                if not html_text:
-                    html_text = cr.text or ""
-            except Exception as e:
-                log.warning("doubao_web chat page fetch warning: %s", e)
-            for ck in fc.cookies.jar:
-                if ck.value:
-                    merged_cookies[ck.name] = ck.value
-
-    if not merged_cookies:
-        return {"ok": False, "status": "error", "error": "扫码确认成功，但未收到有效 Cookie"}
-
-    dev_id, web_id = _extract_web_ids_from_html_or_cookies(html_text, merged_cookies)
-    nickname = await _fetch_profile_nickname(merged_cookies, timeout_s=timeout_s)
-    saved = save_web_session({
-        "cookies": merged_cookies,
-        "device_id": dev_id,
-        "web_id": web_id,
-        "nickname": nickname,
-    })
-    with _LOCK:
-        _QR_SESSIONS.pop(tok, None)
-
-    return {
-        "ok": True,
-        "status": "confirmed",
-        "message": f"登录成功{('：' + nickname) if nickname else ''}",
-        "session": {
-            "logged": True,
-            "nickname": saved.get("nickname") or "",
-            "device_id": saved.get("device_id") or "",
-            "web_id": saved.get("web_id") or "",
-            "cookie_count": len(saved.get("cookies") or {}),
-            "updated_at": saved.get("updated_at") or 0,
-        },
-    }
-
-
-async def import_web_session(raw_input: str, device_id: str = "", web_id: str = "") -> Dict[str, Any]:
-    """支持手动粘贴 Cookie 头字符串或 JSON（含 cookies/device_id/web_id）导入会话。"""
+def _parse_raw_web_cookie_input(
+    raw_input: str, device_id: str = "", web_id: str = ""
+) -> Tuple[Dict[str, str], str, str]:
     s = (raw_input or "").strip()
     if not s:
         raise ValueError("请输入豆包 Cookie 或 asr_params.json 内容")
@@ -1235,7 +1029,7 @@ async def import_web_session(raw_input: str, device_id: str = "", web_id: str = 
     if s.startswith("{"):
         obj = json.loads(s)
         if isinstance(obj.get("cookies"), dict):
-            cookies = {str(k): str(v) for k, v in obj["cookies"].items() if k}
+            cookies = {str(k): str(v) for k, v in obj["cookies"].items() if k and v}
         elif isinstance(obj.get("cookie"), str):
             cookies = parse_cookie_header(obj["cookie"])
         did = did or str(obj.get("device_id") or "").strip()
@@ -1246,6 +1040,98 @@ async def import_web_session(raw_input: str, device_id: str = "", web_id: str = 
         cookies = parse_cookie_header(s)
     if not cookies:
         raise ValueError("未能解析出任何 Cookie 键值对，请检查格式")
+    return cookies, did, wid
+
+
+def _pending_summary(buf: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    if not buf:
+        return {
+            "has_pending": False,
+            "source": "",
+            "cookie_count": 0,
+            "present_keys": [],
+            "missing_required": list(WEB_REQUIRED_COOKIES),
+            "updated_at": 0,
+            "expires_in": 0,
+        }
+    cookies = buf.get("cookies") or {}
+    age = max(0.0, time.monotonic() - float(buf.get("created_mono", 0.0)))
+    return {
+        "has_pending": True,
+        "source": str(buf.get("source") or "extension"),
+        "cookie_count": len(cookies),
+        "present_keys": [k for k in WEB_KNOWN_COOKIES if k in cookies],
+        "missing_required": [k for k in WEB_REQUIRED_COOKIES if k not in cookies],
+        "updated_at": int(buf.get("updated_at") or 0),
+        "expires_in": max(0, int(_PENDING_TTL_S - age)),
+    }
+
+
+def stage_pending_web_cookie(
+    raw_input: str, device_id: str = "", web_id: str = "", source: str = "extension"
+) -> Dict[str, Any]:
+    """将浏览器扩展回填的豆包 Cookie 暂存在内存（不覆盖当前已生效会话，待用户点击保存）。"""
+    global _PENDING_WEB_COOKIE
+    cookies, did, wid = _parse_raw_web_cookie_input(raw_input, device_id=device_id, web_id=web_id)
+    missing = [k for k in WEB_REQUIRED_COOKIES if k not in cookies]
+    if missing:
+        raise ValueError(f"Cookie 不完整，缺少关键字段: {', '.join(missing)}")
+    buf = {
+        "cookies": cookies,
+        "device_id": did,
+        "web_id": wid,
+        "source": (source or "extension").strip()[:32],
+        "updated_at": int(time.time()),
+        "created_mono": time.monotonic(),
+    }
+    with _LOCK:
+        _PENDING_WEB_COOKIE = buf
+        return _pending_summary(buf)
+
+
+def get_pending_web_cookie() -> Dict[str, Any]:
+    """查询当前暂存的豆包 Cookie 摘要（仅返回脱敏元信息，不暴露 Cookie 原值）。"""
+    global _PENDING_WEB_COOKIE
+    with _LOCK:
+        if _PENDING_WEB_COOKIE:
+            age = time.monotonic() - float(_PENDING_WEB_COOKIE.get("created_mono", 0.0))
+            if age > _PENDING_TTL_S:
+                _PENDING_WEB_COOKIE = None
+        return _pending_summary(_PENDING_WEB_COOKIE)
+
+
+def clear_pending_web_cookie() -> None:
+    global _PENDING_WEB_COOKIE
+    with _LOCK:
+        _PENDING_WEB_COOKIE = None
+
+
+async def apply_pending_web_cookie() -> Dict[str, Any]:
+    """将暂存区中的豆包 Cookie 正式持久化保存并激活。"""
+    global _PENDING_WEB_COOKIE
+    with _LOCK:
+        if not _PENDING_WEB_COOKIE:
+            raise ValueError("暂无待保存的豆包 Cookie，请先在豆包页面完成登录")
+        age = time.monotonic() - float(_PENDING_WEB_COOKIE.get("created_mono", 0.0))
+        if age > _PENDING_TTL_S:
+            _PENDING_WEB_COOKIE = None
+            raise ValueError("暂存 Cookie 已过期，请重新打开豆包页面触发同步")
+        snap = dict(_PENDING_WEB_COOKIE)
+    raw = json.dumps({
+        "cookies": snap["cookies"],
+        "device_id": snap.get("device_id") or "",
+        "web_id": snap.get("web_id") or "",
+    })
+    sess = await import_web_session(raw, device_id=snap.get("device_id") or "", web_id=snap.get("web_id") or "")
+    with _LOCK:
+        if _PENDING_WEB_COOKIE is not None and _PENDING_WEB_COOKIE.get("updated_at") == snap.get("updated_at"):
+            _PENDING_WEB_COOKIE = None
+    return sess
+
+
+async def import_web_session(raw_input: str, device_id: str = "", web_id: str = "") -> Dict[str, Any]:
+    """支持手动粘贴 Cookie 头字符串或 JSON（含 cookies/device_id/web_id）导入会话。"""
+    cookies, did, wid = _parse_raw_web_cookie_input(raw_input, device_id=device_id, web_id=web_id)
     if not wid:
         wid = _gen_numeric_id()
     if not did:

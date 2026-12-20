@@ -45,6 +45,40 @@ def _ensure_stubs_if_needed():
                         pass
                 m.Communicate = _DummyComm
             sys.modules[mod] = m
+    if "fastapi" not in sys.modules:
+        try:
+            __import__("fastapi")
+        except ImportError:
+            fa = types.ModuleType("fastapi")
+            class _DummyApp:
+                def __init__(self, *a, **kw):
+                    self.routes = []
+                def middleware(self, *a, **kw):
+                    return lambda fn: fn
+                def add_middleware(self, *a, **kw):
+                    pass
+                def _reg(self, method, path):
+                    def _dec(fn):
+                        self.routes.append(types.SimpleNamespace(path=path, methods={method}))
+                        return fn
+                    return _dec
+                def get(self, p, *a, **kw): return self._reg("GET", p)
+                def post(self, p, *a, **kw): return self._reg("POST", p)
+                def delete(self, p, *a, **kw): return self._reg("DELETE", p)
+            fa.FastAPI = _DummyApp
+            fa.File = lambda *a, **kw: None
+            fa.Request = object
+            fa.UploadFile = object
+            fa_mw = types.ModuleType("fastapi.middleware")
+            fa_cors = types.ModuleType("fastapi.middleware.cors")
+            fa_cors.CORSMiddleware = object
+            fa_resp = types.ModuleType("fastapi.responses")
+            for cls_name in ("HTMLResponse", "JSONResponse", "Response", "StreamingResponse"):
+                setattr(fa_resp, cls_name, type(cls_name, (), {}))
+            sys.modules["fastapi"] = fa
+            sys.modules["fastapi.middleware"] = fa_mw
+            sys.modules["fastapi.middleware.cors"] = fa_cors
+            sys.modules["fastapi.responses"] = fa_resp
 
 
 _ensure_stubs_if_needed()
@@ -325,71 +359,68 @@ class GatewayCoreTest(unittest.TestCase):
                     self.assertEqual("edge", used2)
                     self.assertEqual(fake_mp3, out2)
 
-    def test_doubao_web_qr_warmup_and_2156_retryable(self):
-        class _FakeCookie:
-            def __init__(self, name, value):
-                self.name = name
-                self.value = value
+    def test_doubao_ext_zip_and_pending_cookie_flow(self):
+        import io
+        import zipfile
+        import doubao_ext
+        import app as gw_app
 
-        class _FakeJar:
-            def __init__(self):
-                self.jar = []
+        # 1. Extension ZIP embeds exact gateway URL and valid manifest/config
+        zbytes = doubao_ext.build_extension_zip("http://192.168.1.12:8090/")
+        with zipfile.ZipFile(io.BytesIO(zbytes), "r") as zf:
+            names = set(zf.namelist())
+            self.assertTrue({"manifest.json", "config.json", "background.js", "popup.html", "popup.js", "README.txt"}.issubset(names))
+            manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
+            cfg = json.loads(zf.read("config.json").decode("utf-8"))
+            self.assertEqual(3, manifest["manifest_version"])
+            self.assertIn("http://192.168.1.12:8090/*", manifest["host_permissions"])
+            self.assertIn("https://*.doubao.com/*", manifest["host_permissions"])
+            self.assertEqual("http://192.168.1.12:8090", cfg["gateway_url"])
 
-        class _FakeResp:
-            def __init__(self, data):
-                self._data = data
-                self.headers = {"x-tt-logid": "log-test-1"}
-            def raise_for_status(self):
-                pass
-            def json(self):
-                return self._data
+        # 2. LAN origin guard allows browser extensions while blocking public HTTP(S) origins
+        import re
+        self.assertTrue(gw_app._is_lan_origin("chrome-extension://abcdefghijklmnopabcdefghijklmnop"))
+        self.assertTrue(gw_app._is_lan_origin("moz-extension://12345678-1234-1234-1234-1234567890ab"))
+        self.assertFalse(gw_app._is_lan_origin("https://evil.example.com"))
+        self.assertFalse(gw_app._is_lan_origin("chrome-extension://bad!"))
+        self.assertIsNotNone(re.match(gw_app._LAN_ORIGIN_RE, "chrome-extension://abcdefghijklmnopabcdefghijklmnop"))
+        self.assertIsNone(re.match(gw_app._LAN_ORIGIN_RE, "https://evil.example.com"))
+        route_map = {(r.path, tuple(sorted(r.methods))) for r in gw_app.app.routes if "doubao_web" in r.path}
+        self.assertTrue(all("/qr/" not in p for p, _ in route_map))
+        self.assertIn(("/api/doubao_web/extension.zip", ("GET",)), route_map)
+        self.assertIn(("/api/doubao_web/pending_cookie", ("GET",)), route_map)
+        self.assertIn(("/api/doubao_web/pending_cookie", ("POST",)), route_map)
+        self.assertIn(("/api/doubao_web/pending_cookie", ("DELETE",)), route_map)
+        self.assertIn(("/api/doubao_web/pending_cookie/apply", ("POST",)), route_map)
 
-        calls = []
+        # 3. Pending cookie staging validates required cookies, masks GET output, and applies cleanly
+        doubao_free.clear_pending_web_cookie()
+        self.assertFalse(doubao_free.get_pending_web_cookie()["has_pending"])
+        with self.assertRaises(ValueError):
+            doubao_free.stage_pending_web_cookie("ttwid=only_ttwid")
 
-        class _FakeClient:
-            def __init__(self, *a, **kw):
-                self.cookies = _FakeJar()
-                self.init_cookies = kw.get("cookies") or {}
-            async def __aenter__(self):
-                return self
-            async def __aexit__(self, *a):
-                return False
-            async def get(self, url, params=None, headers=None):
-                calls.append((url, dict(headers or {}), dict(self.init_cookies)))
-                if url == doubao_free.WEB_LOGIN_URL:
-                    self.cookies.jar.append(_FakeCookie("ttwid", "tw1"))
-                    return _FakeResp({})
-                if url == doubao_free.WEB_QR_GET_URL:
-                    self.cookies.jar.extend([
-                        _FakeCookie("odin_tt", "od1"),
-                        _FakeCookie("passport_csrf_token", "cs1"),
-                    ])
-                    return _FakeResp({"message": "success", "data": {"token": "tok_2156", "qrcode": "abc"}})
-                return _FakeResp({
-                    "message": "error",
-                    "data": {"error_code": 2156, "description": "服务繁忙，请刷新页面或清除缓存后重试", "status": ""},
-                })
+        staged = doubao_free.stage_pending_web_cookie(
+            "sessionid=sec123; sid_guard=guard456; uid_tt=uid789; ttwid=tw000",
+            source="extension",
+        )
+        self.assertTrue(staged["has_pending"])
+        self.assertEqual(4, staged["cookie_count"])
+        self.assertEqual([], staged["missing_required"])
+        self.assertNotIn("sec123", json.dumps(staged))
+        self.assertNotIn("cookies", staged)
 
-        doubao_free._QR_SESSIONS.clear()
-        with mock.patch.object(doubao_free.httpx, "AsyncClient", _FakeClient):
-            started = asyncio.run(doubao_free.doubao_web_qr_start())
-            self.assertTrue(started["ok"])
-            self.assertEqual("tok_2156", started["token"])
-            self.assertEqual(doubao_free.WEB_LOGIN_URL, calls[0][0])
-            self.assertEqual(doubao_free.WEB_QR_GET_URL, calls[1][0])
-            saved_ck = doubao_free._QR_SESSIONS["tok_2156"]["cookies"]
-            self.assertEqual("tw1", saved_ck["ttwid"])
-            self.assertEqual("od1", saved_ck["odin_tt"])
-            self.assertEqual("cs1", saved_ck["passport_csrf_token"])
-
-            checked = asyncio.run(doubao_free.doubao_web_qr_check("tok_2156"))
-            self.assertTrue(checked["ok"])
-            self.assertEqual("busy", checked["status"])
-            self.assertTrue(checked["retryable"])
-            self.assertEqual(2156, checked["error_code"])
-            self.assertEqual("cs1", calls[2][1].get("x-tt-passport-csrf-token"))
-            self.assertEqual("tw1", calls[2][2].get("ttwid"))
-        doubao_free._QR_SESSIONS.clear()
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.dict(os.environ, {"R1_GW_DATA_DIR": td}), \
+                 mock.patch.object(doubao_free, "_fetch_profile_nickname", return_value="测试用户"):
+                sess = asyncio.run(doubao_free.apply_pending_web_cookie())
+                self.assertTrue(sess["logged"])
+                self.assertEqual("测试用户", sess["nickname"])
+                self.assertEqual(4, sess["cookie_count"])
+                self.assertFalse(doubao_free.get_pending_web_cookie()["has_pending"])
+                loaded = doubao_free.load_web_session()
+                self.assertIsNotNone(loaded)
+                self.assertEqual("sec123", loaded["cookies"]["sessionid"])
+        doubao_free.clear_pending_web_cookie()
 
 
 if __name__ == "__main__":

@@ -35,16 +35,19 @@ from config_store import (
     save_config,
     split_tokens,
 )
+from doubao_ext import build_extension_zip
 from doubao_free import (
+    apply_pending_web_cookie,
+    clear_pending_web_cookie,
     clear_web_session,
     close_doubao_http_client,
-    doubao_web_qr_check,
-    doubao_web_qr_start,
     doubao_web_tts_chunks,
     ensure_ime_creds,
+    get_pending_web_cookie,
     ime_creds_status,
     import_web_session,
     load_web_session,
+    stage_pending_web_cookie,
     web_session_status,
 )
 from nlu_engine import decide as nlu_decide, is_meta_question, parse_llm_command
@@ -179,10 +182,11 @@ async def lifespan(_app: FastAPI):
 
 _ALLOW_NON_LAN = os.environ.get("R1_ALLOW_NON_LAN", "0").strip() == "1"
 _LAN_ORIGIN_RE = (
-    r"^https?://(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|"
+    r"^((chrome-extension|moz-extension|extension)://[A-Za-z0-9-]{8,64}|"
+    r"https?://(localhost|127\.\d+\.\d+\.\d+|10\.\d+\.\d+\.\d+|"
     r"172\.(1[6-9]|2\d|3[01])\.\d+\.\d+|192\.168\.\d+\.\d+|"
     r"169\.254\.\d+\.\d+|\[::1\]|\[f[cd][0-9a-fA-F:]*\]|"
-    r"\[fe[89abAB][0-9a-fA-F:]*\]|[A-Za-z0-9-]+\.local)(:\d+)?$"
+    r"\[fe[89abAB][0-9a-fA-F:]*\]|[A-Za-z0-9-]+\.local)(:\d+)?)$"
 )
 
 
@@ -207,6 +211,8 @@ def _is_lan_origin(origin: str) -> bool:
         return True
     try:
         u = urlparse(o)
+        if u.scheme in ("chrome-extension", "moz-extension", "extension"):
+            return bool(re.fullmatch(r"[A-Za-z0-9-]{8,64}", u.netloc or ""))
         if u.scheme not in ("http", "https"):
             return False
         host = (u.hostname or "").lower()
@@ -407,25 +413,59 @@ async def api_doubao_web_status():
     return {"ok": True, **web_session_status()}
 
 
-@app.post("/api/doubao_web/qr/get")
-async def api_doubao_web_qr_get():
+@app.get("/api/doubao_web/extension.zip")
+async def api_doubao_web_extension_zip(request: Request):
+    proto = (request.headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if proto not in ("http", "https"):
+        proto = request.url.scheme
+    host = (request.headers.get("x-forwarded-host") or request.headers.get("host") or "").split(",")[0].strip()
+    gw_url = f"{proto}://{host}" if host else str(request.base_url).rstrip("/")
     try:
-        return await doubao_web_qr_start()
+        data = build_extension_zip(gw_url)
     except Exception as e:
-        return JSONResponse({"ok": False, "error": str(e)}, status_code=502)
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+    return Response(
+        content=data,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": 'attachment; filename="r1-doubao-cookie-ext.zip"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
-@app.post("/api/doubao_web/qr/check")
-async def api_doubao_web_qr_check(request: Request):
+@app.get("/api/doubao_web/pending_cookie")
+async def api_doubao_web_pending_get():
+    return {"ok": True, **get_pending_web_cookie()}
+
+
+@app.post("/api/doubao_web/pending_cookie")
+async def api_doubao_web_pending_post(request: Request):
     try:
         body = await request.json()
-    except Exception:
-        body = {}
-    token = str(body.get("token") or "").strip()
-    try:
-        return await doubao_web_qr_check(token)
+        raw = str(body.get("cookie") or body.get("raw") or "").strip()
+        did = str(body.get("device_id") or "").strip()
+        wid = str(body.get("web_id") or "").strip()
+        src = str(body.get("source") or "extension").strip()
+        summary = stage_pending_web_cookie(raw, device_id=did, web_id=wid, source=src)
+        return {"ok": True, **summary}
     except Exception as e:
-        return JSONResponse({"ok": False, "status": "error", "error": str(e)}, status_code=502)
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+@app.post("/api/doubao_web/pending_cookie/apply")
+async def api_doubao_web_pending_apply():
+    try:
+        sess = await apply_pending_web_cookie()
+        return {"ok": True, "session": sess}
+    except Exception as e:
+        return JSONResponse({"ok": False, "error": str(e)}, status_code=400)
+
+
+@app.delete("/api/doubao_web/pending_cookie")
+async def api_doubao_web_pending_delete():
+    clear_pending_web_cookie()
+    return {"ok": True, **get_pending_web_cookie()}
 
 
 @app.post("/api/doubao_web/import")

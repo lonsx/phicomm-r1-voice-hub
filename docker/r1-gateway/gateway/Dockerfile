@@ -20,7 +20,7 @@ RUN --mount=type=bind,source=wheels,target=/tmp/wheels,ro \
     pip install --no-cache-dir --no-compile --no-deps --force-reinstall /tmp/wheels/edge_tts-*.whl
 
 WORKDIR /app
-COPY app.py config_store.py doubao_free.py nlu_engine.py speech_engines.py webui_html.py /app/
+COPY app.py config_store.py doubao_ext.py doubao_free.py nlu_engine.py speech_engines.py webui_html.py /app/
 RUN chmod 644 /app/*.py
 
 EXPOSE 8090
