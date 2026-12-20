@@ -325,6 +325,72 @@ class GatewayCoreTest(unittest.TestCase):
                     self.assertEqual("edge", used2)
                     self.assertEqual(fake_mp3, out2)
 
+    def test_doubao_web_qr_warmup_and_2156_retryable(self):
+        class _FakeCookie:
+            def __init__(self, name, value):
+                self.name = name
+                self.value = value
+
+        class _FakeJar:
+            def __init__(self):
+                self.jar = []
+
+        class _FakeResp:
+            def __init__(self, data):
+                self._data = data
+                self.headers = {"x-tt-logid": "log-test-1"}
+            def raise_for_status(self):
+                pass
+            def json(self):
+                return self._data
+
+        calls = []
+
+        class _FakeClient:
+            def __init__(self, *a, **kw):
+                self.cookies = _FakeJar()
+                self.init_cookies = kw.get("cookies") or {}
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                return False
+            async def get(self, url, params=None, headers=None):
+                calls.append((url, dict(headers or {}), dict(self.init_cookies)))
+                if url == doubao_free.WEB_LOGIN_URL:
+                    self.cookies.jar.append(_FakeCookie("ttwid", "tw1"))
+                    return _FakeResp({})
+                if url == doubao_free.WEB_QR_GET_URL:
+                    self.cookies.jar.extend([
+                        _FakeCookie("odin_tt", "od1"),
+                        _FakeCookie("passport_csrf_token", "cs1"),
+                    ])
+                    return _FakeResp({"message": "success", "data": {"token": "tok_2156", "qrcode": "abc"}})
+                return _FakeResp({
+                    "message": "error",
+                    "data": {"error_code": 2156, "description": "服务繁忙，请刷新页面或清除缓存后重试", "status": ""},
+                })
+
+        doubao_free._QR_SESSIONS.clear()
+        with mock.patch.object(doubao_free.httpx, "AsyncClient", _FakeClient):
+            started = asyncio.run(doubao_free.doubao_web_qr_start())
+            self.assertTrue(started["ok"])
+            self.assertEqual("tok_2156", started["token"])
+            self.assertEqual(doubao_free.WEB_LOGIN_URL, calls[0][0])
+            self.assertEqual(doubao_free.WEB_QR_GET_URL, calls[1][0])
+            saved_ck = doubao_free._QR_SESSIONS["tok_2156"]["cookies"]
+            self.assertEqual("tw1", saved_ck["ttwid"])
+            self.assertEqual("od1", saved_ck["odin_tt"])
+            self.assertEqual("cs1", saved_ck["passport_csrf_token"])
+
+            checked = asyncio.run(doubao_free.doubao_web_qr_check("tok_2156"))
+            self.assertTrue(checked["ok"])
+            self.assertEqual("busy", checked["status"])
+            self.assertTrue(checked["retryable"])
+            self.assertEqual(2156, checked["error_code"])
+            self.assertEqual("cs1", calls[2][1].get("x-tt-passport-csrf-token"))
+            self.assertEqual("tw1", calls[2][2].get("ttwid"))
+        doubao_free._QR_SESSIONS.clear()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -99,7 +99,7 @@ WEB_TTS_SPEAKERS: Dict[str, str] = {
     "en_male": "en_male_adam_conversation_bigtts",
 }
 WEB_ORIGIN = "https://www.doubao.com"
-WEB_LOGIN_URL = "https://www.doubao.com/chat"
+WEB_LOGIN_URL = "https://www.doubao.com/chat/"
 WEB_QR_GET_URL = "https://www.doubao.com/passport/web/get_qrcode/"
 WEB_QR_CHECK_URL = "https://www.doubao.com/passport/web/check_qrconnect/"
 WEB_PROFILE_URL = "https://www.doubao.com/alice/profile/self"
@@ -121,9 +121,25 @@ WEB_FIXED_QUERY: Dict[str, str] = {
 }
 
 WEB_USER_AGENT = (
-    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
-    "(KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36"
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 )
+
+
+def _web_qr_headers(csrf_tok: str = "") -> Dict[str, str]:
+    h = {
+        "User-Agent": WEB_USER_AGENT,
+        "Accept": "application/json, text/javascript, */*; q=0.01",
+        "Accept-Language": "zh-CN,zh;q=0.9",
+        "Origin": WEB_ORIGIN,
+        "Referer": WEB_LOGIN_URL,
+        "Sec-Fetch-Site": "same-origin",
+        "Sec-Fetch-Mode": "cors",
+        "Sec-Fetch-Dest": "empty",
+    }
+    if csrf_tok:
+        h["x-tt-passport-csrf-token"] = csrf_tok
+    return h
 
 WEB_AUTH_ERROR_CODE = 709599054
 WEB_AUTH_KEYWORDS = ("cookie", "auth", "login", "session", "unauthorized", "expired")
@@ -1025,16 +1041,26 @@ async def doubao_web_qr_start(timeout_s: float = 10.0) -> Dict[str, Any]:
         "language": "zh",
         "next": WEB_LOGIN_URL,
     }
-    headers = {
-        "User-Agent": WEB_USER_AGENT,
-        "Origin": WEB_ORIGIN,
-        "Referer": WEB_LOGIN_URL,
-    }
+    headers = _web_qr_headers()
     async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=True) as c:
+        # 先访问 /chat/ 预热拿到 ttwid / hook_slardar_session_id，避免 Passport 扫码确认时缺会话 Cookie 报 2156
+        try:
+            await c.get(
+                WEB_LOGIN_URL,
+                headers={
+                    "User-Agent": WEB_USER_AGENT,
+                    "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                    "Accept-Language": "zh-CN,zh;q=0.9",
+                },
+            )
+        except Exception as e:
+            log.warning("doubao_web /chat/ warmup warning: %s", e)
         r = await c.get(WEB_QR_GET_URL, params=qp, headers=headers)
         r.raise_for_status()
         j = r.json()
         jar_cookies = {ck.name: ck.value for ck in c.cookies.jar if ck.value}
+        log.info("doubao_web qr/get msg=%s cookies=%s logid=%s",
+                 j.get("message"), sorted(jar_cookies.keys()), r.headers.get("x-tt-logid", ""))
     data = j.get("data") or {}
     if j.get("message") != "success" or not data.get("token"):
         err_code = data.get("error_code")
@@ -1090,14 +1116,8 @@ async def doubao_web_qr_check(token: str, timeout_s: float = 10.0) -> Dict[str, 
         "token": tok,
         "need_short_url": "true",
     }
-    headers = {
-        "User-Agent": WEB_USER_AGENT,
-        "Origin": WEB_ORIGIN,
-        "Referer": WEB_LOGIN_URL,
-    }
-    csrf_tok = init_cookies.get("passport_csrf_token") or init_cookies.get("passport_csrf_token_default")
-    if csrf_tok:
-        headers["x-tt-passport-csrf-token"] = csrf_tok
+    csrf_tok = init_cookies.get("passport_csrf_token") or init_cookies.get("passport_csrf_token_default") or ""
+    headers = _web_qr_headers(csrf_tok)
     async with httpx.AsyncClient(timeout=timeout_s, follow_redirects=False, cookies=init_cookies) as c:
         r = await c.get(WEB_QR_CHECK_URL, params=qp, headers=headers)
         r.raise_for_status()
@@ -1139,7 +1159,17 @@ async def doubao_web_qr_check(token: str, timeout_s: float = 10.0) -> Dict[str, 
             except (TypeError, ValueError):
                 err_num = -1
             if err_num != 0:
-                return {"ok": False, "status": "error", "error": f"({err_code}) {desc}"}
+                log.warning("doubao_web qr/check err=%s status=%s desc=%s logid=%s",
+                            err_code, st, desc, r.headers.get("x-tt-logid", ""))
+                if err_num == 2156 or "繁忙" in desc:
+                    return {
+                        "ok": True,
+                        "status": "busy",
+                        "error_code": err_code,
+                        "retryable": True,
+                        "message": f"豆包服务繁忙 ({err_code})，正在自动重试…",
+                    }
+                return {"ok": False, "status": "error", "error_code": err_code, "error": f"({err_code}) {desc}"}
             return {"ok": True, "status": st or "new", "message": desc}
 
         # confirmed：跟随 redirect_url 与访问 /chat 收集完整 Cookie（含 sessionid / sid_tt / ttwid）

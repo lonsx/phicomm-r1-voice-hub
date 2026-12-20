@@ -1548,6 +1548,7 @@ function updateWebStatusUI(st) {
 let _qrPollTimer = null;
 let _qrCurToken = '';
 let _qrActiveScope = 'asr';
+let _qrBusyErrs = 0;
 function _qrEls(scope) {
   const isTts = (scope === 'tts');
   return {
@@ -1569,6 +1570,8 @@ function cancelWebQr() {
 }
 async function startWebQr(scope) {
   stopWebQrPoll();
+  _qrPollErrs = 0;
+  _qrBusyErrs = 0;
   _qrActiveScope = scope === 'tts' ? 'tts' : 'asr';
   ['asr', 'tts'].forEach(sc => {
     if (sc !== _qrActiveScope) {
@@ -1586,7 +1589,7 @@ async function startWebQr(scope) {
     if (!r.ok || !d.ok) throw new Error(d.error || '获取二维码失败');
     _qrCurToken = d.token;
     els.img.src = d.qrcode;
-    els.msg.textContent = d.captcha ? '提示：当前触发安全验证，建议到 ASR 页展开手动导入 Cookie' : '请打开手机「豆包 App」扫一扫确认登录（一次绑定，ASR/TTS 通用）…';
+    els.msg.textContent = d.captcha ? '提示：当前触发安全验证，建议到 ASR 页展开手动导入 Cookie' : '请打开手机「豆包 App」或「抖音 App」扫一扫确认登录（一次绑定，ASR/TTS 通用）…';
     pollWebQr(d.token);
   } catch (e) {
     els.msg.textContent = '获取失败：' + e.message;
@@ -1616,6 +1619,18 @@ async function pollWebQr(tok) {
       els.msg.textContent = d.message || d.status;
       return;
     }
+    if (d.status === 'busy' && d.retryable) {
+      if (tok !== _qrCurToken) return;
+      _qrBusyErrs = (_qrBusyErrs || 0) + 1;
+      if (_qrBusyErrs <= 2) {
+        els.msg.textContent = (d.message || '豆包服务繁忙，正在重试…') + '（' + _qrBusyErrs + '/2）';
+        _qrPollTimer = setTimeout(() => pollWebQr(tok), 3500);
+        return;
+      }
+      stopWebQrPoll();
+      els.msg.textContent = '豆包服务端持续返回 ' + (d.error_code || '2156') + '（服务繁忙/风控拦截）：请稍后刷新二维码重试、改用「抖音 App」扫码，或展开「手动导入 Cookie」登录';
+      return;
+    }
     if (!r.ok || !d.ok) {
       stopWebQrPoll();
       els.msg.textContent = '检测失败：' + (d.error || '未知错误');
@@ -1623,6 +1638,7 @@ async function pollWebQr(tok) {
     }
     if (tok !== _qrCurToken) return;
     _qrPollErrs = 0;
+    _qrBusyErrs = 0;
     els.msg.textContent = d.message || '等待扫码…';
     _qrPollTimer = setTimeout(() => pollWebQr(tok), 2000);
   } catch (e) {
@@ -1630,7 +1646,7 @@ async function pollWebQr(tok) {
     _qrPollErrs = (_qrPollErrs || 0) + 1;
     if (_qrPollErrs >= 5) {
       stopWebQrPoll();
-      document.getElementById(_qrActiveScope + '_qr_msg').textContent = '网络异常，请刷新重试';
+      _qrEls(_qrActiveScope).msg.textContent = '网络异常，请刷新重试';
       return;
     }
     _qrPollTimer = setTimeout(() => pollWebQr(tok), 2500);
