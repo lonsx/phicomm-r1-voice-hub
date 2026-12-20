@@ -98,16 +98,22 @@ def _rewrite_query_for_r1(path: str, raw_qs: bytes) -> bytes:
     pairs = parse_qsl(raw_qs.decode("utf-8", "replace"), keep_blank_values=True)
     keys = {k for k, _ in pairs}
     changed = False
-    if "keyword" not in keys and "q" in keys:
-        q_val = next((v for k, v in pairs if k == "q"), "")
-        pairs.append(("keyword", q_val))
-        changed = True
-    if "num" not in keys and "limit" in keys:
-        lim_val = next((v for k, v in pairs if k == "limit"), "")
-        if lim_val:
-            pairs.append(("num", lim_val))
+    new_pairs: List[Tuple[str, str]] = []
+    for k, v in pairs:
+        if k == "q":
             changed = True
-    return urlencode(pairs).encode("utf-8") if changed else raw_qs
+            if "keyword" not in keys:
+                new_pairs.append(("keyword", v))
+                keys.add("keyword")
+            continue
+        if k == "limit":
+            changed = True
+            if "num" not in keys and v:
+                new_pairs.append(("num", v))
+                keys.add("num")
+            continue
+        new_pairs.append((k, v))
+    return urlencode(new_pairs).encode("utf-8") if changed else raw_qs
 
 
 class R1CompatMiddleware:
