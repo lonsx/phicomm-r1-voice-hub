@@ -7,11 +7,22 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v68.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.68`（`hubCode=68`） | `7,264,427 B` | `e3a0ef8603374d7df533a54f636917d0` |
-| `Unisound_MOD_v30.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v30` | `31,320,127 B` | `a7f293b611f9ba98a90baa9d2af60263` |
+| `EchoService_MOD_v71.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.71`（`hubCode=71`） | `7,284,063 B` | `4ca26f7a438d7c143cc23b34f6636a69` |
+| `Unisound_MOD_v32.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v32` | `31,342,703 B` | `efba157c0951f0964487da0513ce2909` |
 | `R1Console_1.5.10.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.10`（`appCode=10`） | `139,422 B` | `ebef6ce81161820a51a9e286f8986a3c652` |
 
-## 更新内容摘要（截至 `v1.3.68` / `v30` / `v1.5.10`）
+## 更新内容摘要（截至 `v1.3.71` / `v32` / `v1.5.10`）
+
+- **Docker 镜像精简、上游直引与按路径增量 CI（`main` / `v1.3.71`）**：
+  - [docker/r1-go-music-api](../docker/r1-go-music-api/docker-compose.yml)：移除无自研代码的包装 `Dockerfile`，直接引用上游官方双架构镜像 `guohuiyuan/go-music-api:latest`（通过 `working_dir` 持久化 `./data/cookies.json`）。
+  - [.github/workflows/docker-images.yml](../.github/workflows/docker-images.yml)：仅保留 3 个自研/适配镜像（`r1-gateway`、`r1-qq-api`、`r1-kuwo-api`），并升级为**按改动路径增量构建**（`v*` 标签或 workflow 变更时全量构建）。
+  - 对 3 个自研 `Dockerfile` 落实最小化瘦身与 `.dockerignore`（`r1-gateway` 改用 BuildKit bind mount 装 wheel 并排除测试文件；`r1-gateway`/`r1-kuwo-api` 剔除 `uvicorn[standard]` 冗余依赖；`r1-qq-api` 清理克隆产物 `.git`/文档/测试目录并启用 `PYTHONDONTWRITEBYTECODE=1`）。
+
+- **全能 `r1-gateway` 语音网关升级、免费豆包双路 ASR/TTS 与中文 Edge 音色（`EchoService_MOD_v69` ~ `v71` + `Unisound_MOD_v31` ~ `v32`）**：
+  - **免费豆包双 ASR + 网页 TTS**：在 [doubao_free.py](../docker/r1-gateway/gateway/doubao_free.py) 复刻免配置 **豆包输入法 ASR（`doubao_ime`）**（Protobuf + Opus，自动注册设备凭证并缓存）、**豆包网页账号 ASR（`doubao_web`）**（Passport 原生扫码登录，TLS 1.2 握手修复）与 **豆包网页账号 TTS（`doubao_web`）**（复用扫码 Cookie）。
+  - **微软 Edge-TTS 音色精简校准**：结合 TalkifyTTS 目录与线上 `edge_tts.list_voices()` 实测筛选，保留 **14 款实测可用中文音色**（普通话 6、方言 2、粤语/台湾 6）。
+  - **网关托管配置与端侧双路解耦**：重构 [app.py](../docker/r1-gateway/gateway/app.py)、[config_store.py](../docker/r1-gateway/gateway/config_store.py)、[speech_engines.py](../docker/r1-gateway/gateway/speech_engines.py)、[nlu_engine.py](../docker/r1-gateway/gateway/nlu_engine.py) 与 [webui_html.py](../docker/r1-gateway/gateway/webui_html.py)，支持容器侧统一托管凭证与多路竞速/主备，并与音箱端 [VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) / [LivePcmTailer.java](../devcfg/src/main/java/com/r1/devcfg/LivePcmTailer.java) 协同，明晰 HA/天气回交音箱执行的安全边界。
+  - **WebUI 细节修复**：修正音乐页唱片指针播放/暂停状态反转与灯光设置页「保存并应用音乐灯效」按钮范围/样式（[app.js](../echohub/src/main/assets/webui/app.js)、[app.css](../echohub/src/main/assets/webui/app.css)），补充 [webui_assert.js](../tools/webui_assert.js) 离线断言。
 
 - **修复主唤醒词偶发显示为「继续播放」等免唤醒词（`EchoService_MOD_v68`）**：
   - **根因**：播放音乐期间原厂/同步器会将「继续播放 / 暂停播放 / 上一首 / 停止播放」等免唤醒词写入 `UserPerferenceUtil.effectiveWakeupword`（无序 `SharedPreferences StringSet`）；而 [VoiceAgent.java](../echohub/src/main/java/com/r1/hub/ops/VoiceAgent.java) 此前优先读 `getEffectWakeupword` 且直接取第 0 个元素，导致集合首位碰巧出现 `"继续播放"` 时被误展示为当前生效唤醒词（甚至回填输入框）。

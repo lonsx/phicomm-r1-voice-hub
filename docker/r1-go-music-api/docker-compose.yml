@@ -1,13 +1,16 @@
 services:
   go-music-api:
-    # 默认直接拉取在线多架构镜像；如需本地构建，取消下方 build 注释并执行 docker compose up -d --build
-    image: ghcr.io/lonsx/r1-go-music-api:latest
-    # build: ./service
+    # 直接使用上游官方多架构镜像（linux/amd64 + linux/arm64），不再自建维护
+    image: guohuiyuan/go-music-api:latest
     container_name: r1-go-music-api
     restart: unless-stopped
+    user: "1000:1000"
+    working_dir: /home/appuser/data
+    command: ["/home/appuser/go-music-api", "web", "--port", "8080"]
     ports:
       - "3302:8080"
     volumes:
+      # 宿主机 ./data 目录需确保 UID 1000 可写，用于持久化 cookies.json
       - ./data:/home/appuser/data
     environment:
       - TZ=Asia/Shanghai

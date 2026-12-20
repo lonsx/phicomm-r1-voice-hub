@@ -10,12 +10,11 @@ on:
       - "docker/r1-gateway/**"
       - "docker/r1-qq-api/**"
       - "docker/r1-kuwo-api/**"
-      - "docker/r1-go-music-api/**"
       - ".github/workflows/docker-images.yml"
   workflow_dispatch:
     inputs:
       target:
-        description: "选择要构建发布的镜像（默认全部）"
+        description: "选择要构建发布的自研镜像（默认全部）"
         required: false
         default: "all"
         type: choice
@@ -24,7 +23,6 @@ on:
           - r1-gateway
           - r1-qq-api
           - r1-kuwo-api
-          - r1-go-music-api
 
 concurrency:
   group: docker-images-${{ github.ref }}
@@ -40,55 +38,116 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       matrix: ${{ steps.set.outputs.matrix }}
+      has_matrix: ${{ steps.set.outputs.has_matrix }}
+      run_gateway_tests: ${{ steps.set.outputs.run_gateway_tests }}
     steps:
-      - name: Select target images
+      - name: Checkout repository (for changed-path diff)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Select changed or requested images
         id: set
         env:
           EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          BEFORE_SHA: ${{ github.event.before }}
+          CURRENT_SHA: ${{ github.sha }}
           TARGET: ${{ inputs.target }}
         run: |
           python3 - <<'PY'
-          import json, os
+          import json, os, subprocess
 
           all_images = [
               {
                   "image": "r1-gateway",
                   "context": "docker/r1-gateway/gateway",
                   "dockerfile": "docker/r1-gateway/gateway/Dockerfile",
+                  "prefix": "docker/r1-gateway/",
                   "build_args": "PYPI_MIRROR=https://pypi.org/simple/\nAPT_MIRROR=deb.debian.org",
               },
               {
                   "image": "r1-qq-api",
                   "context": "docker/r1-qq-api/service",
                   "dockerfile": "docker/r1-qq-api/service/Dockerfile",
+                  "prefix": "docker/r1-qq-api/",
                   "build_args": "PYPI_MIRROR=https://pypi.org/simple/",
               },
               {
                   "image": "r1-kuwo-api",
                   "context": "docker/r1-kuwo-api/service",
                   "dockerfile": "docker/r1-kuwo-api/service/Dockerfile",
+                  "prefix": "docker/r1-kuwo-api/",
                   "build_args": "PYPI_MIRROR=https://pypi.org/simple/",
               },
-              {
-                  "image": "r1-go-music-api",
-                  "context": "docker/r1-go-music-api/service",
-                  "dockerfile": "docker/r1-go-music-api/service/Dockerfile",
-                  "build_args": "GOPROXY=https://proxy.golang.org,direct\nAPK_MIRROR=dl-cdn.alpinelinux.org",
-              },
           ]
-          target = os.environ.get("TARGET", "all") if os.environ.get("EVENT_NAME") == "workflow_dispatch" else "all"
-          selected = all_images if (not target or target == "all") else [x for x in all_images if x["image"] == target]
+
+          event = os.environ.get("EVENT_NAME", "")
+          ref = os.environ.get("REF", "")
+          target = os.environ.get("TARGET", "all")
+          before_sha = os.environ.get("BEFORE_SHA", "")
+          current_sha = os.environ.get("CURRENT_SHA", "")
+
+          selected = []
+          reason = ""
+
+          if event == "workflow_dispatch":
+              if not target or target == "all":
+                  selected = all_images
+                  reason = "manual dispatch (all)"
+              else:
+                  selected = [x for x in all_images if x["image"] == target]
+                  reason = f"manual dispatch ({target})"
+          elif ref.startswith("refs/tags/"):
+              selected = all_images
+              reason = f"release tag ({ref})"
+          elif event == "push":
+              zero_sha = "0" * 40
+              if not before_sha or before_sha == zero_sha:
+                  selected = all_images
+                  reason = "initial/missing before SHA (all)"
+              else:
+                  res = subprocess.run(
+                      ["git", "diff", "--name-only", before_sha, current_sha],
+                      capture_output=True,
+                      text=True,
+                  )
+                  if res.returncode != 0:
+                      selected = all_images
+                      reason = "git diff fallback (all)"
+                  else:
+                      changed = [ln.strip() for ln in res.stdout.splitlines() if ln.strip()]
+                      print("Changed files:", changed)
+                      if any(f == ".github/workflows/docker-images.yml" for f in changed):
+                          selected = all_images
+                          reason = "workflow file changed (all)"
+                      else:
+                          selected = [
+                              x for x in all_images
+                              if any(f.startswith(x["prefix"]) for f in changed)
+                          ]
+                          reason = "incremental path diff"
+          else:
+              selected = all_images
+              reason = f"default ({event})"
+
+          names = [x["image"] for x in selected]
+          print(f"Reason: {reason} -> selected images: {names}")
+
+          run_gw_tests = "true" if "r1-gateway" in names else "false"
+          has_matrix = "true" if selected else "false"
+
           with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as f:
               f.write("matrix=" + json.dumps({"include": selected}) + "\n")
+              f.write(f"has_matrix={has_matrix}\n")
+              f.write(f"run_gateway_tests={run_gw_tests}\n")
           PY
 
   test-gateway:
     name: Test r1-gateway unit suite
     runs-on: ubuntu-latest
-    if: >-
-      github.event_name != 'workflow_dispatch' ||
-      inputs.target == 'all' ||
-      inputs.target == 'r1-gateway'
+    needs: [prepare]
+    if: needs.prepare.outputs.run_gateway_tests == 'true'
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -111,6 +170,7 @@ jobs:
     if: >-
       !cancelled() &&
       needs.prepare.result == 'success' &&
+      needs.prepare.outputs.has_matrix == 'true' &&
       (needs.test-gateway.result == 'success' || needs.test-gateway.result == 'skipped')
     strategy:
       fail-fast: false

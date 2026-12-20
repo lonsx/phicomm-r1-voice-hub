@@ -2,7 +2,7 @@
 
 本项目在核心音箱端 APK 之外，提供配套 Docker 服务栈（位于仓库 [docker/](../docker/) 目录）。自研镜像已接入 **GitHub Actions 云端多架构流水线**（[.github/workflows/docker-images.yml](../.github/workflows/docker-images.yml)），自动构建并发布 **`linux/amd64` 与 `linux/arm64`** 在线镜像至 GitHub Container Registry（GHCR），飞牛 / 群晖 / 极空间 / 威联通 / Linux 服务器均**无需拉取源码、开箱直接拉取启动**。
 
-> **首次公开拉取提示**：仓库所有者需在 GitHub → **Packages** 中将生成的 4 个镜像包（`r1-gateway`、`r1-qq-api`、`r1-kuwo-api`、`r1-go-music-api`）的 Visibility 设为 **Public**，之后任意用户均可免登录直接 `docker pull`。
+> **首次公开拉取提示**：仓库所有者只需在 GitHub → **Packages** 中将 **3 个自研镜像包**（`r1-gateway`、`r1-qq-api`、`r1-kuwo-api`）的 Visibility 设为 **Public**，之后任意用户均可免登录直接 `docker pull`。`r1-go-music-api`、`r1-navidrome`、`r1-netease-api`、`r1-lxserver` 均直接引用上游官方镜像，无需自建。
 
 ## 服务与在线镜像总览
 
@@ -11,7 +11,7 @@
 | [docker/r1-gateway](../docker/r1-gateway/) | `r1-gateway` | `ghcr.io/lonsx/r1-gateway:latest` | `8090` | 自建全能语音网关（5 路 ASR 竞速/主备 + 4 路 TTS 主备 + 全量 NLU + 大模型兜底 + 自包含 Web 设置后台） | **可选**（使用自建语音网关时） |
 | [docker/r1-qq-api](../docker/r1-qq-api/) | `r1-qq-api` | `ghcr.io/lonsx/r1-qq-api:latest` | `3300` | 基于 `L-1124/QQMusicApi` 内核的 QQ 音乐服务 + R1 兼容适配层（支持 QQ/微信/App 扫码与凭证续期） | **可选**（多容器模式按需单启） |
 | [docker/r1-kuwo-api](../docker/r1-kuwo-api/) | `r1-kuwo-api` | `ghcr.io/lonsx/r1-kuwo-api:latest` | `3301` | 酷我音乐增强代理（QQ/微信双通道扫码、`mobi.s` 高音质解析、Range 流代理） | **可选**（留空直连 / 填地址支持扫码） |
-| [docker/r1-go-music-api](../docker/r1-go-music-api/) | `r1-go-music-api` | `ghcr.io/lonsx/r1-go-music-api:latest` | `3302` | 多平台聚合音乐 API（基于 `guohuiyuan/go-music-api`，支持统一搜索/转流/六通道扫码） | **可选**（聚合音乐 API 模式按需启用） |
+| [docker/r1-go-music-api](../docker/r1-go-music-api/) | `r1-go-music-api` | `guohuiyuan/go-music-api:latest` | `3302` | 多平台聚合音乐 API（**直接引用上游官方双架构镜像**，通过 `working_dir` 持久化 `./data/cookies.json`） | **可选**（聚合音乐 API 模式按需启用） |
 | [docker/r1-navidrome](../docker/r1-navidrome/) | `r1-navidrome` | `deluan/navidrome:latest` | `4533` | Navidrome 私有本地无损曲库（官方镜像，自动转 MP3） | **按需单启**（使用 NAS 本地曲库时） |
 | [docker/r1-netease-api](../docker/r1-netease-api/) | `r1-netease-api` | `binaryify/netease_cloud_music_api:latest` | `3000` | 网易云音乐独立容器 API（官方镜像） | **可选**（多容器模式按需单启，也可留空直登） |
 | [docker/r1-lxserver](../docker/r1-lxserver/) | `r1-lxserver` | `xcq0607/lxserver:latest` | `9527` | 落雪音乐 Docker 服务（支持自定义订阅源脚本与 API Token） | **可选**（聚合音乐 API - 落雪模式） |
@@ -111,16 +111,21 @@ docker run -d --name r1-kuwo-api \
 
 ### 2.3 `r1-go-music-api`（单容器聚合音乐 API · 默认端口 `3302`）
 
-基于 `guohuiyuan/go-music-api` 构建，涵盖 13 个在线音乐源与多平台扫码授权：
+直接引用上游 [guohuiyuan/go-music-api](https://github.com/guohuiyuan/go-music-api) 官方多架构镜像（`linux/amd64` + `linux/arm64`，不再自建），涵盖 13 个在线音乐源与多平台扫码授权：
 
 ```bash
 docker run -d --name r1-go-music-api \
   --restart unless-stopped \
+  --user 1000:1000 \
+  -w /home/appuser/data \
   -p 3302:8080 \
   -v $(pwd)/r1-go-music-data:/home/appuser/data \
   -e TZ=Asia/Shanghai \
-  ghcr.io/lonsx/r1-go-music-api:latest
+  guohuiyuan/go-music-api:latest \
+  /home/appuser/go-music-api web --port 8080
 ```
+
+> 宿主机 `./r1-go-music-data` 目录需确保 UID `1000` 可写，以正常保存 `cookies.json`。也可直接用 [docker/r1-go-music-api/docker-compose.yml](../docker/r1-go-music-api/docker-compose.yml) 执行 `docker compose up -d`。
 
 验证：`curl "http://<宿主机IP>:3302/api/v1/system/qr_login/sources"`。接入 R1：WebUI → **设备 → 音源 → 在线音乐 → 聚合音乐 API** → 填入 `http://<宿主机IP>:3302`。
 
@@ -156,12 +161,13 @@ docker compose up -d navidrome qq-api
 docker compose pull && docker compose up -d
 ```
 
-### 3.2 云端自动构建说明
-仓库配置了 [.github/workflows/docker-images.yml](../.github/workflows/docker-images.yml)：
-- 当 `main` 分支中 `docker/r1-gateway/**`、`docker/r1-qq-api/**`、`docker/r1-kuwo-api/**`、`docker/r1-go-music-api/**` 或 workflow 文件变更，或推送 `v*` 标签时，自动触发构建并推送 `linux/amd64` + `linux/arm64` 双架构镜像到 `ghcr.io/<owner>/<image>`（标签含 `latest`、版本标签及 `sha-...`）。
-- 若 `r1-gateway` 源码变动，流水线会先执行 `py_compile` 与 `test_nlu.py` / `test_gateway.py` 单元测试，通过后再构建发布镜像。
+### 3.2 云端增量自动构建说明
+仓库配置了 [.github/workflows/docker-images.yml](../.github/workflows/docker-images.yml)，仅维护构建 **3 个自研/适配镜像**（`r1-gateway`、`r1-qq-api`、`r1-kuwo-api`）：
+- **按改动路径增量构建**：推送到 `main` 且涉及上述 3 个目录时，流水线通过 `git diff` 识别实际变更的服务，**仅构建并推送有改动的镜像**（若修改 workflow 文件或推送 `v*` 发布标签，则全量构建全部 3 个镜像并写入对应语义版本标签）。
+- **门禁测试**：仅当 `r1-gateway` 在本次构建列表内时，先执行 `py_compile` 与 `test_nlu.py` / `test_gateway.py` 单元测试，通过后再构建发布。
+- **最小化镜像构建**：所有自研 `Dockerfile` 均配置 `.dockerignore`、`PYTHONDONTWRITEBYTECODE=1`、精简运行依赖（移除生产无用的 `uvicorn[standard]` 额外包与测试文件）；`r1-gateway` 采用 BuildKit bind mount 安装内置 `edge-tts` wheel 不留历史层；`r1-qq-api` 在构建阶段清理 `.git` / 文档 / 测试目录。
 - 也可随时在 GitHub 仓库 → **Actions → Build & Publish Docker Images → Run workflow** 中手动指定构建全部或单个镜像。
-- GitHub Actions 构建时通过 `--build-arg` 自动使用官方 `pypi.org` / `deb.debian.org` / `proxy.golang.org` / `dl-cdn.alpinelinux.org` 加速；本地构建则默认保留国内镜像源，互不干扰。
+- GitHub Actions 构建时通过 `--build-arg` 自动使用官方 `pypi.org` / `deb.debian.org`；本地构建则默认保留国内镜像源，互不干扰。
 
 ---
 

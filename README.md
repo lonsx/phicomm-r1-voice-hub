@@ -79,14 +79,17 @@ r1-voice-hub/
 | **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v32` | `Unisound_MOD_v32.apk` | `31,342,703 B` | `efba157c0951f0964487da0513ce2909` |
 | **R1Console**（Android 手机伴侣 APP） | `v1.5.10` | `R1Console_1.5.10.apk` | `139,422 B` | `ebef6ce81161820a51a9e48696a3c652` |
 
-### 在线 Docker 镜像（GitHub Actions 自动构建 · `amd64` + `arm64`）
+### 在线 Docker 镜像（GitHub Actions 增量构建 · `amd64` + `arm64`）
+
+自研镜像（3 个，按改动路径增量触发构建并发布至 GHCR）：
 
 | 服务 | 在线镜像 | 默认端口 |
 | :--- | :--- | :--- |
 | **R1 语音网关**（5 路 ASR + 4 路 TTS + NLU + LLM + Web 后台） | `ghcr.io/lonsx/r1-gateway:latest` | `8090` |
-| **QQ 音乐服务**（基于 `L-1124/QQMusicApi`） | `ghcr.io/lonsx/r1-qq-api:latest` | `3300` |
+| **QQ 音乐服务**（`L-1124/QQMusicApi` + R1 兼容适配层） | `ghcr.io/lonsx/r1-qq-api:latest` | `3300` |
 | **酷我音乐代理**（QQ/微信双扫码 + 高音质解析） | `ghcr.io/lonsx/r1-kuwo-api:latest` | `3301` |
-| **聚合音乐 API**（基于 `guohuiyuan/go-music-api`） | `ghcr.io/lonsx/r1-go-music-api:latest` | `3302` |
+
+纯上游官方镜像（直接拉取，无需自建）：`guohuiyuan/go-music-api:latest`（`:3302`）、`deluan/navidrome:latest`（`:4533`）、`binaryify/netease_cloud_music_api:latest`（`:3000`）、`xcq0607/lxserver:latest`（`:9527`）。
 
 > 完整部署命令、环境变量与本地源码构建说明见 [05 - 配套 Docker 服务部署指南](docs/05-配套Docker服务部署指南.md)。
 

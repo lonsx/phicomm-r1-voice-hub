@@ -3,23 +3,24 @@ FROM python:3.11-slim
 ARG PYPI_MIRROR=https://mirrors.aliyun.com/pypi/simple/
 ARG APT_MIRROR=mirrors.aliyun.com
 
-COPY wheels/ /tmp/wheels/
-RUN pip install --no-cache-dir -i "${PYPI_MIRROR}" \
-    fastapi "uvicorn[standard]" websockets httpx aiohttp python-multipart && \
-    pip install --no-cache-dir --no-deps --force-reinstall /tmp/wheels/edge_tts-*.whl && \
-    rm -rf /tmp/wheels
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
 
-# 安装 libopus0 + opuslib 供 doubao-asr-free（豆包输入法免费 ASR）Opus 编码使用
-RUN if [ "${APT_MIRROR}" != "deb.debian.org" ]; then \
+# 使用 BuildKit bind mount 安装内置 edge-tts wheel，避免镜像历史层残留 wheel 文件；
+# 用精简包替代 uvicorn[standard]，剔除生产无用的 watchfiles / python-dotenv / pyyaml。
+RUN --mount=type=bind,source=wheels,target=/tmp/wheels,ro \
+    if [ "${APT_MIRROR}" != "deb.debian.org" ]; then \
       sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list.d/debian.sources 2>/dev/null || \
       sed -i "s|deb.debian.org|${APT_MIRROR}|g" /etc/apt/sources.list 2>/dev/null || true; \
     fi && \
     apt-get update && apt-get install -y --no-install-recommends libopus0 && \
     rm -rf /var/lib/apt/lists/* && \
-    pip install --no-cache-dir -i "${PYPI_MIRROR}" opuslib
+    pip install --no-cache-dir --no-compile -i "${PYPI_MIRROR}" \
+      fastapi uvicorn uvloop httptools websockets httpx aiohttp python-multipart opuslib && \
+    pip install --no-cache-dir --no-compile --no-deps --force-reinstall /tmp/wheels/edge_tts-*.whl
 
 WORKDIR /app
-COPY *.py /app/
+COPY app.py config_store.py doubao_free.py nlu_engine.py speech_engines.py webui_html.py /app/
 RUN chmod 644 /app/*.py
 
 EXPOSE 8090

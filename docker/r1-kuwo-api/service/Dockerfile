@@ -2,8 +2,12 @@ FROM python:3.11-slim
 
 ARG PYPI_MIRROR=https://mirrors.aliyun.com/pypi/simple/
 
-RUN pip install --no-cache-dir -i "${PYPI_MIRROR}" \
-    fastapi "uvicorn[standard]" httpx
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+# 仅安装运行所需依赖（剔除 uvicorn[standard] 带来的 websockets / watchfiles / pyyaml 等）
+RUN pip install --no-cache-dir --no-compile -i "${PYPI_MIRROR}" \
+    fastapi uvicorn httptools httpx
 
 WORKDIR /app
 COPY app.py /app/app.py
