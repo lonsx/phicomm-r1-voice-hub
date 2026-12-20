@@ -410,7 +410,7 @@ class GatewayCoreTest(unittest.TestCase):
         self.assertNotIn("cookies", staged)
 
         with tempfile.TemporaryDirectory() as td:
-            with mock.patch.dict(os.environ, {"R1_GW_DATA_DIR": td}), \
+            with mock.patch.dict(os.environ, {"GW_DATA_DIR": td}), \
                  mock.patch.object(doubao_free, "_fetch_profile_nickname", return_value="测试用户"):
                 sess = asyncio.run(doubao_free.apply_pending_web_cookie())
                 self.assertTrue(sess["logged"])
