@@ -127,8 +127,10 @@ final class IntentRouter {
 
     private static final Pattern P_SMART_HOME_HINT = Pattern.compile(
             "客厅|卧室|主卧|次卧|儿童房|厨房|卫生间|厕所|浴室|阳台|书房|餐厅|玄关|走廊|"
-                    + "空调|风扇|窗帘|电视|插座|开关|台灯|吸顶灯|吊灯|扫地|加湿|净化");
-    private static final Pattern P_SMART_HOME_VERB = Pattern.compile("打开|开启|关闭|关掉|调|设|温度|湿度|状态");
+                    + "室内|屋里|屋内|家里|家中|房间|房里|楼上|楼下|全屋|阁楼|车库|地下室|"
+                    + "空调|风扇|窗帘|电视|插座|开关|台灯|吸顶灯|吊灯|扫地|加湿|净化|温湿度");
+    private static final Pattern P_SMART_HOME_VERB = Pattern.compile(
+            "打开|开启|关闭|关掉|调|设|温度|气温|湿度|温湿度|几度|多少度|冷不冷|热不热|状态");
 
     private static final Pattern P_SPEAKER_LIGHT = Pattern.compile(
             "夜灯|氛围灯|音箱灯|灯效|灯光|彩灯|呼吸灯|彩虹灯|流光|跑马灯|极光|律动|"

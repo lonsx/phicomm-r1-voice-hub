@@ -254,14 +254,17 @@ public final class DevAgent {
             return false;
         }
 
-        // 常见候选：start/stop、startServer/stopServer、connect/disconnect
-        String[] startNames = {"start", "startServer", "connect", "connectRemoteService"};
-        String[] stopNames = {"stop", "stopServer", "disconnect", "disconnectRemoteService"};
+        // RemotePlayer 同时存在 start()/stop()（控制播放）与 startServer()/stopServer()（启停投放服务）。
+        // 必须优先调用 startServer/stopServer，避免误调播放接口并返回虚假成功导致 AirPlay/DLNA 未真正启动。
+        String[] startNames = {"startServer", "start", "connect", "connectRemoteService"};
+        String[] stopNames = {"stopServer", "stop", "disconnect", "disconnectRemoteService"};
         String[] names = on ? startNames : stopNames;
 
         for (int i = 0; i < names.length; i++) {
+            Ref.clearError();
             Object r = Ref.call(target, names[i]);
             if (r != null || Ref.lastError().isEmpty()) {
+                L.i("投放开关已执行: " + kind + " -> " + names[i]);
                 return true;
             }
         }

@@ -379,6 +379,16 @@ public final class DevCfgTestMain {
 
         IntentRouter.Decision haTemp = IntentRouter.decideAt("客厅温度多少", true, true, fixedNow);
         eq("客厅温度(有HA) → HOME_ASSISTANT", "HOME_ASSISTANT", haTemp.route.name());
+        eq("室内气温(有HA) → HOME_ASSISTANT", "HOME_ASSISTANT",
+                IntentRouter.decideAt("现在室内气温多少", true, true, fixedNow).route.name());
+        eq("室内温度(有HA) → HOME_ASSISTANT", "HOME_ASSISTANT",
+                IntentRouter.decideAt("室内的温度是多少", true, true, fixedNow).route.name());
+        eq("家里几度(有HA) → HOME_ASSISTANT", "HOME_ASSISTANT",
+                IntentRouter.decideAt("家里现在几度", true, true, fixedNow).route.name());
+        eq("屋里热不热(有HA) → HOME_ASSISTANT", "HOME_ASSISTANT",
+                IntentRouter.decideAt("屋里热不热", true, true, fixedNow).route.name());
+        eq("室外气温(有HA+天气) → WEATHER", "WEATHER",
+                IntentRouter.decideAt("今天室外温度多少", true, true, fixedNow).route.name());
 
         IntentRouter.Decision favAdd = IntentRouter.decideAt("收藏这首歌", false, false, fixedNow);
         eq("收藏当前歌曲 → FAV_CURRENT:add", "FAV_CURRENT:add", favAdd.route + ":" + favAdd.action);

@@ -88,6 +88,11 @@ class NluRuleTest(unittest.TestCase):
 
         ha = nlu_engine.decide("打开客厅空调", has_ha=True)
         self.assertEqual("HOME_ASSISTANT", ha["route"])
+        for q in ("现在室内气温多少", "室内的温度是多少", "家里现在几度", "屋里热不热", "房间温湿度", "客厅几度"):
+            with self.subTest(q=q):
+                self.assertEqual("HOME_ASSISTANT", nlu_engine.decide(q, has_ha=True, has_weather=True)["route"])
+        self.assertEqual("WEATHER", nlu_engine.decide("今天室外温度多少", has_ha=True, has_weather=True)["route"])
+        self.assertEqual("WEATHER", nlu_engine.decide("今天气温多少", has_ha=True, has_weather=True)["route"])
 
     def test_llm_cmd_tag_parsing(self):
         r = nlu_engine.parse_llm_command("[CMD:music|十年]好的，这就为您播放。", "帮我放首歌")
