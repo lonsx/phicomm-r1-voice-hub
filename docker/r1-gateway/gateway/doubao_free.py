@@ -103,7 +103,14 @@ WEB_LOGIN_URL = "https://www.doubao.com/chat/?from=r1gw"
 WEB_PROFILE_URL = "https://www.doubao.com/alice/profile/self"
 WEB_AID = "497858"
 WEB_REQUIRED_COOKIES = ("sessionid", "sid_guard", "uid_tt")
-WEB_KNOWN_COOKIES = ("sessionid", "sid_guard", "uid_tt", "ttwid", "odin_tt")
+WEB_REQUIRED_COOKIE_GROUPS = (
+    ("sessionid", "sessionid_ss"),
+    ("sid_guard", "sid_tt"),
+    ("uid_tt", "uid_tt_ss"),
+)
+WEB_KNOWN_COOKIES = (
+    "sessionid", "sessionid_ss", "sid_guard", "sid_tt", "uid_tt", "uid_tt_ss", "ttwid", "odin_tt"
+)
 
 WEB_FIXED_QUERY: Dict[str, str] = {
     "version_code": "20800",
@@ -1043,6 +1050,14 @@ def _parse_raw_web_cookie_input(
     return cookies, did, wid
 
 
+def _missing_required_cookies(cookies: Dict[str, str]) -> List[str]:
+    miss: List[str] = []
+    for grp in WEB_REQUIRED_COOKIE_GROUPS:
+        if not any(k in cookies for k in grp):
+            miss.append(grp[0])
+    return miss
+
+
 def _pending_summary(buf: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     if not buf:
         return {
@@ -1061,7 +1076,7 @@ def _pending_summary(buf: Optional[Dict[str, Any]]) -> Dict[str, Any]:
         "source": str(buf.get("source") or "extension"),
         "cookie_count": len(cookies),
         "present_keys": [k for k in WEB_KNOWN_COOKIES if k in cookies],
-        "missing_required": [k for k in WEB_REQUIRED_COOKIES if k not in cookies],
+        "missing_required": _missing_required_cookies(cookies),
         "updated_at": int(buf.get("updated_at") or 0),
         "expires_in": max(0, int(_PENDING_TTL_S - age)),
     }
@@ -1073,7 +1088,7 @@ def stage_pending_web_cookie(
     """将浏览器扩展回填的豆包 Cookie 暂存在内存（不覆盖当前已生效会话，待用户点击保存）。"""
     global _PENDING_WEB_COOKIE
     cookies, did, wid = _parse_raw_web_cookie_input(raw_input, device_id=device_id, web_id=web_id)
-    missing = [k for k in WEB_REQUIRED_COOKIES if k not in cookies]
+    missing = _missing_required_cookies(cookies)
     if missing:
         raise ValueError(f"Cookie 不完整，缺少关键字段: {', '.join(missing)}")
     buf = {

@@ -1189,7 +1189,7 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
           注：浏览器安全策略禁止普通 HTTP 网页静默自动安装扩展，因此首次需手动加载一次；后续无需重复安装。
         </div>
         <div class="row">
-          <a class="btn mini" href="/api/doubao_web/extension.zip" download="r1-doubao-cookie-ext.zip" style="text-decoration:none;display:inline-flex;align-items:center;">下载同步扩展 (.zip)</a>
+          <a class="btn mini" href="/api/doubao_web/extension.zip" download="r1-doubao-cookie-ext.zip" style="text-decoration:none;display:inline-flex;align-items:center;">下载同步扩展 v1.0.1 (.zip)</a>
           <button class="btn ghost mini" onclick="copyText('chrome://extensions', '已复制 chrome://extensions')">复制 Chrome 扩展页</button>
           <button class="btn ghost mini" onclick="copyText('edge://extensions', '已复制 edge://extensions')">复制 Edge 扩展页</button>
         </div>

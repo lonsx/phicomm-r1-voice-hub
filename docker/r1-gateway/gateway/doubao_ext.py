@@ -12,7 +12,7 @@ import zipfile
 from urllib.parse import urlparse
 
 DOUBAO_LOGIN_URL = "https://www.doubao.com/chat/?from=r1gw"
-EXT_VERSION = "1.0.0"
+EXT_VERSION = "1.0.1"
 
 
 def normalize_gateway_url(raw_url: str) -> str:
@@ -28,8 +28,14 @@ def normalize_gateway_url(raw_url: str) -> str:
 def _build_background_js() -> str:
     return """/* R1 豆包 Cookie 同步助手 - MV3 Service Worker */
 const DOUBAO_LOGIN_URL = 'https://www.doubao.com/chat/?from=r1gw';
-const REQUIRED_COOKIES = ['sessionid', 'sid_guard', 'uid_tt'];
-const WATCH_COOKIES = ['sessionid', 'sid_guard', 'uid_tt', 'ttwid'];
+const REQUIRED_GROUPS = [
+  ['sessionid', 'sessionid_ss'],
+  ['sid_guard', 'sid_tt'],
+  ['uid_tt', 'uid_tt_ss']
+];
+const WATCH_COOKIES = [
+  'sessionid', 'sessionid_ss', 'sid_guard', 'sid_tt', 'uid_tt', 'uid_tt_ss', 'ttwid'
+];
 
 let _debounceTimer = null;
 let _syncing = false;
@@ -81,20 +87,65 @@ async function setStatus(patch) {
   await chrome.storage.local.set(patch);
 }
 
+async function _safeGetAll(query) {
+  try {
+    return (await chrome.cookies.getAll(query)) || [];
+  } catch (e) {
+    return [];
+  }
+}
+
 async function readDoubaoCookies() {
   const map = new Map();
-  const lists = await Promise.all([
-    chrome.cookies.getAll({ domain: 'doubao.com' }),
-    chrome.cookies.getAll({ url: 'https://www.doubao.com/' })
-  ]);
-  for (const arr of lists) {
-    for (const c of (arr || [])) {
-      if (c && c.name && c.value) {
+  const storeIds = new Set();
+  try {
+    const stores = await chrome.cookies.getAllCookieStores();
+    for (const s of (stores || [])) {
+      if (s && s.id) storeIds.add(s.id);
+    }
+  } catch (e) {}
+  if (storeIds.size === 0) storeIds.add(undefined);
+
+  // 优先查询默认 store，再合并其他可用 store（例如 Edge 工作区/隐私窗口）
+  const orderedStores = Array.from(storeIds);
+  const queries = [];
+  for (const sid of orderedStores) {
+    const base = sid ? { storeId: sid } : {};
+    queries.push({ ...base, domain: 'doubao.com' });
+    queries.push({ ...base, domain: '.doubao.com' });
+    queries.push({ ...base, url: 'https://www.doubao.com/' });
+    queries.push({ ...base, url: 'http://www.doubao.com/' });
+    queries.push({ ...base, url: 'https://doubao.com/' });
+    queries.push({ ...base, url: 'http://doubao.com/' });
+  }
+  const results = await Promise.all(queries.map(_safeGetAll));
+  for (const arr of results) {
+    for (const c of arr) {
+      if (c && c.name && c.value && !map.has(c.name)) {
         map.set(c.name, c.value);
       }
     }
   }
+  // 兼容 Chrome 119+ 分区 Cookie（CHIPS）
+  try {
+    const partArr = await chrome.cookies.getAll({ domain: 'doubao.com', partitionKey: {} });
+    for (const c of (partArr || [])) {
+      if (c && c.name && c.value && !map.has(c.name)) {
+        map.set(c.name, c.value);
+      }
+    }
+  } catch (e) {}
   return map;
+}
+
+function getMissingGroups(map) {
+  const miss = [];
+  for (const grp of REQUIRED_GROUPS) {
+    if (!grp.some(k => map.has(k))) {
+      miss.push(grp[0]);
+    }
+  }
+  return miss;
 }
 
 function computeHash(cookieHeader) {
@@ -117,17 +168,26 @@ async function syncCookies(force) {
       return { ok: false, error: '未配置网关地址' };
     }
     const map = await readDoubaoCookies();
-    const missing = REQUIRED_COOKIES.filter(k => !map.has(k));
+    const missing = getMissingGroups(map);
+    const foundKeys = Array.from(map.keys()).sort();
     if (missing.length > 0) {
       await setStatus({
         lastState: 'waiting',
         missingKeys: missing,
+        foundKeys,
         lastCookieCount: map.size,
         lastError: '',
         lastCheckAt: Date.now()
       });
       setBadge('', '');
-      return { ok: false, waiting: true, missing, error: '尚未检测到完整登录 Cookie，请先登录豆包（缺少：' + missing.join(', ') + '）' };
+      return {
+        ok: false,
+        waiting: true,
+        missing,
+        foundKeys,
+        cookie_count: map.size,
+        error: '尚未检测到完整登录 Cookie，缺少：' + missing.join(', ')
+      };
     }
     const pairs = Array.from(map.entries()).sort((a, b) => a[0].localeCompare(b[0]));
     const cookieHeader = pairs.map(([k, v]) => k + '=' + v).join('; ');
@@ -156,6 +216,7 @@ async function syncCookies(force) {
       lastCheckAt: Date.now(),
       lastCookieCount: data.cookie_count || pairs.length,
       missingKeys: [],
+      foundKeys,
       lastError: ''
     });
     setBadge('OK', '#34C759');
@@ -208,9 +269,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.type === 'getState') {
       const gw = await getGatewayUrl();
       const st = await chrome.storage.local.get([
-        'lastState', 'lastSyncAt', 'lastCheckAt', 'lastCookieCount', 'missingKeys', 'lastError'
+        'lastState', 'lastSyncAt', 'lastCheckAt', 'lastCookieCount', 'missingKeys', 'foundKeys', 'lastError'
       ]);
-      sendResponse({ ok: true, gatewayUrl: gw, ...st });
+      sendResponse({ ok: true, gatewayUrl: gw, version: '1.0.1', ...st });
     } else if (msg.type === 'setGatewayUrl') {
       const gw = normUrl(msg.gatewayUrl);
       if (!/^https?:\\/\\/[^/]+/i.test(gw)) {
@@ -270,7 +331,7 @@ def _build_popup_html() -> str:
 </style>
 </head>
 <body>
-  <h1>R1 豆包 Cookie 同步助手</h1>
+  <h1>R1 豆包 Cookie 同步助手 <span style="font-size:11px;font-weight:400;color:#64748b;">v1.0.1</span></h1>
   <label for="gwUrl">R1 网关地址（已自动预填）</label>
   <input id="gwUrl" type="text" placeholder="http://192.168.1.12:8090" />
   <div class="row">
@@ -334,12 +395,18 @@ function renderState(st) {
     ]);
   } else if (st.lastState === 'waiting') {
     const miss = (st.missingKeys || []).join(', ');
-    setMsg([
+    const found = st.foundKeys || [];
+    const parts = [
       { cls: 'warn', text: '未检测到完整登录 Cookie' },
       miss ? ('（缺少：' + miss + '）') : '',
-      { br: true },
-      '请先点「打开豆包登录」完成登录。'
-    ]);
+      { br: true }
+    ];
+    if (found.length > 0) {
+      parts.push('已读到 ' + found.length + ' 个 Cookie 名称：' + found.slice(0, 12).join(', ') + (found.length > 12 ? '…' : ''));
+    } else {
+      parts.push('当前未读到任何 doubao.com Cookie（请确认已在本浏览器登录，且扩展已重新加载）。');
+    }
+    setMsg(parts);
   } else {
     setMsg([{ cls: 'err', text: '回填失败：' }, st.lastError || '未知错误']);
   }
@@ -372,8 +439,14 @@ btnSync.addEventListener('click', () => {
     btnSync.disabled = false;
     if (res && res.ok) {
       refresh();
+    } else if (res && res.waiting) {
+      renderState({
+        lastState: 'waiting',
+        missingKeys: res.missing || [],
+        foundKeys: res.foundKeys || []
+      });
     } else {
-      setMsg([{ cls: (res && res.waiting ? 'warn' : 'err'), text: (res && res.error) || '回填失败' }]);
+      setMsg([{ cls: 'err', text: (res && res.error) || '回填失败' }]);
     }
   });
 });
@@ -415,7 +488,8 @@ def build_extension_zip(gateway_url: str) -> bytes:
         "description": "在真实浏览器登录豆包后，自动将登录 Cookie 回填至你的 R1 局域网语音网关。",
         "permissions": ["cookies", "storage", "tabs"],
         "host_permissions": [
-            "https://*.doubao.com/*",
+            "*://*.doubao.com/*",
+            "*://doubao.com/*",
             f"{gw}/*",
         ],
         "background": {

@@ -373,8 +373,10 @@ class GatewayCoreTest(unittest.TestCase):
             manifest = json.loads(zf.read("manifest.json").decode("utf-8"))
             cfg = json.loads(zf.read("config.json").decode("utf-8"))
             self.assertEqual(3, manifest["manifest_version"])
+            self.assertEqual("1.0.1", manifest["version"])
             self.assertIn("http://192.168.1.12:8090/*", manifest["host_permissions"])
-            self.assertIn("https://*.doubao.com/*", manifest["host_permissions"])
+            self.assertIn("*://*.doubao.com/*", manifest["host_permissions"])
+            self.assertIn("*://doubao.com/*", manifest["host_permissions"])
             self.assertEqual("http://192.168.1.12:8090", cfg["gateway_url"])
 
         # 2. LAN origin guard allows browser extensions while blocking public HTTP(S) origins
@@ -398,6 +400,15 @@ class GatewayCoreTest(unittest.TestCase):
         self.assertFalse(doubao_free.get_pending_web_cookie()["has_pending"])
         with self.assertRaises(ValueError):
             doubao_free.stage_pending_web_cookie("ttwid=only_ttwid")
+
+        staged = doubao_free.stage_pending_web_cookie(
+            "sessionid_ss=sec_ss; sid_tt=st_1; uid_tt_ss=uid_ss; ttwid=tw000",
+            source="extension",
+        )
+        self.assertTrue(staged["has_pending"])
+        self.assertEqual([], staged["missing_required"])
+        self.assertEqual(4, staged["cookie_count"])
+        doubao_free.clear_pending_web_cookie()
 
         staged = doubao_free.stage_pending_web_cookie(
             "sessionid=sec123; sid_guard=guard456; uid_tt=uid789; ttwid=tw000",
