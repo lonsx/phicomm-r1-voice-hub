@@ -471,38 +471,15 @@ class GatewayCoreTest(unittest.TestCase):
             nick = asyncio.run(doubao_free._fetch_profile_nickname({"sessionid": "s"}))
             self.assertEqual("豆包昵称", nick)
 
-        # Verify real-speech test WAV generator wraps 16kHz PCM cleanly and caches it
+        # Verify local bundled 16kHz PCM WAV loads with NO Doubao login dependency
         self.assertIn("format=pcm", doubao_free.build_doubao_web_tts_url("111", "222", audio_format="pcm"))
-
-        class _FakeTtsWs:
-            calls = 0
-            async def __aenter__(self):
-                _FakeTtsWs.calls += 1
-                self._msgs = [
-                    json.dumps({"event": "open_success"}),
-                    b"\x01\x00" * 4000,
-                    json.dumps({"event": "finish"}),
-                ]
-                return self
-            async def __aexit__(self, *a): return False
-            async def send(self, data): pass
-            async def recv(self):
-                return self._msgs.pop(0)
-
         doubao_free._TEST_SPEECH_CACHE.clear()
-        with tempfile.TemporaryDirectory() as td:
-            with mock.patch.dict(os.environ, {"GW_DATA_DIR": td}):
-                doubao_free.save_web_session({
-                    "cookies": {"sessionid": "s", "sid_guard": "g", "uid_tt": "u"},
-                    "device_id": "1",
-                    "web_id": "2",
-                })
-                with mock.patch.object(doubao_free, "_ws_connect", side_effect=lambda *a, **kw: _FakeTtsWs()):
-                    w1 = asyncio.run(doubao_free.get_test_speech_wav("测试短句"))
-                    w2 = asyncio.run(doubao_free.get_test_speech_wav("测试短句"))
-                    self.assertTrue(w1.startswith(b"RIFF"))
-                    self.assertEqual(w1, w2)
-                    self.assertEqual(1, _FakeTtsWs.calls)
+        with mock.patch.object(doubao_free, "load_web_session", return_value=None):
+            w1 = asyncio.run(doubao_free.get_test_speech_wav())
+            w2 = asyncio.run(doubao_free.get_test_speech_wav())
+            self.assertTrue(w1.startswith(b"RIFF"))
+            self.assertGreater(len(w1), 40000)
+            self.assertEqual(w1, w2)
         doubao_free._TEST_SPEECH_CACHE.clear()
 
 

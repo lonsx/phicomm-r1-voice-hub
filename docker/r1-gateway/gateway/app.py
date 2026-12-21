@@ -355,11 +355,11 @@ async def api_test_asr(request: Request):
                 "latency_ms": latency_ms,
             }
         note_map = {
-            "doubao": "豆包流式 ASR 鉴权与建连通过（未登录网页 TTS，回退静音探活）",
+            "doubao": "豆包流式 ASR 鉴权与建连通过（静音探活）",
             "doubao_ime": f"豆包输入法免费 ASR 建连通过（设备 {ime_creds_status().get('device_id','')}）",
             "doubao_web": "豆包网页账号 WSS 鉴权与首包确认通过",
-            "sf": "硅基流动 ASR 接口校验通过（未登录网页 TTS，回退静音探活）",
-            "xf": "讯飞 IAT WSS 鉴权与建连通过（未登录网页 TTS，回退静音探活）",
+            "sf": "硅基流动 ASR 接口校验通过（静音探活）",
+            "xf": "讯飞 IAT WSS 鉴权与建连通过（静音探活）",
         }
         return {"ok": True, "mode": "probe", "note": note_map[eng], "latency_ms": latency_ms}
     except Exception as e:

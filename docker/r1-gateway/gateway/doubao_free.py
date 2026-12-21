@@ -138,7 +138,7 @@ WEB_USER_AGENT = (
 WEB_AUTH_ERROR_CODE = 709599054
 WEB_AUTH_KEYWORDS = ("cookie", "auth", "login", "session", "unauthorized", "expired")
 WEB_CHUNK_BYTES = 8192  # 4096 samples * 2 bytes = 256ms @ 16kHz mono
-WEB_QUIET_PERIOD_S = 0.25
+WEB_QUIET_PERIOD_S = 0.50
 _SHARED_DOUBAO_HTTP: Optional[httpx.AsyncClient] = None
 
 
@@ -1443,67 +1443,24 @@ async def tts_doubao_web(text: str, cfg: Dict[str, Any], voice_override: str = "
 
 
 _TEST_SPEECH_TEXT = "你好，语音测试"
+_TEST_SPEECH_FILE = Path(__file__).resolve().parent / "asr_probe_sample.wav"
 _TEST_SPEECH_CACHE: Dict[str, bytes] = {}
 
 
 async def get_test_speech_wav(text: str = _TEST_SPEECH_TEXT) -> bytes:
-    """用 doubao_web TTS 生成并缓存一小段 16kHz mono 16-bit PCM WAV 用于真实语音 ASR 测试。"""
-    t = (text or _TEST_SPEECH_TEXT).strip()
+    """读取随镜像内置的固定 16kHz mono 16-bit PCM WAV（不依赖豆包登录态或任何 TTS 服务）。"""
+    key = (text or _TEST_SPEECH_TEXT).strip()
     with _LOCK:
-        cached = _TEST_SPEECH_CACHE.get(t)
+        cached = _TEST_SPEECH_CACHE.get(key)
         if cached:
             return cached
-    sess = load_web_session()
-    if not sess:
-        return b""
-    ws_url = build_doubao_web_tts_url(
-        sess["device_id"],
-        sess["web_id"],
-        speaker=WEB_TTS_SPEAKERS["taozi"],
-        audio_format="pcm",
-        speech_rate=0.0,
-        pitch=0.0,
-    )
-    headers = {
-        "Accept-Language": "zh-CN,zh;q=0.9,en;q=0.8",
-        "Cache-Control": "no-cache",
-        "Pragma": "no-cache",
-        "Origin": WEB_ORIGIN,
-        "User-Agent": WEB_USER_AGENT,
-        "Cookie": cookie_header_from_dict(sess["cookies"]),
-    }
-    pcm_buf = bytearray()
     try:
-        async with _ws_connect(ws_url, headers=headers, open_timeout=6.0) as ws:
-            await ws.send(json.dumps({"event": "text", "text": t}, ensure_ascii=False))
-            await ws.send(json.dumps({"event": "finish"}))
-            while True:
-                try:
-                    msg = await asyncio.wait_for(ws.recv(), timeout=4.0)
-                except Exception:
-                    break
-                if isinstance(msg, bytes):
-                    pcm_buf += msg
-                else:
-                    try:
-                        d = json.loads(msg)
-                        if d.get("event") in ("finish", "tts_finish", "end"):
-                            break
-                    except Exception:
-                        pass
+        if _TEST_SPEECH_FILE.is_file():
+            data = _TEST_SPEECH_FILE.read_bytes()
+            if data.startswith(b"RIFF") and len(data) > 1000:
+                with _LOCK:
+                    _TEST_SPEECH_CACHE[key] = data
+                return data
     except Exception as e:
-        log.warning("generate test speech wav failed: %s", e)
-        return b""
-    if len(pcm_buf) < 6400:
-        return b""
-    bio = io.BytesIO()
-    with wave.open(bio, "wb") as wf:
-        wf.setnchannels(1)
-        wf.setsampwidth(2)
-        wf.setframerate(16000)
-        # 前置 0.2s / 后置 0.3s 静音，确保各家流式 ASR VAD 稳定触发与定稿
-        wf.writeframes(bytes(6400) + bytes(pcm_buf) + bytes(9600))
-    wav_bytes = bio.getvalue()
-    with _LOCK:
-        _TEST_SPEECH_CACHE[t] = wav_bytes
-    return wav_bytes
+        log.warning("read bundled test speech wav failed: %s", e)
+    return b""

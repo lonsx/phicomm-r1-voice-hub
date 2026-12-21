@@ -20,8 +20,8 @@ RUN --mount=type=bind,source=wheels,target=/tmp/wheels,ro \
     pip install --no-cache-dir --no-compile --no-deps --force-reinstall /tmp/wheels/edge_tts-*.whl
 
 WORKDIR /app
-COPY app.py config_store.py doubao_ext.py doubao_free.py nlu_engine.py speech_engines.py webui_html.py /app/
-RUN chmod 644 /app/*.py
+COPY app.py config_store.py doubao_ext.py doubao_free.py nlu_engine.py speech_engines.py webui_html.py asr_probe_sample.wav /app/
+RUN chmod 644 /app/*.py /app/asr_probe_sample.wav
 
 EXPOSE 8090
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8090"]
