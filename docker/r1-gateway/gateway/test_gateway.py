@@ -301,6 +301,61 @@ class GatewayCoreTest(unittest.TestCase):
                             asyncio.run(doubao_free.asr_doubao_ime(b"\x00" * 1000, dict(config_store.DEFAULT_CONFIG)))
                         self.assertEqual(1, m_once.call_count)
 
+                    # frontierx silent finish (pk=3 heartbeats + SessionFinished, no text) triggers retry and recovers
+                    err_silent = RuntimeError("doubao_ime silent finish (packet_number=3, heartbeats=12, send_ms=250.0, avg_iv_ms=2.0)")
+                    self.assertTrue(doubao_free._is_ime_transient_error(err_silent))
+                    self.assertFalse(doubao_free._is_ime_non_retryable_error(err_silent))
+                    self.assertFalse(doubao_free._is_ime_auth_error(err_silent))
+                    with mock.patch.object(doubao_free, "_doubao_ime_once", side_effect=[err_silent, "你好，语音测试。"]) as m_once:
+                        txt = asyncio.run(doubao_free.asr_doubao_ime(b"\x00" * 1000, dict(config_store.DEFAULT_CONFIG)))
+                        self.assertEqual("你好，语音测试。", txt)
+                        self.assertEqual(2, m_once.call_count)
+
+    def test_doubao_ime_silent_finish_detection_and_pacing(self):
+        def _pb_resp(mt, code=20000000, msg="OK", rj=""):
+            out = (
+                doubao_free._pb_encode_str(1, "req-x")
+                + doubao_free._pb_encode_str(4, mt)
+                + doubao_free._pb_encode_int(5, code)
+                + doubao_free._pb_encode_str(6, msg)
+            )
+            if rj:
+                out += doubao_free._pb_encode_str(7, rj)
+            return out
+
+        class _SilentFinishWs:
+            def __init__(self, msgs):
+                self._msgs = list(msgs)
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def send(self, _data): pass
+            async def recv(self):
+                if not self._msgs:
+                    raise asyncio.TimeoutError()
+                return self._msgs.pop(0)
+
+        silent_msgs = [
+            _pb_resp("TaskStarted"),
+            _pb_resp("SessionStarted"),
+            _pb_resp("TaskResponse", rj='{"results":null,"extra":{"packet_number":0,"heartbeat_num":0}}'),
+            _pb_resp("TaskResponse", rj='{"results":null,"extra":{"packet_number":3,"heartbeat_num":1}}'),
+            _pb_resp("TaskResponse", rj='{"results":null,"extra":{"packet_number":3,"heartbeat_num":2}}'),
+            _pb_resp("SessionFinished"),
+        ]
+        creds = {"device_id": "123456", "token": "tok"}
+        frames = [b"\x01\x02", b"\x03\x04", b"\x05\x06"]
+        with mock.patch.object(doubao_free, "_ws_connect", return_value=_SilentFinishWs(silent_msgs)):
+            with self.assertRaises(RuntimeError) as ctx:
+                asyncio.run(doubao_free._doubao_ime_once(
+                    bytes(100), creds, {"asr_timeout_s": 4.0}, opus_frames=frames, frame_pace_ms=0.0
+                ))
+        self.assertIn("silent finish", str(ctx.exception))
+        self.assertIn("packet_number=3", str(ctx.exception))
+        self.assertIn("heartbeats=3", str(ctx.exception))
+
+        # Verify default fast pacing constant matches frontierx sweet spot
+        self.assertGreaterEqual(doubao_free.IME_FAST_PACE_MS, 2.0)
+
     def test_doubao_web_session_url_and_auth_error(self):
         with tempfile.TemporaryDirectory() as td:
             sess_file = Path(td) / "web_sess.json"

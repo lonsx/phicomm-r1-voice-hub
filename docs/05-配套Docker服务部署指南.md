@@ -29,7 +29,7 @@
 
 - **5 路 ASR（支持 `race` 多路并发竞速 & `priority` 顺序主备）**：
   1. **豆包官方 SAUC**：火山引擎双向流式大模型识别（需 App ID / Token）
-  2. **豆包输入法免费 ASR（`doubao_ime`）**：复刻 `RayMorTwinkle/doubao-asr-free`（**已升级至豆包输入法 1.5.10 `frontierx` 协议**：`wss://frontierx-audio-ime.doubao.com/api/v1/ws` + 内置 SDK Key `OrnqKvSSrs` + `sdk-version=2` / `x-tt-e-k` 头 + 官方重试码表），**免账号免密钥自动注册虚拟设备**并缓存至 `/data/doubao_ime_creds.json`；相比旧版 1.1.2 匿名 `app_key` 通道显著减少 `50700000` / `40200011` 报错
+  2. **豆包输入法免费 ASR（`doubao_ime`）**：复刻 `RayMorTwinkle/doubao-asr-free`（**已升级至豆包输入法 1.5.10 `frontierx` 协议**：`wss://frontierx-audio-ime.doubao.com/api/v1/ws` + 内置 SDK Key `OrnqKvSSrs` + `sdk-version=2` / `x-tt-e-k` 头 + 单调时钟 2ms/帧微节流追帧 + `packet_number: 3` 静默结束自动重试），**免账号免密钥自动注册虚拟设备**并缓存至 `/data/doubao_ime_creds.json`；相比旧版 1.1.2 匿名 `app_key` 通道显著减少 `50700000` / `40200011` 报错与静默超时
   3. **豆包网页账号 ASR（`doubao_web`）**：复刻 `quanru/doubao-say`（`ws-samantha.doubao.com` 裸 PCM 流式识别），由网关动态提供预填地址的 Chrome/Edge 扩展（`GET /api/doubao_web/extension.zip`），在真实浏览器登录豆包后自动回填 Cookie 至暂存区，手动点击保存生效（会话保存在 `/data/doubao_web_session.json`）
   4. **硅基流动 ASR**：推荐免费 `SenseVoiceSmall`（支持多 Key / 主备模型）
   5. **科大讯飞 IAT**：支持多组三元组主备

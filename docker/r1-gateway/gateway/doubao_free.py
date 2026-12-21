@@ -50,6 +50,12 @@ IME_SDK_VERSION = "2"
 IME_NON_RETRY_CODES = (40200011, 40000000)
 IME_RETRY_CODES = (40100000, 40100004, 50000000, 50000104, 50700000)
 IME_RETRY_INTERVALS_S = (0.2, 0.5, 1.0)
+IME_FRAME_DURATION_MS = 20
+# 实测 2.5s 语音下 0ms 突发在 frontierx 几乎必卡 pk=3 静默（1/18），
+# 单调时钟 2ms/帧微节流可达 100%（18/18）且均耗 ~813ms（远快于 20ms 实时 ~3s）。
+IME_FAST_PACE_MS = 2.0
+IME_RETRY_PACE_MS = 4.0
+IME_CATCHUP_FRAMES = 2
 
 IME_APP_CONFIG: Dict[str, Any] = {
     "aid": IME_AID,
@@ -813,7 +819,8 @@ def _is_ime_transient_error(err: BaseException) -> bool:
     msg = str(err).lower()
     return any(k in msg for k in (
         "service discovery", "read backend response", "rpc error",
-        "backend silent", "temporary", "unavailable", "502", "503", "504",
+        "backend silent", "silent finish", "会话静默结束",
+        "temporary", "unavailable", "502", "503", "504",
     ))
 
 
@@ -854,16 +861,26 @@ async def _doubao_ime_once(
     first_result_timeout_s: float = 2.5,
     endpoint: str = "frontierx",
     use_sdk_key: bool = True,
+    frame_pace_ms: Optional[float] = None,
 ) -> str:
     pcm = _strip_wav_header(wav_bytes)
     if opus_frames is None:
-        opus_frames = await asyncio.to_thread(encode_pcm_to_opus_frames, pcm, 16000, 1, 20)
+        opus_frames = await asyncio.to_thread(encode_pcm_to_opus_frames, pcm, 16000, 1, IME_FRAME_DURATION_MS)
     device_id = str(creds["device_id"])
     token = IME_SDK_APP_KEY if use_sdk_key else (str(creds.get("token") or "") or IME_SDK_APP_KEY)
     timeout_s = max(4.0, float(cfg.get("asr_timeout_s", 5.0)))
     enable_punc = bool(cfg.get("doubao_ime_enable_punc", True))
     app_name = str(cfg.get("doubao_ime_app_name") or "com.android.chrome").strip()
     realtime = bool(cfg.get("doubao_ime_realtime", False))
+    if frame_pace_ms is None:
+        raw_pace = cfg.get("doubao_ime_frame_pace_ms", IME_FAST_PACE_MS)
+        try:
+            pace_ms = max(0.0, min(float(IME_FRAME_DURATION_MS), float(raw_pace)))
+        except (TypeError, ValueError):
+            pace_ms = IME_FAST_PACE_MS
+    else:
+        pace_ms = max(0.0, min(float(IME_FRAME_DURATION_MS), float(frame_pace_ms)))
+    interval_s = (IME_FRAME_DURATION_MS if realtime else pace_ms) / 1000.0
 
     ws_url, headers = build_ime_ws_endpoint(device_id, endpoint=endpoint)
     extra_obj: Dict[str, Any] = {
@@ -885,8 +902,8 @@ async def _doubao_ime_once(
     req_id = str(uuid.uuid4())
     merger = StreamingMerger()
     init_timeout_s = min(timeout_s, 2.5)
-    audio_dur_s = len(pcm) / 32000.0
-    run_cap_s = (audio_dur_s if realtime else 0.0) + max(first_result_timeout_s + 2.5, min(timeout_s, 4.5))
+    send_est_s = len(opus_frames) * interval_s
+    run_cap_s = send_est_s + max(first_result_timeout_s + 2.5, min(timeout_s, 4.5))
 
     async def _run() -> str:
         async with _ws_connect(ws_url, headers=headers, open_timeout=min(timeout_s, 3.0)) as ws:
@@ -904,21 +921,40 @@ async def _doubao_ime_once(
             if p["message_type"] in ("TaskFailed", "SessionFailed"):
                 raise RuntimeError(f"doubao_ime StartSession failed: {p['status_code']} {p['status_message']}")
 
-            # 3. Send audio frames + FinishSession concurrently with receiving
+            # 3. Send audio frames (monotonic pacer + catch-up) concurrently with receiving
             send_done = asyncio.Event()
+            stop_send = asyncio.Event()
+            send_stats: Dict[str, Any] = {
+                "frames_sent": 0,
+                "send_elapsed_ms": 0.0,
+                "avg_frame_interval_ms": 0.0,
+                "realtime": realtime,
+                "pace_ms": IME_FRAME_DURATION_MS if realtime else pace_ms,
+            }
+            recv_stats: Dict[str, Any] = {
+                "last_pk": None,
+                "hb_count": 0,
+                "finished_seen": False,
+                "got_any_text": False,
+            }
 
             async def _send() -> None:
+                send_t0 = time.monotonic()
+                next_send_at = send_t0
+                frames_sent = 0
                 try:
                     ts_ms = int(time.time() * 1000)
                     total = len(opus_frames)
                     for i, frame in enumerate(opus_frames):
+                        if stop_send.is_set():
+                            break
                         if i == 0:
                             fs = FRAME_STATE_FIRST
                         elif i == total - 1:
                             fs = FRAME_STATE_LAST
                         else:
                             fs = FRAME_STATE_MIDDLE
-                        meta = json.dumps({"extra": {}, "timestamp_ms": ts_ms + i * 20})
+                        meta = json.dumps({"extra": {}, "timestamp_ms": ts_ms + i * IME_FRAME_DURATION_MS})
                         await ws.send(encode_asr_request(
                             method_name="TaskRequest",
                             payload=meta,
@@ -926,33 +962,54 @@ async def _doubao_ime_once(
                             request_id=req_id,
                             frame_state=fs,
                         ))
-                        if realtime:
-                            await asyncio.sleep(0.02)
-                    await ws.send(encode_asr_request(token=token, method_name="FinishSession", request_id=req_id))
+                        frames_sent += 1
+                        if interval_s > 0:
+                            next_send_at += interval_s
+                            delay = next_send_at - time.monotonic()
+                            if delay > 0:
+                                await asyncio.sleep(delay)
+                            elif delay < -(interval_s * IME_CATCHUP_FRAMES):
+                                # 落后超过 2 帧直接追平，避免发送积压触发 pk=3 静默
+                                next_send_at = time.monotonic()
+                        else:
+                            await asyncio.sleep(0)
+                    if not stop_send.is_set():
+                        await ws.send(encode_asr_request(token=token, method_name="FinishSession", request_id=req_id))
                 finally:
+                    elapsed_ms = (time.monotonic() - send_t0) * 1000.0
+                    send_stats["frames_sent"] = frames_sent
+                    send_stats["send_elapsed_ms"] = round(elapsed_ms, 1)
+                    send_stats["avg_frame_interval_ms"] = round(elapsed_ms / max(1, frames_sent - 1), 2) if frames_sent > 1 else 0.0
                     send_done.set()
 
             async def _recv() -> None:
-                got_any_result = False
                 first_result_deadline: Optional[float] = None
                 while True:
                     now = time.monotonic()
-                    if send_done.is_set() and not got_any_result:
+                    if send_done.is_set() and not recv_stats["got_any_text"]:
                         if first_result_deadline is None:
                             first_result_deadline = now + first_result_timeout_s
                         rem = first_result_deadline - now
                         if rem <= 0:
-                            raise TimeoutError("doubao_ime backend silent after FinishSession")
+                            raise TimeoutError(
+                                f"doubao_ime backend silent after FinishSession "
+                                f"(packet_number={recv_stats['last_pk']}, heartbeats={recv_stats['hb_count']}, "
+                                f"send_ms={send_stats['send_elapsed_ms']})"
+                            )
                         wait_t = rem
-                    elif got_any_result:
+                    elif recv_stats["got_any_text"]:
                         wait_t = min(timeout_s, 2.5)
                     else:
                         wait_t = min(timeout_s, 3.0)
                     try:
                         msg = await asyncio.wait_for(ws.recv(), timeout=wait_t)
                     except asyncio.TimeoutError as te:
-                        if send_done.is_set() and not got_any_result:
-                            raise TimeoutError("doubao_ime backend silent after FinishSession") from te
+                        if send_done.is_set() and not recv_stats["got_any_text"]:
+                            raise TimeoutError(
+                                f"doubao_ime backend silent after FinishSession "
+                                f"(packet_number={recv_stats['last_pk']}, heartbeats={recv_stats['hb_count']}, "
+                                f"send_ms={send_stats['send_elapsed_ms']})"
+                            ) from te
                         raise
                     pb = decode_asr_response(msg if isinstance(msg, bytes) else msg.encode("utf-8"))
                     mt = pb["message_type"]
@@ -962,29 +1019,46 @@ async def _doubao_ime_once(
                         try:
                             j = json.loads(pb["result_json"])
                             if isinstance(j, dict):
+                                ex = j.get("extra")
+                                if isinstance(ex, dict) and "packet_number" in ex:
+                                    try:
+                                        pk = int(ex["packet_number"])
+                                        if pk >= 0:
+                                            recv_stats["last_pk"] = pk
+                                    except (TypeError, ValueError):
+                                        pass
                                 rs = j.get("results")
-                                if isinstance(rs, list) and any(
+                                has_text = isinstance(rs, list) and any(
                                     isinstance(it, dict) and str(it.get("text") or "").strip()
                                     for it in rs
-                                ):
-                                    got_any_result = True
+                                )
+                                if has_text:
+                                    recv_stats["got_any_text"] = True
+                                elif rs is None:
+                                    recv_stats["hb_count"] += 1
                                 merger.accept_json(j)
                         except Exception:
                             pass
                     if mt == "SessionFinished":
+                        recv_stats["finished_seen"] = True
                         return
 
             send_task = asyncio.create_task(_send())
             try:
-                # 非实时模式先等 20~30ms 发完帧（并拿到 FinishSession 起点），避免 _recv 首次阻塞 3s 错过 1.6s 快切
-                if not realtime:
-                    await send_task
                 await _recv()
             finally:
+                stop_send.set()
                 send_task.cancel()
                 await asyncio.gather(send_task, return_exceptions=True)
             txt = merger.text()
             if not txt:
+                if recv_stats["finished_seen"]:
+                    # 1.5.10 frontierx 静默兜底：SessionFinished 到达却无有效文本，按可重试静默错误处理
+                    raise RuntimeError(
+                        f"doubao_ime silent finish "
+                        f"(packet_number={recv_stats['last_pk']}, heartbeats={recv_stats['hb_count']}, "
+                        f"send_ms={send_stats['send_elapsed_ms']}, avg_iv_ms={send_stats['avg_frame_interval_ms']})"
+                    )
                 raise DoubaoNoSpeech("doubao_ime empty text")
             return txt
 
@@ -1059,6 +1133,7 @@ async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
                     cfg,
                     opus_frames=opus_frames,
                     first_result_timeout_s=min(2.5, max(1.0, rem - 0.5)),
+                    frame_pace_ms=IME_RETRY_PACE_MS if "silent" in str(last_err).lower() else None,
                 )
             return await _doubao_ime_once(wav_bytes, creds, cfg)
         except DoubaoNoSpeech:
