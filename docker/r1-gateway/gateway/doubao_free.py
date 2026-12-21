@@ -42,16 +42,22 @@ log = logging.getLogger("gateway.doubao_free")
 
 IME_REGISTER_URL = "https://log.snssdk.com/service/2/device_register/"
 IME_SETTINGS_URL = "https://is.snssdk.com/service/settings/v3/"
-IME_WS_URL = "wss://frontier-audio-ime-ws.doubao.com/ocean/api/v1/ws"
+IME_LEGACY_WS_URL = "wss://frontier-audio-ime-ws.doubao.com/ocean/api/v1/ws"
+IME_WS_URL = "wss://frontierx-audio-ime.doubao.com/api/v1/ws"
 IME_AID = 401734
+IME_SDK_APP_KEY = "OrnqKvSSrs"
+IME_SDK_VERSION = "2"
+IME_NON_RETRY_CODES = (40200011, 40000000)
+IME_RETRY_CODES = (40100000, 40100004, 50000000, 50000104, 50700000)
+IME_RETRY_INTERVALS_S = (0.2, 0.5, 1.0)
 
 IME_APP_CONFIG: Dict[str, Any] = {
     "aid": IME_AID,
     "app_name": "oime",
-    "version_code": 100102018,
-    "version_name": "1.1.2",
-    "manifest_version_code": 100102018,
-    "update_version_code": 100102018,
+    "version_code": 100510012,
+    "version_name": "1.5.10",
+    "manifest_version_code": 100510012,
+    "update_version_code": 100510012,
     "channel": "official",
     "package": "com.bytedance.android.doubaoime",
 }
@@ -74,6 +80,11 @@ IME_DEVICE_CONFIG: Dict[str, Any] = {
 }
 
 IME_USER_AGENT = (
+    "com.bytedance.android.doubaoime/100510012 (Linux; U; Android 16; zh_CN; "
+    "24069RA21C Build/BP2A.250605.031.A2; Cronet/TTNetVersion:94cf429a "
+    "2025-11-17 QuicVersion:1f89f732 2025-05-08)"
+)
+IME_LEGACY_USER_AGENT = (
     "com.bytedance.android.doubaoime/100102018 (Linux; U; Android 16; en_US; "
     "Pixel 7 Pro; Build/BP2A.250605.031.A2; Cronet/TTNetVersion:94cf429a "
     "2025-11-17 QuicVersion:1f89f732 2025-05-08)"
@@ -221,7 +232,7 @@ def _make_tls12_ctx() -> ssl.SSLContext:
 
 
 def _ws_connect(url: str, headers: Optional[Dict[str, str]] = None, open_timeout: float = 8.0):
-    kw: Dict[str, Any] = {"open_timeout": open_timeout, "max_size": 2 ** 20}
+    kw: Dict[str, Any] = {"open_timeout": open_timeout, "close_timeout": 0.5, "max_size": 2 ** 20}
     if url.startswith("wss://"):
         kw["ssl"] = _make_tls12_ctx()
     if headers:
@@ -713,8 +724,10 @@ async def register_ime_device(timeout_s: float = 8.0) -> Dict[str, Any]:
     }
 
 
-async def fetch_ime_token(device_id: str, cdid: str, timeout_s: float = 8.0) -> str:
-    params = {
+async def fetch_ime_settings(
+    device_id: str, cdid: str, install_id: str = "", timeout_s: float = 8.0
+) -> Dict[str, Any]:
+    params: Dict[str, str] = {
         "device_platform": "android",
         "os": "android",
         "ssmix": "a",
@@ -725,8 +738,12 @@ async def fetch_ime_token(device_id: str, cdid: str, timeout_s: float = 8.0) -> 
         "app_name": IME_APP_CONFIG["app_name"],
         "version_code": str(IME_APP_CONFIG["version_code"]),
         "version_name": IME_APP_CONFIG["version_name"],
+        "manifest_version_code": str(IME_APP_CONFIG["manifest_version_code"]),
+        "update_version_code": str(IME_APP_CONFIG["update_version_code"]),
         "device_id": str(device_id),
     }
+    if install_id:
+        params["install_id"] = str(install_id)
     body_bytes = b"body=null"
     x_ss_stub = hashlib.md5(body_bytes).hexdigest().upper()
     headers = {"User-Agent": IME_USER_AGENT, "x-ss-stub": x_ss_stub}
@@ -734,9 +751,21 @@ async def fetch_ime_token(device_id: str, cdid: str, timeout_s: float = 8.0) -> 
     resp = await c.post(IME_SETTINGS_URL, params=params, content=body_bytes, headers=headers, timeout=timeout_s)
     resp.raise_for_status()
     sj = resp.json()
-    token = (((sj.get("data") or {}).get("settings") or {}).get("asr_config") or {}).get("app_key", "")
+    asr_cfg = (((sj.get("data") or {}).get("settings") or {}).get("asr_config") or {})
+    if not isinstance(asr_cfg, dict):
+        asr_cfg = {}
+    return {
+        "app_key": str(asr_cfg.get("app_key") or ""),
+        "asr_params": str(asr_cfg.get("asr_params") or ""),
+        "cell_compress_rate": int(asr_cfg.get("cell_compress_rate") or 8),
+    }
+
+
+async def fetch_ime_token(device_id: str, cdid: str, timeout_s: float = 8.0, install_id: str = "") -> str:
+    st = await fetch_ime_settings(device_id, cdid, install_id=install_id, timeout_s=timeout_s)
+    token = st.get("app_key") or ""
     if not token:
-        raise RuntimeError(f"doubao_ime settings missing app_key: {str(sj)[:180]}")
+        raise RuntimeError("doubao_ime settings missing app_key")
     return str(token)
 
 
@@ -748,7 +777,9 @@ async def ensure_ime_creds(*, force_refresh_token: bool = False, force_reregiste
             creds = await register_ime_device(timeout_s=timeout_s)
             changed = True
         if force_refresh_token or not creds.get("token"):
-            creds["token"] = await fetch_ime_token(creds["device_id"], creds.get("cdid") or "", timeout_s=timeout_s)
+            creds["token"] = await fetch_ime_token(
+                creds["device_id"], creds.get("cdid") or "", timeout_s=timeout_s
+            )
             creds["updated_at"] = int(time.time())
             changed = True
         if changed:
@@ -756,23 +787,62 @@ async def ensure_ime_creds(*, force_refresh_token: bool = False, force_reregiste
         return dict(creds)
 
 
+def _ime_status_code(err: BaseException) -> int:
+    m = re.search(r"\b(40\d{6}|50\d{6})\b", str(err))
+    return int(m.group(1)) if m else 0
+
+
+def _is_ime_non_retryable_error(err: BaseException) -> bool:
+    code = _ime_status_code(err)
+    if code in IME_NON_RETRY_CODES:
+        return True
+    msg = str(err).lower()
+    return any(k in msg for k in ("concurrency quota", "no access right", "40200011", "40000000"))
+
+
 def _is_ime_transient_error(err: BaseException) -> bool:
+    if _is_ime_non_retryable_error(err):
+        return False
+    code = _ime_status_code(err)
+    if code in IME_RETRY_CODES:
+        return True
     if isinstance(err, (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError)):
         return True
     if isinstance(err, websockets.exceptions.ConnectionClosed):
         return True
     msg = str(err).lower()
     return any(k in msg for k in (
-        "50700000", "40200011", "concurrency", "service discovery", "read backend response",
-        "rpc error", "backend silent", "temporary", "unavailable", "502", "503", "504",
+        "service discovery", "read backend response", "rpc error",
+        "backend silent", "temporary", "unavailable", "502", "503", "504",
     ))
 
 
 def _is_ime_auth_error(err: BaseException) -> bool:
-    if _is_ime_transient_error(err):
+    if _is_ime_non_retryable_error(err) or _is_ime_transient_error(err):
         return False
     msg = str(err).lower()
     return any(k in msg for k in ("token", "auth", "401", "403", "expired", "unauthorized", "invalid_key", "app_key"))
+
+
+def build_ime_ws_endpoint(
+    device_id: str,
+    *,
+    endpoint: str = "frontierx",
+) -> Tuple[str, Dict[str, str]]:
+    """按 1.5.10 (frontierx) 或 legacy (1.1.2) 构建 WS URL 与请求头。"""
+    mode = (endpoint or "frontierx").strip().lower()
+    is_fx = mode in ("frontierx", "frontier_x", "new")
+    base_url = IME_WS_URL if is_fx else IME_LEGACY_WS_URL
+    ua = IME_USER_AGENT if is_fx else IME_LEGACY_USER_AGENT
+    headers = {
+        "User-Agent": ua,
+        "proto-version": "v2",
+        "x-custom-keepalive": "true",
+    }
+    if is_fx:
+        headers["sdk-version"] = IME_SDK_VERSION
+        headers["x-tt-e-k"] = f"{device_id}+W"
+    return f"{base_url}?aid={IME_AID}&device_id={device_id}", headers
 
 
 async def _doubao_ime_once(
@@ -781,36 +851,36 @@ async def _doubao_ime_once(
     cfg: Dict[str, Any],
     *,
     opus_frames: Optional[List[bytes]] = None,
-    first_result_timeout_s: float = 1.8,
+    first_result_timeout_s: float = 2.5,
+    endpoint: str = "frontierx",
+    use_sdk_key: bool = True,
 ) -> str:
     pcm = _strip_wav_header(wav_bytes)
     if opus_frames is None:
         opus_frames = await asyncio.to_thread(encode_pcm_to_opus_frames, pcm, 16000, 1, 20)
     device_id = str(creds["device_id"])
-    token = str(creds["token"])
+    token = IME_SDK_APP_KEY if use_sdk_key else (str(creds.get("token") or "") or IME_SDK_APP_KEY)
     timeout_s = max(4.0, float(cfg.get("asr_timeout_s", 5.0)))
     enable_punc = bool(cfg.get("doubao_ime_enable_punc", True))
     app_name = str(cfg.get("doubao_ime_app_name") or "com.android.chrome").strip()
     realtime = bool(cfg.get("doubao_ime_realtime", False))
 
-    ws_url = f"{IME_WS_URL}?aid={IME_AID}&device_id={device_id}"
-    headers = {
-        "User-Agent": IME_USER_AGENT,
-        "proto-version": "v2",
-        "x-custom-keepalive": "true",
+    ws_url, headers = build_ime_ws_endpoint(device_id, endpoint=endpoint)
+    extra_obj: Dict[str, Any] = {
+        "app_name": app_name,
+        "cell_compress_rate": int(creds.get("cell_compress_rate") or 8),
+        "did": device_id,
+        "enable_asr_threepass": True,
+        "enable_asr_twopass": True,
+        "input_mode": "tool",
     }
+    if creds.get("asr_params"):
+        extra_obj["asr_params"] = str(creds["asr_params"])
     session_payload = json.dumps({
         "audio_info": {"channel": 1, "format": "speech_opus", "sample_rate": 16000},
         "enable_punctuation": enable_punc,
         "enable_speech_rejection": False,
-        "extra": {
-            "app_name": app_name,
-            "cell_compress_rate": 8,
-            "did": device_id,
-            "enable_asr_threepass": True,
-            "enable_asr_twopass": True,
-            "input_mode": "tool",
-        },
+        "extra": extra_obj,
     }, ensure_ascii=False)
     req_id = str(uuid.uuid4())
     merger = StreamingMerger()
@@ -920,12 +990,12 @@ async def _doubao_ime_once(
 
 
 async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
-    """豆包输入法免配置 ASR：区分瞬态路由故障（50700000/40200011/黑洞节点）与鉴权失效；严格单连接顺序重试避免触发并发配额。"""
+    """豆包输入法 1.5.10 免配置 ASR（frontierx + SDK key）；按官方策略对 50700000 等可重试码重试，40200011/40000000 立即抛出。"""
     timeout_s = max(5.0, float(cfg.get("asr_timeout_s", 5.0)))
-    deadline = time.monotonic() + timeout_s + 2.0
+    deadline = time.monotonic() + timeout_s + 2.5
     creds = await ensure_ime_creds(timeout_s=timeout_s)
 
-    # 仅真实调用（未被单测 stub _doubao_ime_once）时预编码一次 Opus 供多轮重试复用
+    # 仅真实调用（未被单测 stub _doubao_ime_once）时预编码一次 Opus 供重试复用
     opus_frames: Optional[List[bytes]] = None
     if not hasattr(_doubao_ime_once, "_mock_name") and len(wav_bytes) >= 44:
         try:
@@ -935,15 +1005,16 @@ async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
         except Exception:
             opus_frames = None
 
-    # 第 1 次：单连接快速探测（健康节点约 0.7s 返回）
     last_err: Optional[BaseException] = None
     try:
         if opus_frames is not None:
-            return await _doubao_ime_once(wav_bytes, creds, cfg, opus_frames=opus_frames, first_result_timeout_s=1.6)
+            return await _doubao_ime_once(wav_bytes, creds, cfg, opus_frames=opus_frames, first_result_timeout_s=2.5)
         return await _doubao_ime_once(wav_bytes, creds, cfg)
     except DoubaoNoSpeech:
         raise
     except Exception as e:
+        if _is_ime_non_retryable_error(e):
+            raise
         if _is_ime_auth_error(e):
             log.info("doubao_ime auth/token error (%s), refreshing token and retrying", e)
             cur = load_ime_creds()
@@ -964,24 +1035,16 @@ async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
         if not _is_ime_transient_error(e):
             raise
         last_err = e
-        log.info("doubao_ime transient upstream error (%s), retrying sequentially", e)
+        log.info("doubao_ime transient upstream error (%s), retrying per 1.5.10 backoff", e)
 
-    # 顺序快速重试（最多 2 次重试；遇到 40200011 并发限流最多重试 1 次避免加剧上游配额拥塞）
-    seen_402 = False
-    for retry_idx in range(2):
+    # 1.5.10 重试策略：仅对可重试码 / 断连 / 超时重试，间隔 200/500/1000ms
+    for retry_idx, backoff in enumerate(IME_RETRY_INTERVALS_S):
         rem = deadline - time.monotonic()
-        if rem < 1.5:
+        if rem < 1.3:
             break
-        err_s = str(last_err or "").lower()
-        is_402 = "40200011" in err_s or "concurrency" in err_s
-        if is_402 and seen_402:
-            break
-        if is_402:
-            seen_402 = True
-        backoff = 0.2 if "50700000" in err_s else 0.5
-        await asyncio.sleep(min(backoff, max(0.0, rem - 1.2)))
+        await asyncio.sleep(min(backoff, max(0.0, rem - 1.1)))
         rem = deadline - time.monotonic()
-        if rem < 1.1:
+        if rem < 1.0:
             break
         try:
             if opus_frames is not None:
@@ -990,19 +1053,17 @@ async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
                     creds,
                     cfg,
                     opus_frames=opus_frames,
-                    first_result_timeout_s=min(1.6, max(0.9, rem - 0.5)),
+                    first_result_timeout_s=min(2.5, max(1.0, rem - 0.5)),
                 )
             return await _doubao_ime_once(wav_bytes, creds, cfg)
         except DoubaoNoSpeech:
             raise
         except Exception as e:
-            if _is_ime_auth_error(e):
-                raise
-            if not _is_ime_transient_error(e):
+            if _is_ime_non_retryable_error(e) or _is_ime_auth_error(e) or not _is_ime_transient_error(e):
                 raise
             last_err = e
-            log.info("doubao_ime sequential retry %d failed: %s", retry_idx + 1, e)
-    raise last_err or TimeoutError("doubao_ime upstream unstable (all sequential retries failed)")
+            log.info("doubao_ime retry %d failed: %s", retry_idx + 1, e)
+    raise last_err or TimeoutError("doubao_ime upstream unstable (all retries failed)")
 
 
 # ==================== 豆包网页账号扫码登录与 ASR ====================

@@ -536,9 +536,9 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
           <span class="pill ok" id="imeStatusBadge" style="margin-left:auto;">免配置可用</span>
         </div>
         <div class="guideBox">
-          <b>零门槛免密钥方案：</b>复刻自 <code>RayMorTwinkle/doubao-asr-free</code>（WebSocket + Protobuf + Opus）。<br>
-          · 无需申请账号或填写 Key，启用上方 ASR 链中的「豆包输入法」开关并保存后，首次调用将自动向字节注册虚拟设备并缓存 token 到 <code>/data/doubao_ime_creds.json</code>；<br>
-          · R1 音箱端直接调用网关 <code>/asr</code> 即可零修改接入，Token 过期自动刷新/重注册。
+          <b>零门槛免密钥方案（已升级豆包输入法 1.5.10 协议）：</b>复刻自 <code>RayMorTwinkle/doubao-asr-free</code>（<code>frontierx-audio-ime.doubao.com</code> + 内置 SDK Key + <code>sdk-version=2</code> / <code>x-tt-e-k</code>）。<br>
+          · 无需申请账号或填写 Key，启用上方 ASR 链中的「豆包输入法」开关并保存后，首次调用将自动向字节注册虚拟设备并缓存至 <code>/data/doubao_ime_creds.json</code>；<br>
+          · 遇到 <code>50700000</code> / 断连 / 超时自动按 <code>200/500/1000ms</code> 重试，遇到 <code>40200011</code> / <code>40000000</code> 立即抛出避免加剧限流。
         </div>
         <div class="kv">
           <span>识别结果自动添加标点符号</span>

@@ -29,19 +29,19 @@
 
 - **5 路 ASR（支持 `race` 多路并发竞速 & `priority` 顺序主备）**：
   1. **豆包官方 SAUC**：火山引擎双向流式大模型识别（需 App ID / Token）
-  2. **豆包输入法免费 ASR（`doubao_ime`）**：复刻 `RayMorTwinkle/doubao-asr-free`（WebSocket + Protobuf + Opus），**免账号免密钥自动注册虚拟设备**并缓存至 `/data/doubao_ime_creds.json`，Token 失效自动刷新重试
-  3. **豆包网页账号 ASR（`doubao_web`）**：复刻 `quanru/doubao-say`（`ws-samantha.doubao.com` 裸 PCM 流式识别），内置 **Passport 原生扫码登录**（无浏览器依赖）与手动 Cookie 导入兜底，会话保存在 `/data/doubao_web_session.json`
+  2. **豆包输入法免费 ASR（`doubao_ime`）**：复刻 `RayMorTwinkle/doubao-asr-free`（**已升级至豆包输入法 1.5.10 `frontierx` 协议**：`wss://frontierx-audio-ime.doubao.com/api/v1/ws` + 内置 SDK Key `OrnqKvSSrs` + `sdk-version=2` / `x-tt-e-k` 头 + 官方重试码表），**免账号免密钥自动注册虚拟设备**并缓存至 `/data/doubao_ime_creds.json`；相比旧版 1.1.2 匿名 `app_key` 通道显著减少 `50700000` / `40200011` 报错
+  3. **豆包网页账号 ASR（`doubao_web`）**：复刻 `quanru/doubao-say`（`ws-samantha.doubao.com` 裸 PCM 流式识别），由网关动态提供预填地址的 Chrome/Edge 扩展（`GET /api/doubao_web/extension.zip`），在真实浏览器登录豆包后自动回填 Cookie 至暂存区，手动点击保存生效（会话保存在 `/data/doubao_web_session.json`）
   4. **硅基流动 ASR**：推荐免费 `SenseVoiceSmall`（支持多 Key / 主备模型）
   5. **科大讯飞 IAT**：支持多组三元组主备
 - **4 路 TTS（支持主备顺序故障转移 + 300 句级 LRU 缓存）**：
   1. **豆包大模型 V3 TTS**：官方 `seed-tts-2.0` / `seed-tts-1.0`
-  2. **豆包网页账号 TTS（`doubao_web`）**：复刻 `callmerio/doubao-tts` 与 `VanillaNahida/doubao-tts-webui`，**与网页 ASR 复用同一份扫码 Cookie**（一次扫码同时解锁 ASR + TTS），内置 9 款音色、语速/音调调节与 `mp3`/`aac` 格式选择
+  2. **豆包网页账号 TTS（`doubao_web`）**：复刻 `callmerio/doubao-tts` 与 `VanillaNahida/doubao-tts-webui`，**与网页 ASR 复用同一份登录 Cookie**（一次登录同时解锁 ASR + TTS），内置 9 款音色、语速/音调调节，统一输出服务端原生支持的 **ADTS AAC** 格式
   3. **微软 Edge-TTS**：完全免费免密钥，内置经实测可用的 **14 款中文音色**（普通话 6、方言 2、粤语/台湾 6）主备下拉选择
   4. **科大讯飞在线 TTS**：复用讯飞三件套
 - **全量 NLU 与大模型兜底（安全边界清晰）**：
   - 1:1 复刻音箱 `IntentRouter` 规则；命中家居控制（`HOME_ASSISTANT`）与天气查询（`WEATHER`）时仅返回结构化意图，**交回音箱侧用本地凭据执行**（容器内不存放 HA/天气密钥）；
   - NLU 未命中时自动进入容器主/备 OpenAI 兼容大模型兜底（支持流式分段输出）。
-- **自包含 Web 管理后台**：风格与音箱 `8080` WebUI 统一（深浅色主题、左右滑动圆钮开关、全量下拉选择与新手引导），并内置各引擎连通测试、音色试听、二维码扫码弹窗与 NLU 在线演练。
+- **自包含 Web 管理后台**：风格与音箱 `8080` WebUI 统一（深浅色主题、左右滑动圆钮开关、全量下拉选择与新手引导），内置本地固定 16kHz 真实语音样本（`asr_probe_sample.wav`，不依赖任何登录态即可测试全部 5 路 ASR）、TTS 在线试听、豆包扩展引导弹窗与 NLU 在线演练。
 
 ### 1.2 一键部署（推荐直接拉取 GHCR 在线镜像）
 

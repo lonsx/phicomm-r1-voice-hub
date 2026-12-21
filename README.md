@@ -119,7 +119,7 @@ r1-voice-hub/
 | **QQMusicApi** ([L-1124/QQMusicApi](https://github.com/L-1124/QQMusicApi)) | QQ 音乐官方协议级容器引擎（`zzc` 签名、QIMEI 设备指纹、QRC 解密、凭证自动刷新与 QQ/微信/App 扫码；[docker/r1-qq-api](docker/r1-qq-api/) 已切换为其核心驱动并保留 R1 兼容层） |
 | **Navidrome** ([navidrome/navidrome](https://github.com/navidrome/navidrome)) | NAS 私有无损曲库与 Subsonic 转流服务（对应 [docker/r1-navidrome](docker/r1-navidrome/)） |
 | **其他多源聚合参考** | [MoTeam-cn/Music-Api](https://github.com/MoTeam-cn/Music-Api)、[cdyUuu/kuwo-music-relay](https://github.com/cdyUuu/kuwo-music-relay)（酷我/多平台代理与流转设计参考） |
-| **豆包免费 ASR / TTS 生态参考** | [RayMorTwinkle/doubao-asr-free](https://github.com/RayMorTwinkle/doubao-asr-free)（豆包输入法免配置 Protobuf+Opus ASR）、[quanru/doubao-say](https://github.com/quanru/doubao-say)（豆包网页账号 PCM 流式 ASR）、[callmerio/doubao-tts](https://github.com/callmerio/doubao-tts) & [VanillaNahida/doubao-tts-webui](https://github.com/VanillaNahida/doubao-tts-webui)（豆包网页账号 TTS）、[LonePheasantWarrior/TalkifyTTS](https://github.com/LonePheasantWarrior/TalkifyTTS)（微软 TTS 中文音色目录参考） |
+| **豆包免费 ASR / TTS 生态参考** | [RayMorTwinkle/doubao-asr-free](https://github.com/RayMorTwinkle/doubao-asr-free)（豆包输入法 1.5.10 `frontierx` 免配置 Protobuf+Opus ASR）、[quanru/doubao-say](https://github.com/quanru/doubao-say)（豆包网页账号 PCM 流式 ASR，支持扩展自动回填 Cookie）、[callmerio/doubao-tts](https://github.com/callmerio/doubao-tts) & [VanillaNahida/doubao-tts-webui](https://github.com/VanillaNahida/doubao-tts-webui)（豆包网页账号 AAC TTS）、[LonePheasantWarrior/TalkifyTTS](https://github.com/LonePheasantWarrior/TalkifyTTS)（微软 TTS 中文音色目录参考） |
 
 ---
 
