@@ -1315,7 +1315,8 @@ def build_doubao_web_tts_url(
     pitch: float = 0.0,
     language: str = "zh",
 ) -> str:
-    fmt = "mp3" if str(audio_format or "aac").strip().lower() == "mp3" else "aac"
+    fmt_in = str(audio_format or "aac").strip().lower()
+    fmt = fmt_in if fmt_in in ("aac", "mp3", "pcm") else "aac"
     sr = max(-1.0, min(1.0, float(speech_rate or 0.0)))
     pt = max(-1.0, min(1.0, float(pitch or 0.0)))
     params = {
@@ -1500,7 +1501,8 @@ async def get_test_speech_wav(text: str = _TEST_SPEECH_TEXT) -> bytes:
         wf.setnchannels(1)
         wf.setsampwidth(2)
         wf.setframerate(16000)
-        wf.writeframes(bytes(pcm_buf))
+        # 前置 0.2s / 后置 0.3s 静音，确保各家流式 ASR VAD 稳定触发与定稿
+        wf.writeframes(bytes(6400) + bytes(pcm_buf) + bytes(9600))
     wav_bytes = bio.getvalue()
     with _LOCK:
         _TEST_SPEECH_CACHE[t] = wav_bytes

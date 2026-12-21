@@ -472,6 +472,8 @@ class GatewayCoreTest(unittest.TestCase):
             self.assertEqual("豆包昵称", nick)
 
         # Verify real-speech test WAV generator wraps 16kHz PCM cleanly and caches it
+        self.assertIn("format=pcm", doubao_free.build_doubao_web_tts_url("111", "222", audio_format="pcm"))
+
         class _FakeTtsWs:
             calls = 0
             async def __aenter__(self):
