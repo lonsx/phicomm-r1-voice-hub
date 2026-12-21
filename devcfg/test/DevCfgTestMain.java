@@ -791,6 +791,11 @@ public final class DevCfgTestMain {
             eq("testXunfei 缺三件套返回 E_BAD_ARG", "E_BAD_ARG", xfEmpty.optString("err"));
             org.json.JSONObject dbEmpty = VoiceGateway.testDoubao(null, new org.json.JSONObject());
             eq("testDoubao 缺 Token 返回 E_BAD_ARG", "E_BAD_ARG", dbEmpty.optString("err"));
+            byte[] probePcm = AsrProbeSampleData.getPcm16k();
+            byte[] probeWav = AsrProbeSampleData.getWav16k();
+            eq("AsrProbeSampleData PCM 解压长度正确", 80000, probePcm.length);
+            eq("AsrProbeSampleData WAV 长度与 RIFF 头正确", true,
+                    probeWav.length == 80044 && probeWav[0] == 'R' && probeWav[1] == 'I' && probeWav[2] == 'F' && probeWav[3] == 'F');
 
             // --- DoubaoClient 二进制帧编解码 + V3 TTS NDJSON + 资源路由单测 ---
             byte[] reqFrame = DoubaoClient.encodeClientFrame(

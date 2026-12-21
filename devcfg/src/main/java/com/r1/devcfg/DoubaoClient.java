@@ -662,10 +662,15 @@ final class DoubaoClient {
 
         if (checkAsr) {
             try {
-                byte[] silent = new byte[9600]; // 0.3s 16kHz mono PCM
-                transcribe(silent, appId, tk, asrResource);
+                byte[] samplePcm = AsrProbeSampleData.getPcm16k();
+                String txt = transcribe(samplePcm, appId, tk, asrResource);
+                String clean = txt == null ? "" : txt.trim();
+                if (clean.isEmpty()) {
+                    throw new IOException("真实语音测试未识别出文字");
+                }
                 asrOk = true;
-                notes.append("流式ASR连通");
+                J.put(d, "recognized", clean);
+                notes.append("流式ASR✓「").append(clean).append('」');
             } catch (Throwable t) {
                 asrOk = false;
                 firstErr = "ASR: " + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());

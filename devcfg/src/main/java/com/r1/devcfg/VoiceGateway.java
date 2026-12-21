@@ -3971,17 +3971,23 @@ final class VoiceGateway {
             return J.err("", "E_BAD_ARG", "请先填写至少 1 个硅基流动 API Key", d);
         }
 
-        byte[] silentWav = wavBytes(new byte[12800], SAMPLE_RATE); // 0.4s 16kHz 静音 WAV 探活
+        byte[] sampleWav = AsrProbeSampleData.getWav16k();
         int total = keys.size() * models.size();
         int okCnt = 0;
         long t0 = System.currentTimeMillis();
         String firstErr = "";
+        String firstText = "";
         StringBuilder errs = new StringBuilder();
         for (int ki = 0; ki < keys.size(); ki++) {
             for (int mi = 0; mi < models.size(); mi++) {
                 String m = models.get(mi);
                 try {
-                    transcribeSiliconFlowWith(silentWav, keys.get(ki), m);
+                    String txt = transcribeSiliconFlowWith(sampleWav, keys.get(ki), m);
+                    String clean = txt == null ? "" : txt.trim();
+                    if (clean.isEmpty()) {
+                        throw new java.io.IOException("真实语音测试未识别出文字");
+                    }
+                    if (firstText.isEmpty()) firstText = clean;
                     okCnt++;
                 } catch (Throwable t) {
                     String em = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
@@ -3995,12 +4001,13 @@ final class VoiceGateway {
         J.put(d, "totalCount", Integer.valueOf(total));
         J.put(d, "latencyMs", Long.valueOf(Math.max(1L, System.currentTimeMillis() - t0)));
         J.put(d, "errors", errs.toString());
+        if (!firstText.isEmpty()) J.put(d, "recognized", firstText);
         if (okCnt == 0) {
             return J.err("", "E_UPSTREAM", "硅基流动验证失败：" + firstErr, d);
         }
         J.put(d, "partial", Boolean.valueOf(okCnt < total));
         J.put(d, "note", okCnt == total
-                ? ("验证通过（" + okCnt + "/" + total + " 组 Key 与模型均可正常调用）")
+                ? ("真实语音识别通过（" + okCnt + "/" + total + " 组）：「" + firstText + "」")
                 : ("部分通过（" + okCnt + "/" + total + "）：" + errs.toString()));
         return J.ok("", d);
     }
@@ -4026,23 +4033,30 @@ final class VoiceGateway {
             return J.err("", "E_BAD_ARG", "请填写完整的讯飞 AppID / APIKey / APISecret", d);
         }
 
-        byte[] silentWav = wavBytes(new byte[9600], SAMPLE_RATE); // 0.3s 16kHz 静音 WAV
+        byte[] sampleWav = AsrProbeSampleData.getWav16k();
         int okCreds = 0;
         int asrOkCnt = 0;
         int ttsOkCnt = 0;
         long t0 = System.currentTimeMillis();
         StringBuilder details = new StringBuilder();
         String firstErr = "";
+        String firstText = "";
 
         for (int ci = 0; ci < creds.size(); ci++) {
             String[] c = creds.get(ci);
             boolean asrOk = false;
             boolean ttsOk = false;
             String asrErr = "";
+            String asrTxt = "";
             String ttsErr = "";
             if (checkAsr) {
                 try {
-                    XunfeiClient.transcribeIat(silentWav, c[0], c[1], c[2], 8000);
+                    String txt = XunfeiClient.transcribeIat(sampleWav, c[0], c[1], c[2], 8000);
+                    asrTxt = txt == null ? "" : txt.trim();
+                    if (asrTxt.isEmpty()) {
+                        throw new java.io.IOException("真实语音测试未识别出文字");
+                    }
+                    if (firstText.isEmpty()) firstText = asrTxt;
                     asrOk = true;
                     asrOkCnt++;
                 } catch (Throwable t) {
@@ -4066,7 +4080,7 @@ final class VoiceGateway {
             if (pass) okCreds++;
             if (details.length() > 0) details.append("; ");
             details.append("第").append(ci + 1).append("组(");
-            if (checkAsr) details.append("听写").append(asrOk ? "✓" : "✗:" + asrErr);
+            if (checkAsr) details.append("听写").append(asrOk ? ("✓「" + asrTxt + "」") : ("✗:" + asrErr));
             if (checkAsr && checkTts) details.append(" / ");
             if (checkTts) details.append("合成").append(ttsOk ? "✓" : "✗:" + ttsErr);
             details.append(")");
@@ -4077,6 +4091,7 @@ final class VoiceGateway {
         J.put(d, "okCount", Integer.valueOf(okCreds));
         J.put(d, "asrOkCount", Integer.valueOf(asrOkCnt));
         J.put(d, "ttsOkCount", Integer.valueOf(ttsOkCnt));
+        if (!firstText.isEmpty()) J.put(d, "recognized", firstText);
         J.put(d, "latencyMs", Long.valueOf(Math.max(1L, System.currentTimeMillis() - t0)));
         J.put(d, "detail", details.toString());
         if (okCreds == 0) {
