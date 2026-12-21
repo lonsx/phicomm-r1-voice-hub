@@ -44,6 +44,7 @@ from doubao_free import (
     doubao_web_tts_chunks,
     ensure_ime_creds,
     get_pending_web_cookie,
+    get_test_speech_wav,
     ime_creds_status,
     import_web_session,
     load_web_session,
@@ -280,51 +281,87 @@ async def api_test_asr(request: Request):
     except Exception:
         return JSONResponse({"ok": False, "error": "invalid json"}, status_code=400)
     eng = str(body.get("engine") or "").strip().lower()
+    req_mode = str(body.get("mode") or "speech").strip().lower()
     raw_cfg = body.get("config")
     cfg = _coerce_config({**load_config(), **(raw_cfg if isinstance(raw_cfg, dict) else {})})
-    silent_wav = wrap_pcm_wav(bytes(9600))
+    if eng == "doubao" and not pair_doubao_creds(cfg):
+        return JSONResponse({"ok": False, "error": "请填写豆包 Token"}, status_code=400)
+    if eng == "doubao_web" and not load_web_session():
+        return JSONResponse({"ok": False, "error": "请先登录豆包网页账号"}, status_code=400)
+    if eng == "sf" and not split_tokens(cfg.get("sf_api_key")):
+        return JSONResponse({"ok": False, "error": "请填写硅基流动 API Key"}, status_code=400)
+    if eng == "xf" and not pair_xf_creds(cfg):
+        return JSONResponse({"ok": False, "error": "请填写讯飞 APPID / APIKey / APISecret"}, status_code=400)
+    if eng not in ("doubao", "doubao_ime", "doubao_web", "sf", "xf"):
+        return JSONResponse({"ok": False, "error": f"未知 ASR 引擎: {eng}"}, status_code=400)
+
+    sample_text = "你好，语音测试"
+    test_wav = b""
+    use_speech = (req_mode != "probe")
+    if use_speech:
+        test_wav = await get_test_speech_wav(sample_text)
+        if not test_wav:
+            use_speech = False
+    if not use_speech:
+        test_wav = wrap_pcm_wav(bytes(9600))
+
     t0 = time.monotonic()
     try:
+        recognized = ""
         if eng == "doubao":
-            if not pair_doubao_creds(cfg):
-                return JSONResponse({"ok": False, "error": "请填写豆包 Token"}, status_code=400)
             try:
-                await asr_doubao(silent_wav, cfg)
+                recognized = await asr_doubao(test_wav, cfg)
             except AsrNoSpeech:
-                pass
-            return {"ok": True, "note": "豆包流式 ASR 鉴权与建连通过", "latency_ms": int((time.monotonic() - t0) * 1000)}
-        if eng == "doubao_ime":
+                if use_speech:
+                    raise RuntimeError("真实语音测试未识别出任何文字")
+        elif eng == "doubao_ime":
             try:
-                await asr_doubao_ime(silent_wav, cfg)
+                recognized = await asr_doubao_ime(test_wav, cfg)
             except AsrNoSpeech:
-                pass
-            st = ime_creds_status()
-            return {"ok": True, "note": f"豆包输入法免费 ASR 建连通过（设备 {st.get('device_id','')}）", "latency_ms": int((time.monotonic() - t0) * 1000)}
-        if eng == "doubao_web":
-            if not load_web_session():
-                return JSONResponse({"ok": False, "error": "请先登录豆包网页账号"}, status_code=400)
+                if use_speech:
+                    raise RuntimeError("真实语音测试未识别出任何文字")
+        elif eng == "doubao_web":
             try:
-                await asr_doubao_web(silent_wav, cfg, probe_mode=True)
+                recognized = await asr_doubao_web(test_wav, cfg, probe_mode=(not use_speech))
             except AsrNoSpeech:
-                pass
-            return {"ok": True, "note": "豆包网页账号 WSS 鉴权与首包确认通过", "latency_ms": int((time.monotonic() - t0) * 1000)}
-        if eng == "sf":
-            if not split_tokens(cfg.get("sf_api_key")):
-                return JSONResponse({"ok": False, "error": "请填写硅基流动 API Key"}, status_code=400)
+                if use_speech:
+                    raise RuntimeError("真实语音测试未识别出任何文字")
+        elif eng == "sf":
             try:
-                await asr_siliconflow(silent_wav, cfg)
+                recognized = await asr_siliconflow(test_wav, cfg)
             except AsrNoSpeech:
-                pass
-            return {"ok": True, "note": "硅基流动 ASR 接口校验通过", "latency_ms": int((time.monotonic() - t0) * 1000)}
-        if eng == "xf":
-            if not pair_xf_creds(cfg):
-                return JSONResponse({"ok": False, "error": "请填写讯飞 APPID / APIKey / APISecret"}, status_code=400)
+                if use_speech:
+                    raise RuntimeError("真实语音测试未识别出任何文字")
+        elif eng == "xf":
             try:
-                await asr_xfyun(silent_wav, cfg)
+                recognized = await asr_xfyun(test_wav, cfg)
             except AsrNoSpeech:
-                pass
-            return {"ok": True, "note": "讯飞 IAT WSS 鉴权与建连通过", "latency_ms": int((time.monotonic() - t0) * 1000)}
-        return JSONResponse({"ok": False, "error": f"未知 ASR 引擎: {eng}"}, status_code=400)
+                if use_speech:
+                    raise RuntimeError("真实语音测试未识别出任何文字")
+
+        latency_ms = int((time.monotonic() - t0) * 1000)
+        if use_speech:
+            if not (recognized or "").strip():
+                return JSONResponse(
+                    {"ok": False, "error": "真实语音测试未识别出文字", "latency_ms": latency_ms},
+                    status_code=502,
+                )
+            return {
+                "ok": True,
+                "mode": "speech",
+                "sample_text": sample_text,
+                "recognized": recognized,
+                "note": f"真实语音识别通过：「{recognized}」",
+                "latency_ms": latency_ms,
+            }
+        note_map = {
+            "doubao": "豆包流式 ASR 鉴权与建连通过（未登录网页 TTS，回退静音探活）",
+            "doubao_ime": f"豆包输入法免费 ASR 建连通过（设备 {ime_creds_status().get('device_id','')}）",
+            "doubao_web": "豆包网页账号 WSS 鉴权与首包确认通过",
+            "sf": "硅基流动 ASR 接口校验通过（未登录网页 TTS，回退静音探活）",
+            "xf": "讯飞 IAT WSS 鉴权与建连通过（未登录网页 TTS，回退静音探活）",
+        }
+        return {"ok": True, "mode": "probe", "note": note_map[eng], "latency_ms": latency_ms}
     except Exception as e:
         return JSONResponse({"ok": False, "error": str(e), "latency_ms": int((time.monotonic() - t0) * 1000)}, status_code=502)
 
