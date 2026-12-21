@@ -864,9 +864,16 @@ async def _doubao_ime_once(
 
             async def _recv() -> None:
                 got_any_result = False
+                first_result_deadline: Optional[float] = None
                 while True:
+                    now = time.monotonic()
                     if send_done.is_set() and not got_any_result:
-                        wait_t = first_result_timeout_s
+                        if first_result_deadline is None:
+                            first_result_deadline = now + first_result_timeout_s
+                        rem = first_result_deadline - now
+                        if rem <= 0:
+                            raise TimeoutError("doubao_ime backend silent after FinishSession")
+                        wait_t = rem
                     elif got_any_result:
                         wait_t = min(timeout_s, 2.5)
                     else:
@@ -956,13 +963,13 @@ async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
         last_err = e
         log.info("doubao_ime transient upstream error (%s), retrying sequentially", e)
 
-    # 顺序快速重试（绝不并发，避免触发 40200011 concurrency quota exceeded），不刷 Token、不重注册
-    for retry_idx in range(3):
+    # 顺序快速重试（最多 2 次重试，绝不并发避免触发 40200011 concurrency quota exceeded）
+    for retry_idx in range(2):
         rem = deadline - time.monotonic()
-        if rem < 1.3:
+        if rem < 1.5:
             break
         err_s = str(last_err or "").lower()
-        backoff = 0.35 if ("40200011" in err_s or "concurrency" in err_s) else 0.15
+        backoff = 0.2 if "50700000" in err_s else 0.55
         await asyncio.sleep(min(backoff, max(0.0, rem - 1.2)))
         rem = deadline - time.monotonic()
         if rem < 1.1:
