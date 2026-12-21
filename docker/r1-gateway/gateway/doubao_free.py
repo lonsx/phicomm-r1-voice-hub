@@ -901,6 +901,9 @@ async def _doubao_ime_once(
 
             send_task = asyncio.create_task(_send())
             try:
+                # 非实时模式先等 20~30ms 发完帧（并拿到 FinishSession 起点），避免 _recv 首次阻塞 3s 错过 1.6s 快切
+                if not realtime:
+                    await send_task
                 await _recv()
             finally:
                 send_task.cancel()
@@ -963,13 +966,19 @@ async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
         last_err = e
         log.info("doubao_ime transient upstream error (%s), retrying sequentially", e)
 
-    # 顺序快速重试（最多 2 次重试，绝不并发避免触发 40200011 concurrency quota exceeded）
+    # 顺序快速重试（最多 2 次重试；遇到 40200011 并发限流最多重试 1 次避免加剧上游配额拥塞）
+    seen_402 = False
     for retry_idx in range(2):
         rem = deadline - time.monotonic()
         if rem < 1.5:
             break
         err_s = str(last_err or "").lower()
-        backoff = 0.2 if "50700000" in err_s else 0.55
+        is_402 = "40200011" in err_s or "concurrency" in err_s
+        if is_402 and seen_402:
+            break
+        if is_402:
+            seen_402 = True
+        backoff = 0.2 if "50700000" in err_s else 0.5
         await asyncio.sleep(min(backoff, max(0.0, rem - 1.2)))
         rem = deadline - time.monotonic()
         if rem < 1.1:
