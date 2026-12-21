@@ -959,10 +959,15 @@ async def _doubao_ime_once(
                     if mt in ("TaskFailed", "SessionFailed"):
                         raise RuntimeError(f"doubao_ime {mt}: {pb['status_code']} {pb['status_message']}")
                     if pb["result_json"]:
-                        got_any_result = True
                         try:
                             j = json.loads(pb["result_json"])
                             if isinstance(j, dict):
+                                rs = j.get("results")
+                                if isinstance(rs, list) and any(
+                                    isinstance(it, dict) and str(it.get("text") or "").strip()
+                                    for it in rs
+                                ):
+                                    got_any_result = True
                                 merger.accept_json(j)
                         except Exception:
                             pass
