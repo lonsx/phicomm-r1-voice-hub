@@ -76,7 +76,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
 
     # 豆包网页账号 TTS（复刻 callmerio/doubao-tts & VanillaNahida/doubao-tts-webui，复用扫码 Cookie）
     "doubao_web_tts_voice": os.environ.get("DOUBAO_WEB_TTS_VOICE", "zh_female_taozi_conversation_v4_wvae_bigtts"),
-    "doubao_web_tts_format": os.environ.get("DOUBAO_WEB_TTS_FORMAT", "mp3"),
+    "doubao_web_tts_format": os.environ.get("DOUBAO_WEB_TTS_FORMAT", "aac"),
     "doubao_web_tts_speed": 0.0,
     "doubao_web_tts_pitch": 0.0,
 
@@ -194,8 +194,8 @@ def _coerce_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     cfg["xf_iat_pace_s"] = max(0.0, min(0.04, float(cfg["xf_iat_pace_s"])))
     cfg["doubao_web_tts_speed"] = max(-1.0, min(1.0, float(cfg["doubao_web_tts_speed"])))
     cfg["doubao_web_tts_pitch"] = max(-1.0, min(1.0, float(cfg["doubao_web_tts_pitch"])))
-    fmt = str(cfg.get("doubao_web_tts_format") or "mp3").strip().lower()
-    cfg["doubao_web_tts_format"] = "aac" if fmt == "aac" else "mp3"
+    # 豆包网页 TTS 服务端已拒绝 mp3（710020702），统一规范为 aac
+    cfg["doubao_web_tts_format"] = "aac"
     if not cfg["ai_prompt"]:
         cfg["ai_prompt"] = DEFAULT_SYSTEM_PROMPT
     return cfg

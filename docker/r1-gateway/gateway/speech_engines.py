@@ -623,9 +623,17 @@ async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
         raise AsrNoSpeech(str(e)) from e
 
 
-async def asr_doubao_web(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
+async def asr_doubao_web(
+    wav_bytes: bytes,
+    cfg: Dict[str, Any],
+    *,
+    probe_mode: bool = False,
+    silence_timeout_s: Optional[float] = None,
+) -> str:
     try:
-        return await _raw_asr_doubao_web(wav_bytes, cfg)
+        return await _raw_asr_doubao_web(
+            wav_bytes, cfg, probe_mode=probe_mode, silence_timeout_s=silence_timeout_s
+        )
     except DoubaoNoSpeech as e:
         raise AsrNoSpeech(str(e)) from e
 
@@ -792,7 +800,7 @@ async def run_tts_pipeline(text: str, cfg: Dict[str, Any],
         if eng == "doubao_web":
             ckey = tts_cache_key(
                 eng,
-                f"{pvoice}|{cfg.get('doubao_web_tts_format','mp3')}|{cfg.get('doubao_web_tts_speed',0.0)}|{cfg.get('doubao_web_tts_pitch',0.0)}",
+                f"{pvoice}|{cfg.get('doubao_web_tts_format','aac')}|{cfg.get('doubao_web_tts_speed',0.0)}|{cfg.get('doubao_web_tts_pitch',0.0)}",
                 text,
             )
         elif eng == "doubao":

@@ -100,7 +100,7 @@ WEB_TTS_SPEAKERS: Dict[str, str] = {
 }
 WEB_ORIGIN = "https://www.doubao.com"
 WEB_LOGIN_URL = "https://www.doubao.com/chat/?from=r1gw"
-WEB_PROFILE_URL = "https://www.doubao.com/alice/profile/self"
+WEB_PROFILE_URL = "https://www.doubao.com/passport/account/info/v2/?aid=497858"
 WEB_AID = "497858"
 WEB_REQUIRED_COOKIES = ("sessionid", "sid_guard", "uid_tt")
 WEB_REQUIRED_COOKIE_GROUPS = (
@@ -1017,8 +1017,10 @@ async def _fetch_profile_nickname(cookies: Dict[str, str], timeout_s: float = 8.
         r = await c.get(WEB_PROFILE_URL, headers=headers, timeout=timeout_s)
         if r.status_code == 200:
             j = r.json()
-            if j.get("code") == 0:
-                return str((((j.get("data") or {}).get("profile_brief") or {}).get("nickname")) or "")
+            data = j.get("data") or {}
+            if j.get("message") == "success" or j.get("code") == 0:
+                name = data.get("screen_name") or data.get("name") or ((data.get("profile_brief") or {}).get("nickname")) or ""
+                return str(name).strip()
     except Exception:
         pass
     return ""
@@ -1190,7 +1192,13 @@ def _handle_web_message(message: Any) -> Tuple[str, bool]:
     return "", False
 
 
-async def asr_doubao_web(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
+async def asr_doubao_web(
+    wav_bytes: bytes,
+    cfg: Dict[str, Any],
+    *,
+    probe_mode: bool = False,
+    silence_timeout_s: Optional[float] = None,
+) -> str:
     sess = load_web_session()
     if not sess:
         raise DoubaoWebAuthError("doubao_web not logged in")
@@ -1202,8 +1210,8 @@ async def asr_doubao_web(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
         "Origin": WEB_ORIGIN,
         "User-Agent": WEB_USER_AGENT,
     }
-    # 末尾附加 0.4s 静音，帮助服务端 VAD 迅速定稿出 finish
-    pcm_padded = pcm + bytes(12800)
+    # 末尾附加 0.4s 静音，帮助服务端 VAD 迅速定稿出 finish；探活模式只发原始静音即可
+    pcm_padded = pcm if probe_mode else (pcm + bytes(12800))
 
     async def _run() -> str:
         async with _ws_connect(ws_url, headers=headers, open_timeout=min(timeout_s, 6.0)) as ws:
@@ -1221,18 +1229,42 @@ async def asr_doubao_web(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
                 nonlocal best_text
                 last_text_at: Optional[float] = None
                 send_finished_at: Optional[float] = None
+                saw_server_ack = False
                 while True:
+                    now = time.monotonic()
                     if send_done.is_set() and send_finished_at is None:
-                        send_finished_at = time.monotonic()
-                    wait_t = WEB_QUIET_PERIOD_S if (send_done.is_set() and best_text) else min(timeout_s, 2.0)
+                        send_finished_at = now
+                    if probe_mode:
+                        wait_t = 1.5
+                    elif send_done.is_set() and best_text and last_text_at is not None:
+                        wait_t = max(0.05, WEB_QUIET_PERIOD_S - (now - last_text_at))
+                    elif send_done.is_set() and send_finished_at is not None:
+                        sil_lim = (
+                            float(silence_timeout_s)
+                            if silence_timeout_s is not None
+                            else (min(timeout_s, 2.0) if saw_server_ack else timeout_s)
+                        )
+                        rem = sil_lim - (now - send_finished_at)
+                        if rem <= 0:
+                            raise DoubaoNoSpeech("doubao_web empty text")
+                        wait_t = min(rem, 1.0)
+                    else:
+                        wait_t = min(timeout_s, 2.0)
                     try:
                         msg = await asyncio.wait_for(ws.recv(), timeout=wait_t)
                     except asyncio.TimeoutError:
+                        if probe_mode:
+                            raise DoubaoNoSpeech("doubao_web probe timeout")
                         if send_done.is_set() and best_text and last_text_at is not None:
                             if time.monotonic() - last_text_at >= WEB_QUIET_PERIOD_S:
                                 return best_text
                         if send_done.is_set() and last_text_at is None and send_finished_at is not None:
-                            if time.monotonic() - send_finished_at >= timeout_s:
+                            sil_lim = (
+                                float(silence_timeout_s)
+                                if silence_timeout_s is not None
+                                else (min(timeout_s, 2.0) if saw_server_ack else timeout_s)
+                            )
+                            if time.monotonic() - send_finished_at >= sil_lim:
                                 raise DoubaoNoSpeech("doubao_web empty text")
                         continue
                     except websockets.exceptions.ConnectionClosed:
@@ -1240,6 +1272,10 @@ async def asr_doubao_web(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
                             return best_text
                         raise DoubaoNoSpeech("doubao_web closed without text")
                     txt, finished = _handle_web_message(msg)
+                    saw_server_ack = True
+                    if probe_mode:
+                        # 探活模式下收到服务端 code=0 的首包确认即证明 Cookie 与 WSS 鉴权正常
+                        raise DoubaoNoSpeech("doubao_web probe ok")
                     if txt:
                         best_text = txt
                         last_text_at = time.monotonic()
@@ -1255,7 +1291,8 @@ async def asr_doubao_web(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
                 send_task.cancel()
                 await asyncio.gather(send_task, return_exceptions=True)
 
-    return await asyncio.wait_for(_run(), timeout=timeout_s + max(3.0, len(pcm) / 32000.0))
+    run_timeout = 5.0 if probe_mode else (timeout_s + max(3.0, len(pcm) / 32000.0))
+    return await asyncio.wait_for(_run(), timeout=run_timeout)
 
 
 # ==================== 豆包网页账号 TTS（复刻 callmerio/doubao-tts & VanillaNahida/doubao-tts-webui） ====================
@@ -1271,12 +1308,12 @@ def build_doubao_web_tts_url(
     device_id: str,
     web_id: str,
     speaker: str = "zh_female_taozi_conversation_v4_wvae_bigtts",
-    audio_format: str = "mp3",
+    audio_format: str = "aac",
     speech_rate: float = 0.0,
     pitch: float = 0.0,
     language: str = "zh",
 ) -> str:
-    fmt = "aac" if str(audio_format or "mp3").strip().lower() == "aac" else "mp3"
+    fmt = "mp3" if str(audio_format or "aac").strip().lower() == "mp3" else "aac"
     sr = max(-1.0, min(1.0, float(speech_rate or 0.0)))
     pt = max(-1.0, min(1.0, float(pitch or 0.0)))
     params = {
@@ -1319,7 +1356,8 @@ async def doubao_web_tts_chunks(
     voices = [v.strip() for v in re.split(r"[,;，；\r\n]+", str(voices_raw)) if v.strip()]
     if not voices:
         voices = [WEB_TTS_SPEAKERS["taozi"]]
-    fmt = str(cfg.get("doubao_web_tts_format") or "mp3").strip().lower()
+    # 豆包网页版 TTS 服务端目前已禁用 mp3/opus（返回 710020702 系统错误），统一使用原生支持的 aac
+    fmt = "aac"
     rate = float(cfg.get("doubao_web_tts_speed") or 0.0)
     pitch = float(cfg.get("doubao_web_tts_pitch") or 0.0)
     timeout_s = max(6.0, float(cfg.get("tts_timeout_s", 8.0)))

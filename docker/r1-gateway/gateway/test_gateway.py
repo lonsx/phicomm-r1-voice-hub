@@ -433,6 +433,44 @@ class GatewayCoreTest(unittest.TestCase):
                 self.assertEqual("sec123", loaded["cookies"]["sessionid"])
         doubao_free.clear_pending_web_cookie()
 
+    def test_doubao_web_probe_aac_and_profile_v2(self):
+        # Legacy mp3 format config coerces to aac (server rejects mp3 with 710020702)
+        coerced = config_store._coerce_config({"doubao_web_tts_format": "mp3"})
+        self.assertEqual("aac", coerced["doubao_web_tts_format"])
+
+        # probe_mode fast-returns on first valid server ack frame
+        class _FakeProbeWs:
+            async def __aenter__(self): return self
+            async def __aexit__(self, *a): return False
+            async def send(self, data): pass
+            async def recv(self):
+                return json.dumps({"code": 0, "event": "result", "result": {"Text": ""}})
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.dict(os.environ, {"GW_DATA_DIR": td}):
+                doubao_free.save_web_session({
+                    "cookies": {"sessionid": "s", "sid_guard": "g", "uid_tt": "u"},
+                    "device_id": "1",
+                    "web_id": "2",
+                })
+                with mock.patch.object(doubao_free, "_ws_connect", return_value=_FakeProbeWs()):
+                    with self.assertRaises(doubao_free.DoubaoNoSpeech):
+                        asyncio.run(doubao_free.asr_doubao_web(bytes(9600), {"asr_timeout_s": 5.0}, probe_mode=True))
+
+        # Profile nickname parses passport/account/info/v2 screen_name
+        class _FakeProfResp:
+            status_code = 200
+            def json(self):
+                return {"message": "success", "data": {"screen_name": "豆包昵称"}}
+
+        class _FakeHttp:
+            async def get(self, url, headers=None, timeout=None):
+                return _FakeProfResp()
+
+        with mock.patch.object(doubao_free, "_get_doubao_http", return_value=_FakeHttp()):
+            nick = asyncio.run(doubao_free._fetch_profile_nickname({"sessionid": "s"}))
+            self.assertEqual("豆包昵称", nick)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -302,12 +302,12 @@ async def api_test_asr(request: Request):
             return {"ok": True, "note": f"豆包输入法免费 ASR 建连通过（设备 {st.get('device_id','')}）", "latency_ms": int((time.monotonic() - t0) * 1000)}
         if eng == "doubao_web":
             if not load_web_session():
-                return JSONResponse({"ok": False, "error": "请先扫码登录豆包网页账号"}, status_code=400)
+                return JSONResponse({"ok": False, "error": "请先登录豆包网页账号"}, status_code=400)
             try:
-                await asr_doubao_web(silent_wav, cfg)
+                await asr_doubao_web(silent_wav, cfg, probe_mode=True)
             except AsrNoSpeech:
                 pass
-            return {"ok": True, "note": "豆包网页账号 WSS 鉴权与建连通过", "latency_ms": int((time.monotonic() - t0) * 1000)}
+            return {"ok": True, "note": "豆包网页账号 WSS 鉴权与首包确认通过", "latency_ms": int((time.monotonic() - t0) * 1000)}
         if eng == "sf":
             if not split_tokens(cfg.get("sf_api_key")):
                 return JSONResponse({"ok": False, "error": "请填写硅基流动 API Key"}, status_code=400)
@@ -340,11 +340,11 @@ async def api_test_tts(request: Request):
     raw_cfg = body.get("config")
     cfg = _coerce_config({**load_config(), **(raw_cfg if isinstance(raw_cfg, dict) else {})})
     if eng == "doubao_web" and not load_web_session():
-        return JSONResponse({"ok": False, "error": "请先扫码登录豆包网页账号（可与 ASR 复用同一账号 Cookie）"}, status_code=400)
+        return JSONResponse({"ok": False, "error": "请先登录豆包网页账号（可与 ASR 复用同一账号 Cookie）"}, status_code=400)
     mp3, used = await run_tts_pipeline(text, cfg, force_engine=eng)
     if not mp3:
         return JSONResponse({"ok": False, "error": f"{eng} 合成失败，请检查凭据/登录态或网络"}, status_code=502)
-    mtype = "audio/aac" if (used == "doubao_web" and cfg.get("doubao_web_tts_format") == "aac") else "audio/mpeg"
+    mtype = "audio/aac" if used == "doubao_web" else "audio/mpeg"
     return Response(mp3, media_type=mtype, headers={"X-TTS-Engine": used})
 
 
@@ -527,7 +527,7 @@ async def tts(text: str, request: Request):
                 voice_override = request.headers.get("X-XF-Voice") or ""
     mp3, used = await run_tts_pipeline(text, cfg, force_engine=force_engine, voice_override=voice_override)
     if mp3 is not None:
-        mtype = "audio/aac" if (used == "doubao_web" and cfg.get("doubao_web_tts_format") == "aac") else "audio/mpeg"
+        mtype = "audio/aac" if used == "doubao_web" else "audio/mpeg"
         return Response(mp3, media_type=mtype, headers={"X-TTS-Engine": used})
     log.warning("tts all engines failed %dms", int((time.monotonic() - t0) * 1000))
     return JSONResponse({"error": "all tts engines failed"}, status_code=503)
@@ -540,7 +540,7 @@ async def tts_request(text: str, request: Request):
     primary = chain[0]
     voice = primary_voice_for_tts(primary, cfg, request.query_params.get("voice", ""))
 
-    mtype = "audio/aac" if (primary == "doubao_web" and cfg.get("doubao_web_tts_format") == "aac") else "audio/mpeg"
+    mtype = "audio/aac" if primary == "doubao_web" else "audio/mpeg"
     q: asyncio.Queue = asyncio.Queue(maxsize=256)
     sid = secrets.token_urlsafe(16)
 
@@ -573,7 +573,7 @@ async def tts_request(text: str, request: Request):
                 buf = bytearray()
                 ckey = tts_cache_key(
                     "doubao_web",
-                    f"{voice}|{cfg.get('doubao_web_tts_format','mp3')}|{cfg.get('doubao_web_tts_speed',0.0)}|{cfg.get('doubao_web_tts_pitch',0.0)}",
+                    f"{voice}|{cfg.get('doubao_web_tts_format','aac')}|{cfg.get('doubao_web_tts_speed',0.0)}|{cfg.get('doubao_web_tts_pitch',0.0)}",
                     text,
                 )
                 cached = tts_cache_get(ckey)
@@ -591,7 +591,7 @@ async def tts_request(text: str, request: Request):
                 raise RuntimeError("doubao_web tts stream empty")
             mp3, used = await run_tts_pipeline(text, cfg)
             if mp3:
-                if used == "doubao_web" and cfg.get("doubao_web_tts_format") == "aac":
+                if used == "doubao_web":
                     _TTS_STREAMS.get(sid, {})["media_type"] = "audio/aac"
                 if sid in _TTS_STREAMS:
                     _TTS_STREAMS[sid]["engine"] = used
@@ -606,7 +606,7 @@ async def tts_request(text: str, request: Request):
                 if mp3:
                     if sid in _TTS_STREAMS:
                         _TTS_STREAMS[sid]["media_type"] = (
-                            "audio/aac" if (used == "doubao_web" and cfg.get("doubao_web_tts_format") == "aac") else "audio/mpeg"
+                            "audio/aac" if used == "doubao_web" else "audio/mpeg"
                         )
                         _TTS_STREAMS[sid]["engine"] = used
                     await q.put(mp3)

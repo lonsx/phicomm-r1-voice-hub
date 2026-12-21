@@ -830,9 +830,9 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
           <div class="field">
             <label>输出音频格式</label>
             <select id="doubao_web_tts_format">
-              <option value="mp3">MP3（推荐 · R1 音箱与浏览器原生兼容）</option>
-              <option value="aac">AAC（体积更小）</option>
+              <option value="aac">AAC（推荐 · 豆包网页版原生支持，音箱/浏览器兼容）</option>
             </select>
+            <div class="hint" style="margin-top:4px;">豆包网页版服务端已下线 MP3 格式（返回 710020702），现统一输出 ADTS AAC。</div>
           </div>
           <div class="field">
             <label>语速调节</label>
