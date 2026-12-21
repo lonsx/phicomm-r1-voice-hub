@@ -268,15 +268,18 @@ class GatewayCoreTest(unittest.TestCase):
                         self.assertEqual(2, m_once.call_count)
                     # Transient 50700000 service discovery failure hedges fresh WSS WITHOUT refreshing token or re-registering
                     err_507 = RuntimeError("doubao_ime SessionFailed: 50700000 read backend response: rpc error: code = 2 desc = service discovery failure")
+                    err_402 = RuntimeError("doubao_ime StartSession failed: 40200011 concurrency quota exceeded: key:original.sami.ASR")
                     self.assertTrue(doubao_free._is_ime_transient_error(err_507))
+                    self.assertTrue(doubao_free._is_ime_transient_error(err_402))
                     self.assertFalse(doubao_free._is_ime_auth_error(err_507))
+                    self.assertFalse(doubao_free._is_ime_auth_error(err_402))
                     self.assertTrue(doubao_free._is_ime_auth_error(RuntimeError("TaskFailed token expired")))
-                    with mock.patch.object(doubao_free, "_doubao_ime_once", side_effect=[err_507, err_507, "你好，语音测试。", "你好，语音测试。"]) as m_once:
+                    with mock.patch.object(doubao_free, "_doubao_ime_once", side_effect=[err_507, err_402, "你好，语音测试。"]) as m_once:
                         txt = asyncio.run(doubao_free.asr_doubao_ime(b"\x00" * 1000, dict(config_store.DEFAULT_CONFIG)))
                         self.assertEqual("你好，语音测试。", txt)
                         self.assertEqual(2, m_tok.call_count)
                         self.assertEqual(1, m_reg.call_count)
-                        self.assertGreaterEqual(m_once.call_count, 2)
+                        self.assertEqual(3, m_once.call_count)
 
     def test_doubao_web_session_url_and_auth_error(self):
         with tempfile.TemporaryDirectory() as td:

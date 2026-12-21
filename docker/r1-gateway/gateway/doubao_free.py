@@ -763,8 +763,8 @@ def _is_ime_transient_error(err: BaseException) -> bool:
         return True
     msg = str(err).lower()
     return any(k in msg for k in (
-        "50700000", "service discovery", "read backend response", "rpc error",
-        "backend silent", "temporary", "unavailable", "502", "503", "504",
+        "50700000", "40200011", "concurrency", "service discovery", "read backend response",
+        "rpc error", "backend silent", "temporary", "unavailable", "502", "503", "504",
     ))
 
 
@@ -903,54 +903,16 @@ async def _doubao_ime_once(
                 raise DoubaoNoSpeech("doubao_ime empty text")
             return txt
 
-    return await asyncio.wait_for(_run(), timeout=run_cap_s)
-
-
-async def _run_ime_hedged_wave(
-    wav_bytes: bytes,
-    creds: Dict[str, Any],
-    cfg: Dict[str, Any],
-    opus_frames: Optional[List[bytes]],
-    width: int,
-    first_result_timeout_s: float = 1.6,
-) -> Tuple[bool, Any]:
-    """并发发起 width 个全新 WSS 连接竞速；任一成功立刻取消其余并返回。"""
-    tasks = [
-        asyncio.create_task(
-            _doubao_ime_once(
-                wav_bytes,
-                creds,
-                cfg,
-                opus_frames=opus_frames,
-                first_result_timeout_s=first_result_timeout_s,
-            )
-        )
-        for _ in range(width)
-    ]
-    pending = set(tasks)
-    last_err: Optional[BaseException] = None
     try:
-        while pending:
-            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
-            for t in done:
-                exc = t.exception()
-                if exc is None:
-                    return True, t.result()
-                if isinstance(exc, DoubaoNoSpeech):
-                    return False, exc
-                last_err = exc
-    finally:
-        for p in pending:
-            p.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-    return False, (last_err or TimeoutError("doubao_ime hedged wave failed"))
+        return await asyncio.wait_for(_run(), timeout=run_cap_s)
+    except (asyncio.TimeoutError, TimeoutError) as te:
+        raise TimeoutError(str(te) or f"doubao_ime timed out after {run_cap_s:.1f}s") from te
 
 
 async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
-    """豆包输入法免配置 ASR：区分瞬态路由故障（50700000/静音黑洞）与鉴权失效，快速重试/竞速。"""
+    """豆包输入法免配置 ASR：区分瞬态路由故障（50700000/40200011/黑洞节点）与鉴权失效；严格单连接顺序重试避免触发并发配额。"""
     timeout_s = max(5.0, float(cfg.get("asr_timeout_s", 5.0)))
-    deadline = time.monotonic() + timeout_s + 1.0
+    deadline = time.monotonic() + timeout_s + 2.0
     creds = await ensure_ime_creds(timeout_s=timeout_s)
 
     # 仅真实调用（未被单测 stub _doubao_ime_once）时预编码一次 Opus 供多轮重试复用
@@ -963,10 +925,11 @@ async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
         except Exception:
             opus_frames = None
 
-    # 第 1 次：单连接快速探测（健康节点约 0.6s 返回）
+    # 第 1 次：单连接快速探测（健康节点约 0.7s 返回）
+    last_err: Optional[BaseException] = None
     try:
         if opus_frames is not None:
-            return await _doubao_ime_once(wav_bytes, creds, cfg, opus_frames=opus_frames)
+            return await _doubao_ime_once(wav_bytes, creds, cfg, opus_frames=opus_frames, first_result_timeout_s=1.6)
         return await _doubao_ime_once(wav_bytes, creds, cfg)
     except DoubaoNoSpeech:
         raise
@@ -990,26 +953,40 @@ async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
                 raise
         if not _is_ime_transient_error(e):
             raise
-        log.info("doubao_ime transient upstream error (%s), hedging fresh WSS connections", e)
+        last_err = e
+        log.info("doubao_ime transient upstream error (%s), retrying sequentially", e)
 
-    # 第 2、3 波：遇到 50700000 路由故障或黑洞节点时，不刷 Token、不重注册，直接并发换新连接竞速
-    last_err: Optional[BaseException] = None
-    for wave_idx in range(2):
+    # 顺序快速重试（绝不并发，避免触发 40200011 concurrency quota exceeded），不刷 Token、不重注册
+    for retry_idx in range(3):
         rem = deadline - time.monotonic()
-        if rem < 1.2:
+        if rem < 1.3:
             break
-        ok, res = await _run_ime_hedged_wave(
-            wav_bytes, creds, cfg, opus_frames, width=2, first_result_timeout_s=min(1.6, max(1.0, rem - 0.5))
-        )
-        if ok:
-            return str(res)
-        if isinstance(res, DoubaoNoSpeech):
-            raise res
-        last_err = res
-        if last_err is not None and _is_ime_auth_error(last_err):
-            raise last_err
-        log.info("doubao_ime hedge wave %d failed: %s", wave_idx + 1, last_err)
-    raise last_err or TimeoutError("doubao_ime upstream unstable (all retry waves failed)")
+        err_s = str(last_err or "").lower()
+        backoff = 0.35 if ("40200011" in err_s or "concurrency" in err_s) else 0.15
+        await asyncio.sleep(min(backoff, max(0.0, rem - 1.2)))
+        rem = deadline - time.monotonic()
+        if rem < 1.1:
+            break
+        try:
+            if opus_frames is not None:
+                return await _doubao_ime_once(
+                    wav_bytes,
+                    creds,
+                    cfg,
+                    opus_frames=opus_frames,
+                    first_result_timeout_s=min(1.6, max(0.9, rem - 0.5)),
+                )
+            return await _doubao_ime_once(wav_bytes, creds, cfg)
+        except DoubaoNoSpeech:
+            raise
+        except Exception as e:
+            if _is_ime_auth_error(e):
+                raise
+            if not _is_ime_transient_error(e):
+                raise
+            last_err = e
+            log.info("doubao_ime sequential retry %d failed: %s", retry_idx + 1, e)
+    raise last_err or TimeoutError("doubao_ime upstream unstable (all sequential retries failed)")
 
 
 # ==================== 豆包网页账号扫码登录与 ASR ====================
