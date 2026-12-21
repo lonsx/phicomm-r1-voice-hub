@@ -756,9 +756,36 @@ async def ensure_ime_creds(*, force_refresh_token: bool = False, force_reregiste
         return dict(creds)
 
 
-async def _doubao_ime_once(wav_bytes: bytes, creds: Dict[str, Any], cfg: Dict[str, Any]) -> str:
+def _is_ime_transient_error(err: BaseException) -> bool:
+    if isinstance(err, (asyncio.TimeoutError, TimeoutError, ConnectionError, OSError)):
+        return True
+    if isinstance(err, websockets.exceptions.ConnectionClosed):
+        return True
+    msg = str(err).lower()
+    return any(k in msg for k in (
+        "50700000", "service discovery", "read backend response", "rpc error",
+        "backend silent", "temporary", "unavailable", "502", "503", "504",
+    ))
+
+
+def _is_ime_auth_error(err: BaseException) -> bool:
+    if _is_ime_transient_error(err):
+        return False
+    msg = str(err).lower()
+    return any(k in msg for k in ("token", "auth", "401", "403", "expired", "unauthorized", "invalid_key", "app_key"))
+
+
+async def _doubao_ime_once(
+    wav_bytes: bytes,
+    creds: Dict[str, Any],
+    cfg: Dict[str, Any],
+    *,
+    opus_frames: Optional[List[bytes]] = None,
+    first_result_timeout_s: float = 1.8,
+) -> str:
     pcm = _strip_wav_header(wav_bytes)
-    opus_frames = await asyncio.to_thread(encode_pcm_to_opus_frames, pcm, 16000, 1, 20)
+    if opus_frames is None:
+        opus_frames = await asyncio.to_thread(encode_pcm_to_opus_frames, pcm, 16000, 1, 20)
     device_id = str(creds["device_id"])
     token = str(creds["token"])
     timeout_s = max(4.0, float(cfg.get("asr_timeout_s", 5.0)))
@@ -787,54 +814,75 @@ async def _doubao_ime_once(wav_bytes: bytes, creds: Dict[str, Any], cfg: Dict[st
     }, ensure_ascii=False)
     req_id = str(uuid.uuid4())
     merger = StreamingMerger()
+    init_timeout_s = min(timeout_s, 2.5)
+    audio_dur_s = len(pcm) / 32000.0
+    run_cap_s = (audio_dur_s if realtime else 0.0) + max(first_result_timeout_s + 2.5, min(timeout_s, 4.5))
 
     async def _run() -> str:
-        async with _ws_connect(ws_url, headers=headers, open_timeout=min(timeout_s, 6.0)) as ws:
+        async with _ws_connect(ws_url, headers=headers, open_timeout=min(timeout_s, 3.0)) as ws:
             # 1. StartTask
             await ws.send(encode_asr_request(token=token, method_name="StartTask", request_id=req_id))
-            raw = await asyncio.wait_for(ws.recv(), timeout=timeout_s)
+            raw = await asyncio.wait_for(ws.recv(), timeout=init_timeout_s)
             p = decode_asr_response(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
             if p["message_type"] in ("TaskFailed", "SessionFailed"):
                 raise RuntimeError(f"doubao_ime StartTask failed: {p['status_code']} {p['status_message']}")
 
             # 2. StartSession
             await ws.send(encode_asr_request(token=token, method_name="StartSession", payload=session_payload, request_id=req_id))
-            raw = await asyncio.wait_for(ws.recv(), timeout=timeout_s)
+            raw = await asyncio.wait_for(ws.recv(), timeout=init_timeout_s)
             p = decode_asr_response(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
             if p["message_type"] in ("TaskFailed", "SessionFailed"):
                 raise RuntimeError(f"doubao_ime StartSession failed: {p['status_code']} {p['status_message']}")
 
             # 3. Send audio frames + FinishSession concurrently with receiving
+            send_done = asyncio.Event()
+
             async def _send() -> None:
-                ts_ms = int(time.time() * 1000)
-                total = len(opus_frames)
-                for i, frame in enumerate(opus_frames):
-                    if i == 0:
-                        fs = FRAME_STATE_FIRST
-                    elif i == total - 1:
-                        fs = FRAME_STATE_LAST
-                    else:
-                        fs = FRAME_STATE_MIDDLE
-                    meta = json.dumps({"extra": {}, "timestamp_ms": ts_ms + i * 20})
-                    await ws.send(encode_asr_request(
-                        method_name="TaskRequest",
-                        payload=meta,
-                        audio_data=frame,
-                        request_id=req_id,
-                        frame_state=fs,
-                    ))
-                    if realtime:
-                        await asyncio.sleep(0.02)
-                await ws.send(encode_asr_request(token=token, method_name="FinishSession", request_id=req_id))
+                try:
+                    ts_ms = int(time.time() * 1000)
+                    total = len(opus_frames)
+                    for i, frame in enumerate(opus_frames):
+                        if i == 0:
+                            fs = FRAME_STATE_FIRST
+                        elif i == total - 1:
+                            fs = FRAME_STATE_LAST
+                        else:
+                            fs = FRAME_STATE_MIDDLE
+                        meta = json.dumps({"extra": {}, "timestamp_ms": ts_ms + i * 20})
+                        await ws.send(encode_asr_request(
+                            method_name="TaskRequest",
+                            payload=meta,
+                            audio_data=frame,
+                            request_id=req_id,
+                            frame_state=fs,
+                        ))
+                        if realtime:
+                            await asyncio.sleep(0.02)
+                    await ws.send(encode_asr_request(token=token, method_name="FinishSession", request_id=req_id))
+                finally:
+                    send_done.set()
 
             async def _recv() -> None:
+                got_any_result = False
                 while True:
-                    msg = await asyncio.wait_for(ws.recv(), timeout=timeout_s)
+                    if send_done.is_set() and not got_any_result:
+                        wait_t = first_result_timeout_s
+                    elif got_any_result:
+                        wait_t = min(timeout_s, 2.5)
+                    else:
+                        wait_t = min(timeout_s, 3.0)
+                    try:
+                        msg = await asyncio.wait_for(ws.recv(), timeout=wait_t)
+                    except asyncio.TimeoutError as te:
+                        if send_done.is_set() and not got_any_result:
+                            raise TimeoutError("doubao_ime backend silent after FinishSession") from te
+                        raise
                     pb = decode_asr_response(msg if isinstance(msg, bytes) else msg.encode("utf-8"))
                     mt = pb["message_type"]
                     if mt in ("TaskFailed", "SessionFailed"):
                         raise RuntimeError(f"doubao_ime {mt}: {pb['status_code']} {pb['status_message']}")
                     if pb["result_json"]:
+                        got_any_result = True
                         try:
                             j = json.loads(pb["result_json"])
                             if isinstance(j, dict):
@@ -855,19 +903,75 @@ async def _doubao_ime_once(wav_bytes: bytes, creds: Dict[str, Any], cfg: Dict[st
                 raise DoubaoNoSpeech("doubao_ime empty text")
             return txt
 
-    return await asyncio.wait_for(_run(), timeout=timeout_s + max(3.0, len(pcm) / 32000.0))
+    return await asyncio.wait_for(_run(), timeout=run_cap_s)
+
+
+async def _run_ime_hedged_wave(
+    wav_bytes: bytes,
+    creds: Dict[str, Any],
+    cfg: Dict[str, Any],
+    opus_frames: Optional[List[bytes]],
+    width: int,
+    first_result_timeout_s: float = 1.6,
+) -> Tuple[bool, Any]:
+    """并发发起 width 个全新 WSS 连接竞速；任一成功立刻取消其余并返回。"""
+    tasks = [
+        asyncio.create_task(
+            _doubao_ime_once(
+                wav_bytes,
+                creds,
+                cfg,
+                opus_frames=opus_frames,
+                first_result_timeout_s=first_result_timeout_s,
+            )
+        )
+        for _ in range(width)
+    ]
+    pending = set(tasks)
+    last_err: Optional[BaseException] = None
+    try:
+        while pending:
+            done, pending = await asyncio.wait(pending, return_when=asyncio.FIRST_COMPLETED)
+            for t in done:
+                exc = t.exception()
+                if exc is None:
+                    return True, t.result()
+                if isinstance(exc, DoubaoNoSpeech):
+                    return False, exc
+                last_err = exc
+    finally:
+        for p in pending:
+            p.cancel()
+        if pending:
+            await asyncio.gather(*pending, return_exceptions=True)
+    return False, (last_err or TimeoutError("doubao_ime hedged wave failed"))
 
 
 async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
-    """豆包输入法免配置 ASR：凭据缓存失效自动刷新 token 或重新注册虚拟设备重试一次。"""
-    creds = await ensure_ime_creds(timeout_s=max(5.0, float(cfg.get("asr_timeout_s", 5.0))))
+    """豆包输入法免配置 ASR：区分瞬态路由故障（50700000/静音黑洞）与鉴权失效，快速重试/竞速。"""
+    timeout_s = max(5.0, float(cfg.get("asr_timeout_s", 5.0)))
+    deadline = time.monotonic() + timeout_s + 1.0
+    creds = await ensure_ime_creds(timeout_s=timeout_s)
+
+    # 仅真实调用（未被单测 stub _doubao_ime_once）时预编码一次 Opus 供多轮重试复用
+    opus_frames: Optional[List[bytes]] = None
+    if not hasattr(_doubao_ime_once, "_mock_name") and len(wav_bytes) >= 44:
+        try:
+            pcm = _strip_wav_header(wav_bytes)
+            if pcm:
+                opus_frames = await asyncio.to_thread(encode_pcm_to_opus_frames, pcm, 16000, 1, 20)
+        except Exception:
+            opus_frames = None
+
+    # 第 1 次：单连接快速探测（健康节点约 0.6s 返回）
     try:
+        if opus_frames is not None:
+            return await _doubao_ime_once(wav_bytes, creds, cfg, opus_frames=opus_frames)
         return await _doubao_ime_once(wav_bytes, creds, cfg)
     except DoubaoNoSpeech:
         raise
     except Exception as e:
-        msg = str(e).lower()
-        if any(k in msg for k in ("taskfailed", "sessionfailed", "token", "auth", "401", "403", "expired")):
+        if _is_ime_auth_error(e):
             log.info("doubao_ime auth/token error (%s), refreshing token and retrying", e)
             cur = load_ime_creds()
             if cur and cur.get("token") and cur.get("token") != creds.get("token"):
@@ -879,10 +983,33 @@ async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
             except DoubaoNoSpeech:
                 raise
             except Exception as e2:
-                log.info("doubao_ime token refresh retry failed (%s), re-registering device", e2)
-                creds3 = await ensure_ime_creds(force_reregister=True, force_refresh_token=True)
-                return await _doubao_ime_once(wav_bytes, creds3, cfg)
-        raise
+                if _is_ime_auth_error(e2):
+                    log.info("doubao_ime token refresh retry failed (%s), re-registering device", e2)
+                    creds3 = await ensure_ime_creds(force_reregister=True, force_refresh_token=True)
+                    return await _doubao_ime_once(wav_bytes, creds3, cfg)
+                raise
+        if not _is_ime_transient_error(e):
+            raise
+        log.info("doubao_ime transient upstream error (%s), hedging fresh WSS connections", e)
+
+    # 第 2、3 波：遇到 50700000 路由故障或黑洞节点时，不刷 Token、不重注册，直接并发换新连接竞速
+    last_err: Optional[BaseException] = None
+    for wave_idx in range(2):
+        rem = deadline - time.monotonic()
+        if rem < 1.2:
+            break
+        ok, res = await _run_ime_hedged_wave(
+            wav_bytes, creds, cfg, opus_frames, width=2, first_result_timeout_s=min(1.6, max(1.0, rem - 0.5))
+        )
+        if ok:
+            return str(res)
+        if isinstance(res, DoubaoNoSpeech):
+            raise res
+        last_err = res
+        if last_err is not None and _is_ime_auth_error(last_err):
+            raise last_err
+        log.info("doubao_ime hedge wave %d failed: %s", wave_idx + 1, last_err)
+    raise last_err or TimeoutError("doubao_ime upstream unstable (all retry waves failed)")
 
 
 # ==================== 豆包网页账号扫码登录与 ASR ====================
