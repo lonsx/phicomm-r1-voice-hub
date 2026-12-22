@@ -510,7 +510,7 @@ public class AdbActivity extends Activity {
         pageFiles.addView(apkCard);
 
         LinearLayout card = Ui.card(this);
-        card.addView(Ui.cardHeader(this, "目录浏览（点击 .apk 可直接安装）", null));
+        card.addView(Ui.cardHeader(this, "目录浏览", "点 ⋯ 或长按可管理文件/文件夹"));
 
         if (adb == null || !adb.connected()) {
             card.addView(Ui.text(this, "未连接。", 12f, Ui.color(this, R.color.tx3)));
@@ -518,7 +518,7 @@ public class AdbActivity extends Activity {
             return;
         }
 
-        // 路径栏 + 上一级
+        // 路径栏 + 上一级 + 进入
         LinearLayout pathRow = Ui.row(this);
         final EditText path = new EditText(this);
         path.setText(curDir);
@@ -535,8 +535,7 @@ public class AdbActivity extends Activity {
         Button up = Ui.button(this, "↑", false);
         up.setOnClickListener(v -> {
             if (!"/".equals(curDir)) {
-                int s2 = curDir.lastIndexOf('/');
-                curDir = s2 <= 0 ? "/" : curDir.substring(0, s2);
+                curDir = parentDir(curDir);
                 renderFilesTab();
             }
         });
@@ -545,8 +544,8 @@ public class AdbActivity extends Activity {
         pathRow.addView(up, upLp);
         Button go = Ui.button(this, "进入", true);
         go.setOnClickListener(v -> {
-            curDir = path.getText().toString().trim();
-            if (curDir.isEmpty()) curDir = "/";
+            String next = path.getText().toString().trim();
+            curDir = normalizeDir(next);
             renderFilesTab();
         });
         LinearLayout.LayoutParams goLp = Ui.wrapWrap();
@@ -555,6 +554,24 @@ public class AdbActivity extends Activity {
         LinearLayout.LayoutParams prLp = Ui.matchWrap();
         prLp.topMargin = Ui.dp(this, 8);
         card.addView(pathRow, prLp);
+
+        // 工具栏：新建文件夹 + 刷新
+        LinearLayout toolsRow = Ui.row(this);
+        Button mkdirBtn = Ui.button(this, "+ 新建文件夹", false);
+        mkdirBtn.setTextSize(11f);
+        mkdirBtn.setOnClickListener(v -> promptMkdir(curDir));
+        toolsRow.addView(mkdirBtn, new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        Button refreshDirBtn = Ui.button(this, "↻ 刷新列表", false);
+        refreshDirBtn.setTextSize(11f);
+        refreshDirBtn.setOnClickListener(v -> renderFilesTab());
+        LinearLayout.LayoutParams rdLp = new LinearLayout.LayoutParams(0,
+                ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        rdLp.leftMargin = Ui.dp(this, 8);
+        toolsRow.addView(refreshDirBtn, rdLp);
+        LinearLayout.LayoutParams trLp = Ui.matchWrap();
+        trLp.topMargin = Ui.dp(this, 6);
+        card.addView(toolsRow, trLp);
 
         // 常用目录快捷
         LinearLayout quick = Ui.row(this);
@@ -607,9 +624,10 @@ public class AdbActivity extends Activity {
                     if (name.isEmpty() || ".".equals(name) || "..".equals(name)) continue;
 
                     n++;
-                    final boolean dir = perms.startsWith("d") || perms.startsWith("l");
+                    final boolean isSymlink = perms.startsWith("l");
+                    final boolean dir = perms.startsWith("d") || isSymlink;
                     final boolean isApk = !dir && name.toLowerCase().endsWith(".apk");
-                    final String full = curDir.endsWith("/") ? curDir + name : curDir + "/" + name;
+                    final String full = joinPath(curDir, name);
                     String szTxt = "";
                     if (!dir && sizeStr != null) {
                         try {
@@ -620,9 +638,10 @@ public class AdbActivity extends Activity {
                     }
 
                     LinearLayout row = Ui.row(this);
-                    row.setPadding(0, Ui.dp(this, 6), 0, Ui.dp(this, 6));
+                    row.setPadding(0, Ui.dp(this, 4), 0, Ui.dp(this, 4));
                     TextView tv = Ui.text(this,
-                            (dir ? "▸ " : (isApk ? "[APK] " : "  ")) + name + (dir ? "/" : ""),
+                            (isSymlink ? "↪ " : (dir ? "▸ " : (isApk ? "[APK] " : "  ")))
+                                    + name + (dir && !isSymlink ? "/" : ""),
                             12f,
                             dir ? 0xFF7FD1FF : (isApk ? 0xFF58D68D : Ui.color(this, R.color.tx2)));
                     tv.setTypeface(Typeface.MONOSPACE);
@@ -631,17 +650,39 @@ public class AdbActivity extends Activity {
                     if (!szTxt.isEmpty()) {
                         TextView stv = Ui.text(this, szTxt, 10.5f, Ui.color(this, R.color.tx3));
                         stv.setTypeface(Typeface.MONOSPACE);
-                        row.addView(stv);
+                        LinearLayout.LayoutParams stvLp = Ui.wrapWrap();
+                        stvLp.rightMargin = Ui.dp(this, 4);
+                        row.addView(stv, stvLp);
                     }
+                    TextView more = Ui.text(this, "⋯", 16f, Ui.color(this, R.color.tx3));
+                    more.setPadding(Ui.dp(this, 10), Ui.dp(this, 4), Ui.dp(this, 6), Ui.dp(this, 4));
+                    more.setOnClickListener(v -> {
+                        if (dir) showDirActions(full, name, isSymlink);
+                        else if (isApk) showApkActions(full, name);
+                        else showFileActions(full, name);
+                    });
+                    row.addView(more);
                     if (dir) {
                         row.setOnClickListener(v -> {
                             curDir = full;
                             renderFilesTab();
                         });
+                        row.setOnLongClickListener(v -> {
+                            showDirActions(full, name, isSymlink);
+                            return true;
+                        });
                     } else if (isApk) {
                         row.setOnClickListener(v -> showApkActions(full, name));
+                        row.setOnLongClickListener(v -> {
+                            showApkActions(full, name);
+                            return true;
+                        });
                     } else {
                         row.setOnClickListener(v -> showFileActions(full, name));
+                        row.setOnLongClickListener(v -> {
+                            showFileActions(full, name);
+                            return true;
+                        });
                     }
                     list.addView(row, Ui.matchWrap());
                     if (n >= 200) break;
@@ -649,6 +690,43 @@ public class AdbActivity extends Activity {
                 hint.setText(n == 0 ? "空目录或无权访问" : ("共 " + n + " 项" + (n >= 200 ? "（已截断）" : "")));
             });
         }, "adb-files").start();
+    }
+
+    private static String normalizeDir(String raw) {
+        String s = raw == null ? "" : raw.trim();
+        if (s.isEmpty() || "/".equals(s)) return "/";
+        while (s.length() > 1 && s.endsWith("/")) s = s.substring(0, s.length() - 1);
+        return s.startsWith("/") ? s : ("/" + s);
+    }
+
+    private static String parentDir(String path) {
+        String s = normalizeDir(path);
+        if ("/".equals(s)) return "/";
+        int idx = s.lastIndexOf('/');
+        return idx <= 0 ? "/" : s.substring(0, idx);
+    }
+
+    private static String joinPath(String dir, String name) {
+        String d = normalizeDir(dir);
+        return "/".equals(d) ? ("/" + name) : (d + "/" + name);
+    }
+
+    private static boolean isProtectedDir(String path) {
+        String p = normalizeDir(path);
+        for (String root : new String[]{
+                "/", "/system", "/data", "/sdcard", "/storage", "/proc", "/sys", "/dev",
+                "/etc", "/vendor", "/root", "/data/data", "/data/app", "/data/local", "/data/local/tmp"
+        }) {
+            if (root.equals(p)) return true;
+        }
+        return false;
+    }
+
+    private static boolean isValidEntryName(String name) {
+        return name != null && !name.isEmpty()
+                && !".".equals(name) && !"..".equals(name)
+                && name.indexOf('/') < 0 && name.indexOf('\0') < 0
+                && name.indexOf('\r') < 0 && name.indexOf('\n') < 0;
     }
 
     private static String shellQuote(String s) {
@@ -1194,10 +1272,15 @@ public class AdbActivity extends Activity {
                         "安装此 APK",
                         "安装并启动 EchoService (8080)",
                         "安装并启动语音服务 (18080)",
+                        "重命名",
                         "删除文件"
                 }, (d, which) -> {
                     if (which == 3) {
-                        confirmDanger("删除 " + fname, "rm -f " + shellQuote(remotePath), "将从音箱删除该文件。");
+                        promptRename(remotePath, fname, false);
+                        return;
+                    }
+                    if (which == 4) {
+                        confirmFileOp("删除 " + fname, "rm -f " + shellQuote(remotePath), "将从音箱删除该文件。");
                         return;
                     }
                     final android.app.ProgressDialog dlg = new android.app.ProgressDialog(this);
@@ -1222,7 +1305,7 @@ public class AdbActivity extends Activity {
     private void showFileActions(final String remotePath, final String fname) {
         new android.app.AlertDialog.Builder(this)
                 .setTitle(fname)
-                .setItems(new String[]{"查看前 40 行", "删除文件"}, (d, which) -> {
+                .setItems(new String[]{"查看前 40 行", "重命名", "删除文件"}, (d, which) -> {
                     if (which == 0) {
                         new Thread(() -> {
                             final AdbShell.Result r = adb.exec("sed -n '1,40p' " + shellQuote(remotePath), 8000L);
@@ -1232,10 +1315,128 @@ public class AdbActivity extends Activity {
                                     .setPositiveButton("关闭", null)
                                     .show());
                         }).start();
+                    } else if (which == 1) {
+                        promptRename(remotePath, fname, false);
                     } else {
-                        confirmDanger("删除 " + fname, "rm -f " + shellQuote(remotePath), "将从音箱删除该文件。");
+                        confirmFileOp("删除 " + fname, "rm -f " + shellQuote(remotePath), "将从音箱删除该文件。");
                     }
                 }).show();
+    }
+
+    private void showDirActions(final String remotePath, final String name, final boolean isSymlink) {
+        final String delLabel = isSymlink ? "删除符号链接" : "删除文件夹";
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(name + (isSymlink ? "（符号链接）" : "/"))
+                .setItems(new String[]{"打开目录", "重命名", "新建子文件夹", delLabel}, (d, which) -> {
+                    if (which == 0) {
+                        curDir = remotePath;
+                        renderFilesTab();
+                    } else if (which == 1) {
+                        promptRename(remotePath, name, true);
+                    } else if (which == 2) {
+                        promptMkdir(remotePath);
+                    } else {
+                        if (isSymlink) {
+                            confirmFileOp("删除符号链接 " + name, "rm -f " + shellQuote(remotePath),
+                                    "仅移除符号链接本身，不会删除其指向的目标目录内容。");
+                        } else if (isProtectedDir(remotePath)) {
+                            Toast.makeText(this, "受保护的系统/根目录，已禁止递归删除", Toast.LENGTH_SHORT).show();
+                        } else {
+                            confirmFileOp("删除文件夹 " + name, "rm -rf " + shellQuote(remotePath),
+                                    "将递归删除该文件夹及其内全部内容，此操作不可恢复！");
+                        }
+                    }
+                }).show();
+    }
+
+    private void promptRename(final String remotePath, final String oldName, final boolean isDir) {
+        final EditText input = new EditText(this);
+        input.setText(oldName);
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        int dot = isDir ? -1 : oldName.lastIndexOf('.');
+        if (dot > 0) input.setSelection(0, dot);
+        else input.selectAll();
+        new android.app.AlertDialog.Builder(this)
+                .setTitle((isDir ? "重命名文件夹：" : "重命名文件：") + oldName)
+                .setView(input)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确定", (d, w) -> {
+                    String newName = input.getText().toString().trim();
+                    if (!isValidEntryName(newName)) {
+                        Toast.makeText(this, "名称不合法（不能为空或包含 /）", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    if (newName.equals(oldName)) return;
+                    String newPath = joinPath(parentDir(remotePath), newName);
+                    String cmd = "if [ -e " + shellQuote(newPath) + " ] || [ -L " + shellQuote(newPath)
+                            + " ]; then echo '目标名称已存在'; exit 1; fi; mv "
+                            + shellQuote(remotePath) + " " + shellQuote(newPath);
+                    execFileOp("重命名为 " + newName, cmd);
+                }).show();
+    }
+
+    private void promptMkdir(final String parentPath) {
+        final EditText input = new EditText(this);
+        input.setHint("输入新文件夹名称");
+        input.setSingleLine(true);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        new android.app.AlertDialog.Builder(this)
+                .setTitle("新建文件夹（" + parentPath + "）")
+                .setView(input)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("创建", (d, w) -> {
+                    String name = input.getText().toString().trim();
+                    if (!isValidEntryName(name)) {
+                        Toast.makeText(this, "文件夹名称不合法（不能为空或包含 /）", Toast.LENGTH_SHORT).show();
+                        return;
+                    }
+                    String target = joinPath(parentPath, name);
+                    String cmd = "if [ -e " + shellQuote(target) + " ] || [ -L " + shellQuote(target)
+                            + " ]; then echo '目标名称已存在'; exit 1; fi; mkdir " + shellQuote(target);
+                    execFileOp("创建文件夹 " + name, cmd);
+                }).show();
+    }
+
+    private void confirmFileOp(final String title, final String cmd, final String msg) {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(title)
+                .setMessage(cmd + "\n\n" + msg)
+                .setNegativeButton("取消", null)
+                .setPositiveButton("确定执行", (d, w) -> execFileOp(title, cmd))
+                .show();
+    }
+
+    private void execFileOp(final String title, final String cmd) {
+        final AdbShell client = adb;
+        if (client == null || !client.connected()) {
+            Toast.makeText(this, "请先连接 ADB", Toast.LENGTH_SHORT).show();
+            return;
+        }
+        final android.app.ProgressDialog dlg = new android.app.ProgressDialog(this);
+        dlg.setMessage("正在执行：" + title + " …");
+        dlg.setCancelable(false);
+        dlg.show();
+        new Thread(() -> {
+            final AdbShell.Result r = client.exec(cmd, 30000L);
+            ui.post(() -> {
+                try { dlg.dismiss(); } catch (Throwable ignore) { }
+                if (isFinishing() || isDestroyed()) return;
+                if (r.ok()) {
+                    Toast.makeText(this, title + " · 完成", Toast.LENGTH_SHORT).show();
+                } else {
+                    String detail = r.out.trim().isEmpty()
+                            ? ((r.timeout ? "执行超时 · " : "") + "exit=" + r.code)
+                            : r.out.trim();
+                    new android.app.AlertDialog.Builder(this)
+                            .setTitle(title + " · 失败")
+                            .setMessage(detail)
+                            .setPositiveButton("确定", null)
+                            .show();
+                }
+                if (tab == 2) renderFilesTab();
+            });
+        }, "adb-file-op").start();
     }
 
     private void runServiceAction(final String title, final String cmd) {

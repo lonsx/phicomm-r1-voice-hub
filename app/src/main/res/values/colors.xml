@@ -18,4 +18,5 @@
     <color name="err">#FF453A</color>
 
     <color name="transparent">#00000000</color>
+    <color name="ic_launcher_bg">#0C131F</color>
 </resources>
