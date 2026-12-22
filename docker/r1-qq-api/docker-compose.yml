@@ -6,7 +6,7 @@ services:
     container_name: r1-qq-api
     restart: unless-stopped
     ports:
-      # 仅建议绑定局域网 IP，如：R1_BIND_HOST=192.168.1.12 docker compose up -d
+      # 仅建议绑定局域网 IP，如：R1_BIND_HOST=192.168.1.x docker compose up -d
       - "${R1_BIND_HOST:-0.0.0.0}:3300:3300"
     volumes:
       # 宿主机 ./data 目录需确保 UID 999 可写：chown -R 999:999 ./data

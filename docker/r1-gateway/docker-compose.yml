@@ -7,7 +7,7 @@ services:
     container_name: r1-gateway
     restart: unless-stopped
     ports:
-      # 仅建议绑定局域网 IP，如：R1_BIND_HOST=192.168.1.12 docker compose up -d
+      # 仅建议绑定局域网 IP，如：R1_BIND_HOST=192.168.1.x docker compose up -d
       - "${R1_BIND_HOST:-0.0.0.0}:8090:8090"
     volumes:
       # 持久化 gateway_config.json、doubao_ime_creds.json、doubao_web_session.json 与 ack 缓存

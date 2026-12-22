@@ -38,7 +38,7 @@ flowchart LR
     CAST["iPhone / 小米投屏"] -->|"AirPlay :5002 / DLNA / MiPlay"| HUB
     HUB <-->|"127.0.0.1:18080\n/webcfg /gateway /engine"| DEV["DeviceCfg + IntentRouter v34\n(com.phicomm.speaker.device)"]
 
-    subgraph NAS["NAS Docker 栈 (192.168.1.12)"]
+    subgraph NAS["NAS Docker 栈 (<NAS_IP>)"]
         GW["r1-gateway :8090\n5 路 ASR / 4 路 TTS / NLU / LLM"]
         MS["lxserver :9527 · go-music :3302\nNavidrome :4533 · NetEase :3000\nr1-qq-api :3300 · r1-kuwo :3301"]
     end
