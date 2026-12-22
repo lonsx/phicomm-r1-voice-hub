@@ -25,27 +25,31 @@
 
 ## 整体架构
 
+> 点击下方架构图可打开高清无损矢量 SVG，支持任意缩放查看细节；底部同时保留可交互的 Mermaid 流程图。
+
+[![系统整体架构图（点击放大查看高清矢量图）](docs/assets/architecture-overview.svg)](docs/assets/architecture-overview.svg)
+
+<details>
+<summary>展开交互式 Mermaid 架构图（GitHub 原生支持平移/缩放）</summary>
+
 ```mermaid
 flowchart LR
-    U["WebUI (:8080) / Android APP"] <-->|HTTP & WebSocket| HUB["EchoHub\n(com.phicomm.speaker.player)"]
-    HUB <-->|"127.0.0.1:18080\n/webcfg /gateway /engine"| DEV["DeviceCfg + IntentRouter\n(com.phicomm.speaker.device)"]
+    U["WebUI (:8080) / R1Console (v1.5.12)"] <-->|"HTTP & WS :8080"| HUB["EchoHub v73\n(com.phicomm.speaker.player)"]
+    CAST["iPhone / 小米投屏"] -->|"AirPlay :5002 / DLNA / MiPlay"| HUB
+    HUB <-->|"127.0.0.1:18080\n/webcfg /gateway /engine"| DEV["DeviceCfg + IntentRouter v34\n(com.phicomm.speaker.device)"]
 
-    subgraph VoicePipeline["语音处理链路（GatewayGuard）"]
-        W["唤醒词"] --> XA{"小爱独立接管?"}
-        XA -- 是 --> XL["拉起 com.xiaomi.xiaoailite"]
-        XA -- 否 --> GW{"自定义网关开启?"}
-        GW -- 开启 --> ASR1["r1-gateway /asr 或 硅基流动 ASR"]
-        GW -- 关闭 --> ASR2["原厂云知声 ASR/NLU 文本提取"]
-        ASR1 --> IR["IntentRouter 意图决策器"]
-        ASR2 --> IR
-        IR -- 命中技能 --> SKILL["播放/音量/灯光/天气/闹钟/收藏/投屏/HA"]
-        IR -- 未命中 --> FB{"兜底策略"}
-        FB -- "已配 AI 大模型" --> LLM["OpenAI/DeepSeek/Ollama 对话\n+ [CMD:...] 回流控制"]
-        FB -- "未配 AI 且走原厂" --> ORIG["放行原厂 ANTPipeline 默认处理"]
+    subgraph NAS["NAS Docker 栈 (192.168.1.12)"]
+        GW["r1-gateway :8090\n5 路 ASR / 4 路 TTS / NLU / LLM"]
+        MS["lxserver :9527 · go-music :3302\nNavidrome :4533 · NetEase :3000\nr1-qq-api :3300 · r1-kuwo :3301"]
     end
 
-    DEV --- VoicePipeline
+    DEV -->|"可选 /asr /tts /nlu"| GW
+    HUB -.->|"搜歌 / 取链 / 扫码"| MS
+    DEV -->|"本地凭据直连"| EXT["Home Assistant（家电+室内温湿度）\n和风天气(Ed25519) / Open-Meteo\nOpenAI 兼容大模型 [CMD:...]"]
+    HUB -.->|"免容器直连"| DIR["喜马拉雅 / 蜻蜓 FM / 网易云 / QQ / 酷我"]
 ```
+
+</details>
 
 ---
 
@@ -75,9 +79,9 @@ r1-voice-hub/
 
 | 组件 | 版本 | 文件名 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| **EchoService_MOD**（音箱 `player` 端 + WebUI） | `v1.3.71` | `EchoService_MOD_v71.apk` | `7,284,063 B` | `4ca26f7a438d7c143cc23b34f6636a69` |
-| **Unisound_MOD**（音箱 `device` 端 + 意图决策/网关） | `v32` | `Unisound_MOD_v32.apk` | `31,342,703 B` | `efba157c0951f0964487da0513ce2909` |
-| **R1Console**（Android 手机伴侣 APP） | `v1.5.10` | `R1Console_1.5.10.apk` | `139,422 B` | `ebef6ce81161820a51a9e48696a3c652` |
+| **EchoService_MOD**（音箱 `player` 端 + WebUI / AirPlay 修复） | `v1.3.73` | `EchoService_MOD_v73.apk` | `7,321,619 B` | `80bbe7361d5d1abc6c9abdb147a33775` |
+| **Unisound_MOD**（音箱 `device` 端 + HA 室内温湿度 NLU） | `v34` | `Unisound_MOD_v34.apk` | `31,522,395 B` | `5f12e22e14a20670cc78257242a42d42` |
+| **R1Console**（Android 手机伴侣 APP · R1 新图标 + ADB 文件管理） | `v1.5.12` | `R1Console_1.5.12.apk` | `642,838 B` | `ef91cd5ca51c2ac124a7926373131ba5` |
 
 ### 在线 Docker 镜像（GitHub Actions 增量构建 · `amd64` + `arm64`）
 

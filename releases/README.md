@@ -7,11 +7,17 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v71.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.71`（`hubCode=71`） | `7,284,063 B` | `4ca26f7a438d7c143cc23b34f6636a69` |
-| `Unisound_MOD_v32.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v32` | `31,342,703 B` | `efba157c0951f0964487da0513ce2909` |
-| `R1Console_1.5.10.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.10`（`appCode=10`） | `139,422 B` | `ebef6ce81161820a51a9e286f8986a3c652` |
+| `EchoService_MOD_v73.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.73`（`hubCode=73`） | `7,321,619 B` | `80bbe7361d5d1abc6c9abdb147a33775` |
+| `Unisound_MOD_v34.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v34` | `31,522,395 B` | `5f12e22e14a20670cc78257242a42d42` |
+| `R1Console_1.5.12.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.12`（`appCode=12`） | `642,838 B` | `ef91cd5ca51c2ac124a7926373131ba5` |
 
-## 更新内容摘要（截至 `v1.3.71` / `v32` / `v1.5.10`）
+## 更新内容摘要（截至 `v1.3.73` / `v34` / `v1.5.12`）
+
+- **AirPlay/DLNA 服务启停修复、室内温湿度 HA NLU 与 `R1Console 1.5.12`（`v1.3.73`）**：
+  - [DevAgent.java](../echohub/src/main/java/com/r1/hub/ops/DevAgent.java)：`setCast()` 改为优先调用 `startServer` / `stopServer`，修复 AirPlay/DLNA 打开后误调播放 `start()/stop()` 返回虚假成功的问题（实测监听 `5002` 并广播 `_raop._tcp.local.`）。
+  - [IntentRouter.java](../devcfg/src/main/java/com/r1/devcfg/IntentRouter.java) & [nlu_engine.py](../docker/r1-gateway/gateway/nlu_engine.py)：双端 1:1 同步补充室内空间与气温/温度/湿度/几度/冷不冷热不热词表，配置 HA 时优先走 `HOME_ASSISTANT`。
+  - [doubao_free.py](../docker/r1-gateway/gateway/doubao_free.py)：`frontierx` 1.5.10 改为收发并发 + 单调时钟 `2ms/帧` 微节流追帧 + `SessionFinished` 静默自动重试（重试放宽至 `4ms/帧`），实测 `/api/test/asr` 达 `11/11`。
+  - **R1Console `1.5.12`**：全新 R1 主题启动图标（多密度 + Android 自适应图标）；ADB 文件管理支持操作后自动刷新、`⋯` 菜单/长按、文件夹增删改与防覆盖重命名。
 
 - **Docker 镜像精简、上游直引与按路径增量 CI（`main` / `v1.3.71`）**：
   - [docker/r1-go-music-api](../docker/r1-go-music-api/docker-compose.yml)：移除无自研代码的包装 `Dockerfile`，直接引用上游官方双架构镜像 `guohuiyuan/go-music-api:latest`（通过 `working_dir` 持久化 `./data/cookies.json`）。

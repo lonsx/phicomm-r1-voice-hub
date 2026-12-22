@@ -1,0 +1,243 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 820" width="1280" height="820" font-family="'Microsoft YaHei','PingFang SC','Segoe UI',system-ui,sans-serif">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B0F17"/>
+      <stop offset="100%" stop-color="#131B29"/>
+    </linearGradient>
+    <linearGradient id="titleGrad" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#36D1DC"/>
+      <stop offset="100%" stop-color="#4C8DFF"/>
+    </linearGradient>
+    <linearGradient id="boxBlue" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#1B2840"/>
+      <stop offset="100%" stop-color="#131D30"/>
+    </linearGradient>
+    <linearGradient id="boxCyan" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#142C38"/>
+      <stop offset="100%" stop-color="#10212B"/>
+    </linearGradient>
+    <linearGradient id="boxGreen" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#142B24"/>
+      <stop offset="100%" stop-color="#0F201B"/>
+    </linearGradient>
+    <linearGradient id="boxAmber" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#2D2315"/>
+      <stop offset="100%" stop-color="#211A10"/>
+    </linearGradient>
+    <linearGradient id="boxPurple" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#231D3B"/>
+      <stop offset="100%" stop-color="#18142B"/>
+    </linearGradient>
+    <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+      <feGaussianBlur stdDeviation="3" result="blur"/>
+      <feMerge><feMergeNode in="blur"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+    <marker id="arrBlue" markerWidth="10" markerHeight="10" refX="8" refY="3.5" orient="auto">
+      <polygon points="0 0, 9 3.5, 0 7" fill="#4C8DFF"/>
+    </marker>
+    <marker id="arrCyan" markerWidth="10" markerHeight="10" refX="8" refY="3.5" orient="auto">
+      <polygon points="0 0, 9 3.5, 0 7" fill="#36D1DC"/>
+    </marker>
+    <marker id="arrGreen" markerWidth="10" markerHeight="10" refX="8" refY="3.5" orient="auto">
+      <polygon points="0 0, 9 3.5, 0 7" fill="#34C759"/>
+    </marker>
+    <marker id="arrAmber" markerWidth="10" markerHeight="10" refX="8" refY="3.5" orient="auto">
+      <polygon points="0 0, 9 3.5, 0 7" fill="#FFB020"/>
+    </marker>
+    <marker id="arrPurple" markerWidth="10" markerHeight="10" refX="8" refY="3.5" orient="auto">
+      <polygon points="0 0, 9 3.5, 0 7" fill="#A78BFA"/>
+    </marker>
+    <marker id="arrBlueStart" markerWidth="10" markerHeight="10" refX="1" refY="3.5" orient="auto">
+      <polygon points="9 0, 0 3.5, 9 7" fill="#4C8DFF"/>
+    </marker>
+    <marker id="arrCyanStart" markerWidth="10" markerHeight="10" refX="1" refY="3.5" orient="auto">
+      <polygon points="9 0, 0 3.5, 9 7" fill="#36D1DC"/>
+    </marker>
+  </defs>
+
+  <!-- Background -->
+  <rect width="1280" height="820" fill="url(#bg)"/>
+  <rect x="16" y="16" width="1248" height="788" rx="18" fill="none" stroke="#1E2A3D" stroke-width="1.5"/>
+
+  <!-- Header -->
+  <text x="44" y="60" font-size="26" font-weight="700" fill="url(#titleGrad)">Phicomm R1 Voice Hub — 系统整体架构图</text>
+  <text x="44" y="86" font-size="13" fill="#8B9BB4">v1.3.73 · EchoService_MOD_v73 · Unisound_MOD_v34 · R1Console_1.5.12 · r1-gateway (2026-12) · 点击 SVG 可无损放大查看</text>
+  <rect x="1032" y="38" width="204" height="32" rx="16" fill="#162338" stroke="#36D1DC" stroke-width="1.2"/>
+  <circle cx="1052" cy="54" r="5" fill="#34C759"/>
+  <text x="1066" y="59" font-size="12" font-weight="600" fill="#DCEBFF">全链路开放 · 无激活锁</text>
+
+  <!-- ================= TIER 1: CLIENTS ================= -->
+  <rect x="44" y="114" width="1192" height="106" rx="14" fill="#121A28" stroke="#24334C" stroke-width="1.2"/>
+  <text x="64" y="138" font-size="12" font-weight="700" fill="#7C93B8">控制与交互层（局域网 LAN）</text>
+
+  <!-- WebUI -->
+  <rect x="64" y="150" width="270" height="56" rx="10" fill="url(#boxBlue)" stroke="#4C8DFF" stroke-width="1.4"/>
+  <text x="82" y="174" font-size="15" font-weight="700" fill="#EAF2FF">WebUI 网页控制台</text>
+  <text x="82" y="194" font-size="11.5" fill="#9BB3D4">http://&lt;音箱IP&gt;:8080 · ES5 / Flexbox</text>
+
+  <!-- R1Console App -->
+  <rect x="358" y="150" width="310" height="56" rx="10" fill="url(#boxBlue)" stroke="#4C8DFF" stroke-width="1.4"/>
+  <text x="376" y="174" font-size="15" font-weight="700" fill="#EAF2FF">R1Console 手机 App (v1.5.12)</text>
+  <text x="376" y="194" font-size="11.5" fill="#9BB3D4">R1 新图标 · 发现/配网/遥控 · ADB 文件管理</text>
+
+  <!-- iPhone / MiPlay / DLNA -->
+  <rect x="692" y="150" width="276" height="56" rx="10" fill="url(#boxCyan)" stroke="#36D1DC" stroke-width="1.4"/>
+  <text x="710" y="174" font-size="15" font-weight="700" fill="#E6FBFF">无线投屏端（iPhone / 小米）</text>
+  <text x="710" y="194" font-size="11.5" fill="#8CCBD4">AirPlay 1 (_raop._tcp) · DLNA · MiPlay</text>
+
+  <!-- Voice Wakeup -->
+  <rect x="992" y="150" width="224" height="56" rx="10" fill="url(#boxAmber)" stroke="#FFB020" stroke-width="1.4"/>
+  <text x="1010" y="174" font-size="15" font-weight="700" fill="#FFF3DB">语音交互 / 实体键</text>
+  <text x="1010" y="194" font-size="11.5" fill="#DEC292">四麦拾音 · 播放免唤醒 · 顶部单双击</text>
+
+  <!-- ================= TIER 2: PHICOMM R1 SPEAKER ================= -->
+  <rect x="44" y="256" width="760" height="310" rx="16" fill="#0F1826" stroke="#36D1DC" stroke-width="1.8"/>
+  <text x="64" y="283" font-size="14" font-weight="700" fill="#36D1DC">斐讯 R1 音箱端（Android 5.1.1 / RK3229 / Janus 双端注入）</text>
+  <rect x="546" y="264" width="242" height="26" rx="13" fill="#132630" stroke="#34C759" stroke-width="1"/>
+  <text x="562" y="281" font-size="11" fill="#A6F4C5">安全边界：仅开放 :8080 与 AirPlay :5002</text>
+
+  <!-- EchoHub -->
+  <rect x="64" y="302" width="346" height="244" rx="12" fill="url(#boxBlue)" stroke="#4C8DFF" stroke-width="1.5"/>
+  <text x="82" y="328" font-size="15" font-weight="700" fill="#FFFFFF">EchoHub (player 端 · v73)</text>
+  <text x="82" y="346" font-size="11" fill="#7FB0FF">com.phicomm.speaker.player · 对外 :8080 (HTTP/WS)</text>
+
+  <rect x="80" y="360" width="150" height="44" rx="7" fill="#132033" stroke="#2D4A75"/>
+  <text x="92" y="379" font-size="12" font-weight="600" fill="#DCEBFF">WebUI &amp; WS 总线</text>
+  <text x="92" y="395" font-size="10.5" fill="#8FA8C8">Config / Auth / Fav</text>
+
+  <rect x="242" y="360" width="152" height="44" rx="7" fill="#132033" stroke="#2D4A75"/>
+  <text x="254" y="379" font-size="12" font-weight="600" fill="#DCEBFF">MusicAgent + /play</text>
+  <text x="254" y="395" font-size="10.5" fill="#8FA8C8">多源搜索 / 302 代理</text>
+
+  <rect x="80" y="414" width="150" height="44" rx="7" fill="#132033" stroke="#2D4A75"/>
+  <text x="92" y="433" font-size="12" font-weight="600" fill="#DCEBFF">有声书 &amp; 电台 FM</text>
+  <text x="92" y="449" font-size="10.5" fill="#8FA8C8">喜马拉雅 / 蜻蜓纯 Java</text>
+
+  <rect x="242" y="414" width="152" height="44" rx="7" fill="#132033" stroke="#2D4A75"/>
+  <text x="254" y="433" font-size="12" font-weight="600" fill="#DCEBFF">灯光 / 音效 / 天气</text>
+  <text x="254" y="449" font-size="10.5" fill="#8FA8C8">LedLight.set_color / EQ</text>
+
+  <rect x="80" y="468" width="314" height="62" rx="7" fill="#10242E" stroke="#36D1DC"/>
+  <text x="94" y="489" font-size="12" font-weight="600" fill="#B5F5FF">投放服务（DevAgent.setCast → startServer / stopServer）</text>
+  <text x="94" y="507" font-size="10.8" fill="#8EC7D2">AirPlay Shairport (:5002 + JmDNS) · DLNA · MiPlay 妙播</text>
+  <text x="94" y="523" font-size="10.2" fill="#6D9CA8">与 NetPlayer 互斥保护，消除双音乐叠加</text>
+
+  <!-- DeviceCfg -->
+  <rect x="440" y="302" width="344" height="244" rx="12" fill="url(#boxAmber)" stroke="#FFB020" stroke-width="1.5"/>
+  <text x="458" y="328" font-size="15" font-weight="700" fill="#FFFFFF">DeviceCfg (device 端 · v34)</text>
+  <text x="458" y="346" font-size="11" fill="#FFD17A">com.phicomm.speaker.device · 回环 127.0.0.1:18080</text>
+
+  <rect x="456" y="360" width="150" height="44" rx="7" fill="#2A2013" stroke="#5A4322"/>
+  <text x="468" y="379" font-size="12" font-weight="600" fill="#FFF0D1">GatewayGuard</text>
+  <text x="468" y="395" font-size="10.5" fill="#C9AD7F">拦截唤醒 / 原厂 ASR</text>
+
+  <rect x="618" y="360" width="150" height="44" rx="7" fill="#2A2013" stroke="#5A4322"/>
+  <text x="630" y="379" font-size="12" font-weight="600" fill="#FFF0D1">IntentRouter (NLU)</text>
+  <text x="630" y="395" font-size="10.5" fill="#C9AD7F">室内气温/湿度 → HA</text>
+
+  <rect x="456" y="414" width="150" height="44" rx="7" fill="#2A2013" stroke="#5A4322"/>
+  <text x="468" y="433" font-size="12" font-weight="600" fill="#FFF0D1">纯 Java 语音客户端</text>
+  <text x="468" y="449" font-size="10.5" fill="#C9AD7F">豆包 / 硅基 / 讯飞 / Edge</text>
+
+  <rect x="618" y="414" width="150" height="44" rx="7" fill="#2A2013" stroke="#5A4322"/>
+  <text x="630" y="433" font-size="12" font-weight="600" fill="#FFF0D1">PlaybackWakeupSync</text>
+  <text x="630" y="449" font-size="10.5" fill="#C9AD7F">播放期免唤醒词动态同步</text>
+
+  <rect x="456" y="468" width="312" height="62" rx="7" fill="#231B10" stroke="#8C672A"/>
+  <text x="470" y="489" font-size="12" font-weight="600" fill="#FFE2A8">闹钟 / 实体键 / 开机静音 / 固定 ASR 探活样本</text>
+  <text x="470" y="507" font-size="10.8" fill="#C9AD7F">AlarmBridge（独立音量）· TopKeyController（单双击）</text>
+  <text x="470" y="523" font-size="10.2" fill="#A68B60">AsrProbeSampleData · PhicommInitializeHandler</text>
+
+  <!-- EchoHub <-> DeviceCfg loopback arrow -->
+  <line x1="412" y1="422" x2="438" y2="422" stroke="#36D1DC" stroke-width="2.2" marker-start="url(#arrCyanStart)" marker-end="url(#arrCyan)"/>
+  <text x="415" y="412" font-size="9" fill="#36D1DC" font-weight="600">回环</text>
+
+  <!-- ================= TIER 3: NAS DOCKER STACK ================= -->
+  <rect x="836" y="256" width="400" height="310" rx="16" fill="#101B18" stroke="#34C759" stroke-width="1.8"/>
+  <text x="856" y="283" font-size="14" font-weight="700" fill="#34C759">NAS Docker 服务栈（192.168.1.12）</text>
+  <text x="1096" y="282" font-size="11" fill="#86D99F">GHCR amd64 + arm64</text>
+
+  <!-- r1-gateway -->
+  <rect x="856" y="302" width="360" height="122" rx="11" fill="url(#boxGreen)" stroke="#34C759" stroke-width="1.5"/>
+  <text x="874" y="326" font-size="14.5" font-weight="700" fill="#FFFFFF">r1-gateway（全能语音网关 · :8090）</text>
+  <text x="874" y="346" font-size="11" fill="#9AE6B4">● 5 路 ASR 竞速/主备：doubao_ime(2ms节流) · doubao_web</text>
+  <text x="874" y="362" font-size="11" fill="#9AE6B4">　 doubao 官方 · 硅基流动 · 讯飞（内置 WAV 探活样本）</text>
+  <text x="874" y="380" font-size="11" fill="#C4F5D3">● 4 路 TTS：doubao · Edge(14中文) · doubao_web(AAC) · 讯飞</text>
+  <text x="874" y="398" font-size="11" fill="#FFE7B3">● 1:1 NLU + LLM 兜底（不存 HA/天气密钥，回交音箱执行）</text>
+  <text x="874" y="414" font-size="10.2" fill="#7FB892">● Web 配置后台 · 豆包 Cookie 同步扩展 (v1.0.1)</text>
+
+  <!-- Music Containers -->
+  <rect x="856" y="436" width="360" height="110" rx="11" fill="#12211C" stroke="#2D6E48" stroke-width="1.2"/>
+  <text x="874" y="458" font-size="13" font-weight="700" fill="#D2F7DE">在线音乐与曲库容器（按需启停）</text>
+  <rect x="872" y="470" width="104" height="28" rx="6" fill="#183026" stroke="#3B875A"/>
+  <text x="881" y="488" font-size="10.5" fill="#C4F5D3">lxserver :9527</text>
+  <rect x="984" y="470" width="108" height="28" rx="6" fill="#183026" stroke="#3B875A"/>
+  <text x="992" y="488" font-size="10.5" fill="#C4F5D3">go-music :3302</text>
+  <rect x="1100" y="470" width="102" height="28" rx="6" fill="#183026" stroke="#3B875A"/>
+  <text x="1108" y="488" font-size="10.5" fill="#C4F5D3">Navidrome :4533</text>
+  <rect x="872" y="506" width="104" height="28" rx="6" fill="#183026" stroke="#3B875A"/>
+  <text x="881" y="524" font-size="10.5" fill="#C4F5D3">r1-qq-api :3300</text>
+  <rect x="984" y="506" width="108" height="28" rx="6" fill="#183026" stroke="#3B875A"/>
+  <text x="992" y="524" font-size="10.5" fill="#C4F5D3">r1-kuwo :3301</text>
+  <rect x="1100" y="506" width="102" height="28" rx="6" fill="#183026" stroke="#3B875A"/>
+  <text x="1108" y="524" font-size="10.5" fill="#C4F5D3">NetEase :3000</text>
+
+  <!-- ================= TIER 4: EXTERNAL / SMART HOME ================= -->
+  <rect x="44" y="606" width="1192" height="122" rx="14" fill="#151326" stroke="#4D3D7A" stroke-width="1.3"/>
+  <text x="64" y="632" font-size="12.5" font-weight="700" fill="#BFA8FF">外部直连服务与智能家居生态（音箱侧持有凭据直连）</text>
+
+  <rect x="64" y="646" width="270" height="64" rx="10" fill="url(#boxPurple)" stroke="#A78BFA" stroke-width="1.3"/>
+  <text x="82" y="672" font-size="14" font-weight="700" fill="#F2EDFF">Home Assistant</text>
+  <text x="82" y="693" font-size="11" fill="#C8B8F5">家电控制 + 室内温度/气温/湿度查询</text>
+
+  <rect x="358" y="646" width="276" height="64" rx="10" fill="url(#boxPurple)" stroke="#A78BFA" stroke-width="1.3"/>
+  <text x="376" y="672" font-size="14" font-weight="700" fill="#F2EDFF">天气服务（双通道兜底）</text>
+  <text x="376" y="693" font-size="11" fill="#C8B8F5">和风天气（Ed25519 JWT）· Open-Meteo</text>
+
+  <rect x="658" y="646" width="286" height="64" rx="10" fill="url(#boxPurple)" stroke="#A78BFA" stroke-width="1.3"/>
+  <text x="676" y="672" font-size="14" font-weight="700" fill="#F2EDFF">OpenAI 兼容大模型（主/备）</text>
+  <text x="676" y="693" font-size="11" fill="#C8B8F5">流式 SSE 分句播报 + [CMD:...] 指令回流</text>
+
+  <rect x="968" y="646" width="248" height="64" rx="10" fill="url(#boxPurple)" stroke="#A78BFA" stroke-width="1.3"/>
+  <text x="986" y="672" font-size="14" font-weight="700" fill="#F2EDFF">免容器直连平台</text>
+  <text x="986" y="693" font-size="11" fill="#C8B8F5">喜马拉雅 · 蜻蜓 FM · 网易云/QQ/酷我</text>
+
+  <!-- ================= ARROWS ================= -->
+  <!-- WebUI -> EchoHub -->
+  <path d="M199 206 L199 300" stroke="#4C8DFF" stroke-width="2" marker-start="url(#arrBlueStart)" marker-end="url(#arrBlue)"/>
+  <text x="206" y="242" font-size="10.5" fill="#7FB0FF">HTTP / WS :8080</text>
+
+  <!-- R1Console -> EchoHub -->
+  <path d="M470 206 L470 232 L285 232 L285 300" fill="none" stroke="#4C8DFF" stroke-width="1.8" marker-end="url(#arrBlue)"/>
+  <text x="330" y="227" font-size="10.2" fill="#7FB0FF">控制 :8080 / 调试 ADB :5555</text>
+
+  <!-- Cast -> EchoHub -->
+  <path d="M830 206 L830 238 L370 238 L370 300" fill="none" stroke="#36D1DC" stroke-width="1.8" marker-end="url(#arrCyan)"/>
+  <text x="615" y="233" font-size="10.2" fill="#36D1DC">AirPlay :5002 / DLNA / MiPlay</text>
+
+  <!-- Voice -> DeviceCfg -->
+  <path d="M1104 206 L1104 246 L612 246 L612 300" fill="none" stroke="#FFB020" stroke-width="1.8" marker-end="url(#arrAmber)"/>
+
+  <!-- DeviceCfg <-> r1-gateway -->
+  <path d="M784 364 L854 364" stroke="#34C759" stroke-width="2.2" marker-end="url(#arrGreen)"/>
+  <text x="790" y="354" font-size="9.5" fill="#86D99F">/asr /tts /nlu</text>
+
+  <!-- EchoHub <-> Music stack -->
+  <path d="M410 532 L854 532" stroke="#34C759" stroke-width="1.6" stroke-dasharray="5,3" marker-end="url(#arrGreen)"/>
+  <text x="580" y="527" font-size="9.5" fill="#86D99F">音乐搜歌 / 取链 / 扫码代理</text>
+
+  <!-- Speaker -> External tier -->
+  <path d="M612 546 L612 586 L199 586 L199 644" fill="none" stroke="#A78BFA" stroke-width="1.8" marker-end="url(#arrPurple)"/>
+  <path d="M540 546 L540 586 L496 586 L496 644" fill="none" stroke="#A78BFA" stroke-width="1.6" marker-end="url(#arrPurple)"/>
+  <path d="M680 546 L680 586 L801 586 L801 644" fill="none" stroke="#A78BFA" stroke-width="1.8" marker-end="url(#arrPurple)"/>
+  <path d="M260 546 L260 595 L1092 595 L1092 644" fill="none" stroke="#A78BFA" stroke-width="1.5" stroke-dasharray="5,3" marker-end="url(#arrPurple)"/>
+
+  <!-- Legend Footer -->
+  <rect x="44" y="746" width="1192" height="44" rx="10" fill="#0F1522" stroke="#1E2A3D"/>
+  <rect x="68" y="762" width="14" height="12" rx="3" fill="#4C8DFF"/><text x="90" y="772" font-size="11.5" fill="#B8C7E0">WebUI / App 控制流</text>
+  <rect x="242" y="762" width="14" height="12" rx="3" fill="#36D1DC"/><text x="264" y="772" font-size="11.5" fill="#B8C7E0">无线投屏 / 本机回环</text>
+  <rect x="424" y="762" width="14" height="12" rx="3" fill="#FFB020"/><text x="446" y="772" font-size="11.5" fill="#B8C7E0">语音唤醒与本地决策</text>
+  <rect x="606" y="762" width="14" height="12" rx="3" fill="#34C759"/><text x="628" y="772" font-size="11.5" fill="#B8C7E0">NAS Docker 服务</text>
+  <rect x="768" y="762" width="14" height="12" rx="3" fill="#A78BFA"/><text x="790" y="772" font-size="11.5" fill="#B8C7E0">外部直连（凭据留在音箱）</text>
+  <text x="980" y="772" font-size="11" fill="#6F82A1">虚线 = 按需 / 代理数据流</text>
+</svg>
