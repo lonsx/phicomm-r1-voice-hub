@@ -300,6 +300,13 @@
   var qrLayer = null;
   var qrTimer = null;
   var qrCloseDelayTimer = null;
+  var assistPollTimer = null;
+  var assistRefreshFn = null;
+
+  function stopAssistantPoll() {
+    if (assistPollTimer) { clearInterval(assistPollTimer); assistPollTimer = null; }
+    assistRefreshFn = null;
+  }
 
   function closeQr() {
     if (qrTimer) { clearInterval(qrTimer); qrTimer = null; }
@@ -311,6 +318,7 @@
   function switchTab(name) {
     if (TABS.indexOf(name) < 0) return;
     closeQr();
+    stopAssistantPoll();
     curTab = name;
     var i;
     for (i = 0; i < TABS.length; i++) {
@@ -2648,6 +2656,7 @@
     if (!p) return;
     $('subTitle').textContent = p.title;
     closeQr();
+    stopAssistantPoll();
     var body = $('subBody');
     body.innerHTML = '';
     p.build(body);
@@ -2657,6 +2666,7 @@
 
   function closeSub() {
     closeQr();
+    stopAssistantPoll();
     $('sub').style.display = 'none';
     loadConfig();   // 二级页可能改过配置，回来时重新拉一次
   }
@@ -5298,34 +5308,54 @@
     };
 
     var assistState = { dormant: false, micEnabled: true };
+    var assistReqSeq = 0;
+    function applyAssistantState(d) {
+      if (!d) return;
+      assistState.dormant = !!d.dormant;
+      assistState.micEnabled = d.micEnabled !== false && !d.isIdle;
+      bDormant.textContent = assistState.dormant ? '退出' : '执行';
+      if ($('rowDormant')) {
+        $('rowDormant').querySelector('.actTitle').textContent = assistState.dormant ? '退出休眠' : '开始休眠';
+        $('rowDormant').querySelector('.actSub').textContent = assistState.dormant ? '当前处于休眠状态，点击恢复工作' : '让设备进入低功耗休眠（停止语音响应）';
+      }
+      bMic.textContent = assistState.micEnabled ? '禁用' : '启用';
+      bMic.className = assistState.micEnabled ? 'btn danger' : 'btn soft';
+      if ($('rowMic')) {
+        $('rowMic').querySelector('.actTitle').textContent = assistState.micEnabled ? '禁用麦克风' : '启用麦克风';
+        $('rowMic').querySelector('.actSub').textContent = assistState.micEnabled ? '临时关闭麦克风拾音（重启后自动恢复）' : '当前已静音，点击恢复语音唤醒';
+      }
+      if (d.asrMaxDuration && document.activeElement !== asrMaxIn) {
+        asrMaxIn.value = String(d.asrMaxDuration);
+      }
+      var stText = assistState.dormant ? '休眠中'
+        : (!assistState.micEnabled ? '麦克风已禁用（仅临时）' : '正常聆听');
+      assistNote.textContent = '当前状态：' + stText + ' · 识别上限 ' + (d.asrMaxDuration || 25) + ' 秒';
+      assistNote.className = 'hint eff' + ((assistState.dormant || !assistState.micEnabled) ? ' warn' : '');
+    }
     function loadAssistantState() {
+      var seq = ++assistReqSeq;
       send('voice.assistant.state', {}, function (ok, d) {
+        if (seq !== assistReqSeq) return;
         if (!ok || !d) {
           assistNote.textContent = '语音状态读取失败（请检查语音引擎是否就绪）';
           assistNote.className = 'hint eff warn';
           return;
         }
-        assistState.dormant = !!d.dormant;
-        assistState.micEnabled = d.micEnabled !== false && !d.isIdle;
-        bDormant.textContent = assistState.dormant ? '退出' : '执行';
-        if ($('rowDormant')) {
-          $('rowDormant').querySelector('.actTitle').textContent = assistState.dormant ? '退出休眠' : '开始休眠';
-          $('rowDormant').querySelector('.actSub').textContent = assistState.dormant ? '当前处于休眠状态，点击恢复工作' : '让设备进入低功耗休眠（停止语音响应）';
-        }
-        bMic.textContent = assistState.micEnabled ? '禁用' : '启用';
-        bMic.className = assistState.micEnabled ? 'btn danger' : 'btn soft';
-        if ($('rowMic')) {
-          $('rowMic').querySelector('.actTitle').textContent = assistState.micEnabled ? '禁用麦克风' : '启用麦克风';
-          $('rowMic').querySelector('.actSub').textContent = assistState.micEnabled ? '临时关闭麦克风拾音（重启后自动恢复）' : '当前已静音，点击恢复语音唤醒';
-        }
-        if (d.asrMaxDuration) asrMaxIn.value = String(d.asrMaxDuration);
-        var stText = assistState.dormant ? '休眠中'
-          : (!assistState.micEnabled ? '麦克风已禁用（仅临时）' : '正常聆听');
-        assistNote.textContent = '当前状态：' + stText + ' · 识别上限 ' + (d.asrMaxDuration || 25) + ' 秒';
-        assistNote.className = 'hint eff' + ((assistState.dormant || !assistState.micEnabled) ? ' warn' : '');
+        applyAssistantState(d);
       });
     }
     loadAssistantState();
+    assistRefreshFn = function () {
+      if (bMic.disabled || bDormant.disabled || bWakeNow.disabled) return;
+      loadAssistantState();
+    };
+    assistPollTimer = setInterval(function () {
+      if (document.hidden || !ws || ws.readyState !== 1) return;
+      if (!$('sub') || $('sub').style.display === 'none') { stopAssistantPoll(); return; }
+      if (!document.body.contains(assistNote)) { stopAssistantPoll(); return; }
+      if (bMic.disabled || bDormant.disabled || bWakeNow.disabled) return;
+      loadAssistantState();
+    }, 2000);
 
     bAsrMax.onclick = function () {
       var n = parseInt(asrMaxIn.value, 10);
@@ -5359,6 +5389,7 @@
       send('voice.dormant.toggle', { on: want }, function (ok, d, err) {
         bDormant.disabled = false;
         if (ok && d) {
+          assistReqSeq++;
           assistState.dormant = !!d.dormant;
           toast(assistState.dormant ? '已下发进入休眠' : '已下发退出休眠');
           setTimeout(loadAssistantState, 600);
@@ -5375,6 +5406,8 @@
       send('voice.mic.set', { enabled: wantMic }, function (ok, d, err) {
         bMic.disabled = false;
         if (!ok) { toast('操作失败：' + errText(err, 'voice.mic.set')); return; }
+        assistReqSeq++;
+        if (d && typeof d.micEnabled === 'boolean') applyAssistantState(d);
         toast(wantMic ? '麦克风已启用' : '麦克风已禁用');
         loadAssistantState();
       });
@@ -6617,10 +6650,21 @@
       }
     }, 1000);
     document.addEventListener('visibilitychange', function () {
-      if (!document.hidden && ws && ws.readyState === 1 && curTab === 'music') {
-        syncPlayerExtras();
-        refreshPlay();
-        refreshSleepBadge();
+      if (!document.hidden && ws && ws.readyState === 1) {
+        if (curTab === 'music') {
+          syncPlayerExtras();
+          refreshPlay();
+          refreshSleepBadge();
+        }
+        if (assistRefreshFn && $('sub') && $('sub').style.display !== 'none') {
+          assistRefreshFn();
+        }
+      }
+    });
+    window.addEventListener('focus', function () {
+      if (!document.hidden && ws && ws.readyState === 1 && assistRefreshFn
+          && $('sub') && $('sub').style.display !== 'none') {
+        assistRefreshFn();
       }
     });
   }
