@@ -285,12 +285,19 @@ public final class VoiceAgent {
                 J.put(d, "saved", cfgStr("voice.wakeupWord", ""));
 
                 // ① 优先用总线抓到的（最可靠：那是引擎自己报的）
+                String saved = cfgStr("voice.wakeupWord", "").trim();
+                java.util.List<String> allWords = readFactoryWakeWords();
                 String actual = lastWakeWord;
                 String src = "bus";
-                // ② 总线还没有 → 问原厂（getEffectWakeupword 读 effectiveWakeupword）
+                // ② 总线还没有 → 问原厂（优先 getActuallyMainWakeupWord，避免免唤醒词混入）
                 if (actual.length() == 0) {
-                    String w = readFactoryWakeWord();
-                    if (w.length() > 0) { actual = w; src = "device"; }
+                    if (!allWords.isEmpty()) {
+                        actual = pickWordPreferred(allWords, saved);
+                        src = "device";
+                    } else {
+                        String w = readWakeupSp();
+                        if (w.length() > 0) { actual = w; src = "device"; }
+                    }
                 }
                 /* ③ 还是读不到 → 回退到**原厂默认唤醒词**。
                  *
@@ -307,6 +314,9 @@ public final class VoiceAgent {
                     src = "factoryDefault";
                 }
                 J.put(d, "actual", actual);
+                if (!allWords.isEmpty()) {
+                    J.put(d, "allWords", new org.json.JSONArray(allWords));
+                }
                 J.put(d, "source", src);
                 J.put(d, "readable", Boolean.valueOf(!"factoryDefault".equals(src)));
                 J.put(d, "isDefault", Boolean.valueOf("factoryDefault".equals(src)));
@@ -336,19 +346,57 @@ public final class VoiceAgent {
                 String err = ConfigAgent.setAll(vals);
                 if (err != null) return J.err("", err, "保存唤醒词失败");
 
-                // 尝试让原厂重建拾音状态（不成功也不算失败：配置已存下）
+                // 尝试让原厂更新唤醒词并重建拾音状态（CustomApiManager.handleModifyWakeUpWord 读 "wakeUpWord" 键）
                 JSONObject q = J.obj();
                 J.put(q, "m", "handleModifyWakeUpWord");
-                J.put(q, "args", J.put(J.obj(), "word", w));
+                J.put(q, "args", buildModifyWakeUpArgs(w));
                 JSONObject ap = DevProxy.forward("api.call", q);
-                boolean applied = ap != null && ap.optBoolean("ok", false);
+                boolean dispatched = ap != null && ap.optBoolean("ok", false);
+                boolean confirmed = false;
+                java.util.List<String> mainWords = java.util.Collections.emptyList();
+                if (dispatched) {
+                    for (int attempt = 0; attempt < 10; attempt++) {
+                        try { Thread.sleep(300L); } catch (InterruptedException ie) {
+                            Thread.currentThread().interrupt();
+                            break;
+                        }
+                        mainWords = readFactoryWakeWordsByMethod("getActuallyMainWakeupWord");
+                        if (mainWords.isEmpty()) mainWords = readFactoryWakeWordsByMethod("getWakeupWord");
+                        java.util.List<String> effWords = readFactoryWakeWordsByMethod("getEffectWakeupword");
+                        if (mainWords.contains(w) && (effWords.isEmpty() || effWords.contains(w))) {
+                            confirmed = true;
+                            break;
+                        }
+                    }
+                }
+                if (confirmed && !w.equals(lastWakeWord)) {
+                    lastWakeWord = "";
+                    lastWakeAt = 0L;
+                }
+
+                String note;
+                if (confirmed) {
+                    if (mainWords.size() > 1 && mainWords.contains(FACTORY_DEFAULT_WAKEUP)
+                            && !FACTORY_DEFAULT_WAKEUP.equals(w)) {
+                        note = "已下发并经原厂引擎确认生效（原厂默认词「" + FACTORY_DEFAULT_WAKEUP + "」仍会保留）";
+                    } else {
+                        note = "已下发并经原厂引擎确认生效";
+                    }
+                } else if (dispatched) {
+                    note = "已保存到本机并下发指令，但原厂引擎暂未确认新唤醒词生效（请稍后刷新查看或重试）";
+                } else {
+                    note = "已保存到本机配置；原厂引擎未接受（设备侧语音引擎可能未就绪）";
+                }
 
                 JSONObject d = J.obj();
                 J.put(d, "word", w);
-                J.put(d, "applied", applied);
-                J.put(d, "note", applied
-                        ? "已下发到原厂语音引擎"
-                        : "已保存到本机配置；原厂引擎未接受（设备侧语音引擎可能未就绪）");
+                J.put(d, "applied", Boolean.valueOf(confirmed));
+                J.put(d, "dispatched", Boolean.valueOf(dispatched));
+                if (!mainWords.isEmpty()) {
+                    J.put(d, "actual", pickWordPreferred(mainWords, w));
+                    J.put(d, "allWords", new org.json.JSONArray(mainWords));
+                }
+                J.put(d, "note", note);
                 return J.ok("", d);
             }
         });
@@ -1555,58 +1603,93 @@ public final class VoiceAgent {
         return d;
     }
 
+    /** 构造原厂 CustomApiManager.handleModifyWakeUpWord(Map) 所需参数（键名严格为 wakeUpWord） */
+    public static JSONObject buildModifyWakeUpArgs(String word) {
+        return J.put(J.obj(), "wakeUpWord", word == null ? "" : word.trim());
+    }
+
     /**
-     * 读原厂当前生效的主唤醒词。
+     * 读原厂当前生效的主唤醒词列表。
      *
      * ★ 为什么不能把 getEffectWakeupword 放第一：
      *   播放音乐期间，PlaybackWakeupSync/原厂会把「继续播放」「暂停播放」「上一首」等
      *   免唤醒词一并写入 effectiveWakeupword（SharedPreferences 无序 StringSet）；
      *   若先读它再取首元素，哈希迭代经常把「继续播放」排在第一位，导致 UI 误显示为
      *   当前生效唤醒词。因此优先读 getActuallyMainWakeupWord / getWakeupWord，
-     *   且 pickWord 会过滤掉播放期免唤醒控制词。
+     *   且 collectWords 会过滤掉播放期免唤醒控制词。
      */
-    private static String readFactoryWakeWord() {
+    private static java.util.List<String> readFactoryWakeWords() {
         String[] ms = {"getActuallyMainWakeupWord", "getWakeupWord", "getEffectWakeupword"};
         for (int i = 0; i < ms.length; i++) {
-            JSONObject q = J.obj();
-            J.put(q, "m", ms[i]);
-            JSONObject r = DevProxy.forward("dev.prefs", q);
-            if (r == null || !r.optBoolean("ok", false)) continue;
-            JSONObject data = r.optJSONObject("data");
-            if (data == null) continue;
-            Object ret = data.opt("ret");
-            String w = pickWord(ret);
-            if (w.length() > 0) return w;
+            java.util.List<String> ws = readFactoryWakeWordsByMethod(ms[i]);
+            if (!ws.isEmpty()) return ws;
         }
-        return readWakeupSp();
+        return java.util.Collections.emptyList();
     }
 
-    /** 原厂返回可能是 String / List / JSONArray，统一挖出第一个有效主唤醒词（跳过播放免唤醒词） */
-    public static String pickWord(Object ret) {
-        if (ret == null || ret == JSONObject.NULL) return "";
+    private static java.util.List<String> readFactoryWakeWordsByMethod(String method) {
+        JSONObject q = J.obj();
+        J.put(q, "m", method);
+        JSONObject r = DevProxy.forward("dev.prefs", q);
+        if (r == null || !r.optBoolean("ok", false)) return java.util.Collections.emptyList();
+        JSONObject data = r.optJSONObject("data");
+        if (data == null) return java.util.Collections.emptyList();
+        return collectWords(data.opt("ret"));
+    }
+
+    /** 原厂返回可能是 String / List / JSONArray，提取全部有效主唤醒词（保序去重，跳过播放免唤醒词） */
+    public static java.util.List<String> collectWords(Object ret) {
+        java.util.LinkedHashSet<String> out = new java.util.LinkedHashSet<String>();
+        if (ret == null || ret == JSONObject.NULL) return java.util.Collections.emptyList();
         if (ret instanceof String) {
             String w = clean((String) ret);
-            return isPlaybackWakeFreeWord(w) ? "" : w;
-        }
-        if (ret instanceof org.json.JSONArray) {
+            if (w.length() > 0 && !isPlaybackWakeFreeWord(w)) out.add(w);
+        } else if (ret instanceof org.json.JSONArray) {
             org.json.JSONArray a = (org.json.JSONArray) ret;
             for (int i = 0; i < a.length(); i++) {
                 String w = clean(a.optString(i, ""));
-                if (w.length() > 0 && !isPlaybackWakeFreeWord(w)) return w;
+                if (w.length() > 0 && !isPlaybackWakeFreeWord(w)) out.add(w);
             }
-            return "";
-        }
-        if (ret instanceof java.util.List) {
+        } else if (ret instanceof java.util.List) {
             java.util.List<?> l = (java.util.List<?>) ret;
             for (int i = 0; i < l.size(); i++) {
                 Object o = l.get(i);
                 String w = clean(o == null ? "" : String.valueOf(o));
-                if (w.length() > 0 && !isPlaybackWakeFreeWord(w)) return w;
+                if (w.length() > 0 && !isPlaybackWakeFreeWord(w)) out.add(w);
             }
-            return "";
+        } else {
+            String w = clean(String.valueOf(ret));
+            if (w.length() > 0 && !isPlaybackWakeFreeWord(w)) out.add(w);
         }
-        String w = clean(String.valueOf(ret));
-        return isPlaybackWakeFreeWord(w) ? "" : w;
+        return new java.util.ArrayList<String>(out);
+    }
+
+    /** 原厂返回可能是 String / List / JSONArray，统一挖出第一个有效主唤醒词（跳过播放免唤醒词） */
+    public static String pickWord(Object ret) {
+        java.util.List<String> ws = collectWords(ret);
+        return ws.isEmpty() ? "" : ws.get(0);
+    }
+
+    /**
+     * 从原厂主唤醒词列表中选择展示用的"当前实际生效"词：
+     *   因 UserPerferenceUtil.getMainWakeupWord() 返回 HashSet（无序）且恒合并出厂默认词，
+     *   列表常同时含 ["小讯小讯", "自定义词"]。
+     *   ① saved 非空且确实在列表中 → 返回 saved（准确反映自定义词已生效）
+     *   ② 否则优先返回非出厂默认的自定义词
+     *   ③ 否则返回首元素（若 saved 不在列表里，诚实返回原厂实际词以触发不一致提示）
+     */
+    public static String pickWordPreferred(Object ret, String preferred) {
+        java.util.List<String> ws = collectWords(ret);
+        if (ws.isEmpty()) return "";
+        String p = preferred == null ? "" : preferred.trim();
+        if (p.length() > 0 && ws.contains(p)) return p;
+        for (int i = 0; i < ws.size(); i++) {
+            String w = ws.get(i);
+            if (!FACTORY_DEFAULT_WAKEUP.equals(w) && !"交接手续".equals(w)) {
+                return w;
+            }
+        }
+        return ws.get(0);
     }
 
     /** 退路：直接读原厂 wakeupkeys SP（挖不到返回空串） */

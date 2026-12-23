@@ -1590,6 +1590,21 @@ public final class HubTestMain {
                             "[\"继续播放\",\"暂停播放\",\"小讯小讯\",\"停止播放\"]");
                     check("VoiceAgent.pickWord 跳过免唤醒词直接取出主唤醒词",
                             "小讯小讯".equals(com.r1.hub.ops.VoiceAgent.pickWord(mixedWake)));
+                    // 验证原厂 handleModifyWakeUpWord 参数键名与多唤醒词首选逻辑
+                    org.json.JSONObject mwArgs = com.r1.hub.ops.VoiceAgent.buildModifyWakeUpArgs(" 小柒小柒 ");
+                    check("VoiceAgent.buildModifyWakeUpArgs 使用 wakeUpWord 键并去空白",
+                            "小柒小柒".equals(mwArgs.optString("wakeUpWord")) && !mwArgs.has("word"));
+                    org.json.JSONArray dualWake = new org.json.JSONArray("[\"小讯小讯\",\"小柒小柒\"]");
+                    check("VoiceAgent.pickWordPreferred 命中已保存自定义词",
+                            "小柒小柒".equals(com.r1.hub.ops.VoiceAgent.pickWordPreferred(dualWake, "小柒小柒")));
+                    check("VoiceAgent.pickWordPreferred 空 saved 时优先自定义词",
+                            "小柒小柒".equals(com.r1.hub.ops.VoiceAgent.pickWordPreferred(dualWake, "")));
+                    org.json.JSONArray onlyDefault = new org.json.JSONArray("[\"小讯小讯\"]");
+                    check("VoiceAgent.pickWordPreferred 未生效时诚实返回默认词",
+                            "小讯小讯".equals(com.r1.hub.ops.VoiceAgent.pickWordPreferred(onlyDefault, "小柒小柒")));
+                    check("VoiceAgent.collectWords 过滤免唤醒词并去重",
+                            com.r1.hub.ops.VoiceAgent.collectWords(
+                                    new org.json.JSONArray("[\"继续播放\",\"小讯小讯\",\"小柒小柒\",\"小讯小讯\"]")).size() == 2);
 
                     // 验证 ai.backupEnabled 同步到 WebConfig + gateway.set doubao 默认链 + fav.play/book.play 播放器不可用返回错误
                     sendText(out, "{\"id\":\"bk_on\",\"op\":\"cfg.set\",\"args\":{\"values\":{\"ai.backupEnabled\":true,\"ai.backupModel\":\"Qwen/Qwen3-8B\",\"ai.backupBaseUrl\":\"\"}}}");

@@ -5228,7 +5228,11 @@
             + '（原厂出厂默认，从未修改过；要换就改上面的输入框再点「修改唤醒词」）';
           wakeEff.className = 'hint eff';
         } else {
-          wakeEff.textContent = '当前实际生效：' + actual + '（来源：' + srcTxt + '）'
+          var extras = Array.isArray(d.allWords)
+            ? d.allWords.filter(function (x) { return x && x !== actual; })
+            : [];
+          var extraTxt = extras.length ? '，同时保留：' + extras.join(' / ') : '';
+          wakeEff.textContent = '当前实际生效：' + actual + '（来源：' + srcTxt + extraTxt + '）'
             + (mis ? '，与输入框里的「' + saved + '」不一致，保存后才会切换' : '');
           wakeEff.className = 'hint eff' + (mis ? ' warn' : '');
         }
@@ -5260,7 +5264,8 @@
       if (w.length < 4 || w.length > 6) { toast('唤醒词需 4-6 个字'); return; }
       send('voice.wakeup.set', { word: w }, function (ok, d, err) {
         if (!ok) { toast('修改失败：' + ((d && d.msg) || errText(err, 'voice.wakeup.set'))); return; }
-        toast(d && d.applied ? '唤醒词已修改' : '已保存（引擎未接受，见提示）');
+        CFG['voice.wakeupWord'] = w;
+        toast((d && d.note) || (d && d.applied ? '唤醒词已修改' : '已保存（引擎未接受，见提示）'));
         loadWake();
       });
     };
