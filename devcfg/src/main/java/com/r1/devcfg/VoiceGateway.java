@@ -82,7 +82,12 @@ final class VoiceGateway {
     private static final Object LOCAL_TTS_WAIT_LOCK = new Object();
     private static final AtomicInteger LOCAL_TTS_DONE_SEQ = new AtomicInteger(0);
     private static final Object MP3_WAIT_LOCK = new Object();
-    private static final int SILENT_RMS_THRESHOLD = 45;
+    private static final int SILENT_RMS_THRESHOLD = 3;
+    private static final int SILENT_WINDOW_RMS_THRESHOLD = 8;
+    private static final int SILENT_PEAK_THRESHOLD = 24;
+    private static final int SILENT_WINDOW_SAMPLES = 3200; // 200ms @ 16kHz
+    private static volatile String lastChannelStats = "";
+    private static volatile java.util.concurrent.atomic.AtomicBoolean activeSoftVadAbort = null;
     private static volatile Handler mainHandler;
 
     static void notifyLocalTtsFinished() {
@@ -884,6 +889,7 @@ final class VoiceGateway {
         lightLamp(light, true);
         asrRecordStopMs = monotonicMs();
         disarmWatchdog();
+        abortSoftVad();
         if ("asr_error".equals(reason)) {
             stopAsrSafe(ctx);
         }
@@ -1319,15 +1325,21 @@ final class VoiceGateway {
         }
         int chEst = (pcm != null && mono.length > 0) ? Math.max(1, Math.round((float) pcm.length / (float) mono.length)) : 1;
         int rms = calcPcmRms(mono);
-        L.i("[asr] 采集音频 dur=" + durMs + "ms ch=" + chEst
-                + " mono=" + mono.length + "B rms=" + rms + (streamedMono != null ? " (live)" : ""));
+        int maxWinRms = calcMaxWindowRms(mono, SILENT_WINDOW_SAMPLES);
+        int peak = calcPeakAbs(mono);
+        String chInfo = (streamedMono != null || pcm == null || chEst <= 1) ? "" : (" " + lastChannelStats);
+        L.i("[asr] 采集音频 dur=" + durMs + "ms raw=" + (pcm == null ? 0 : pcm.length) + "B ch=" + chEst
+                + " mono=" + mono.length + "B rms=" + rms + " winRms=" + maxWinRms + " peak=" + peak
+                + chInfo + (streamedMono != null ? " (live)" : ""));
 
         String[] statusOut = new String[]{""};
         String text = streamedText;
         if (text.isEmpty()) {
-            if (startIdx == 0 && rms < SILENT_RMS_THRESHOLD) {
-                // 极低能量纯静音剪枝：跳过主备 ASR 全链空转超时
-                L.i("[asr] 纯静音能量剪枝 rms=" + rms + " (<" + SILENT_RMS_THRESHOLD + ")");
+            if (startIdx == 0 && isSilentPcm(rms, maxWinRms, peak)) {
+                // 仅剪枝真正死静/底噪文件，避免误杀 R1 低增益轻声语音（实测 peak=64/winRms=15 云端仍可 0.99 识别）
+                L.i("[asr] 纯静音能量剪枝 rms=" + rms + "(<" + SILENT_RMS_THRESHOLD
+                        + ") winRms=" + maxWinRms + "(<" + SILENT_WINDOW_RMS_THRESHOLD
+                        + ") peak=" + peak + "(<" + SILENT_PEAK_THRESHOLD + ")");
                 statusOut[0] = "no_speech";
             } else {
                 byte[] wav = wavBytes(mono, SAMPLE_RATE);
@@ -4342,7 +4354,14 @@ final class VoiceGateway {
         }
     }
 
+    private static void abortSoftVad() {
+        AtomicBoolean ab = activeSoftVadAbort;
+        activeSoftVadAbort = null;
+        if (ab != null) ab.set(true);
+    }
+
     private static void abortLiveAsrSessions() {
+        abortSoftVad();
         DoubaoClient.StreamingSession ds = activeDoubaoAsr;
         activeDoubaoAsr = null;
         if (ds != null) ds.abort();
@@ -4417,15 +4436,53 @@ final class VoiceGateway {
         }, delayMs);
     }
 
-    private static void enterAsrSafe(Object ctx) {
+    private static void enterAsrSafe(final Object ctx) {
         if (ctx == null) return;
         try {
             if (asrRecordStartMs <= 0L) {
                 asrRecordStartMs = monotonicMs();
             }
+            abortSoftVad();
+            final File recordDir = new File(Environment.getExternalStorageDirectory(), "unisound/record/asr");
+            final Map<String, Long> preSnap = LivePcmTailer.snapshotPcmFiles(recordDir);
+            final long startWallMs = System.currentTimeMillis();
+            final int myGen = SPEECH_GEN.get();
             Method m = ctx.getClass().getMethod("enterASR");
             m.setAccessible(true);
             m.invoke(ctx);
+            if (isActive(DevCfg.appContextRef())) {
+                final int backSil = clampAsrBackSilMs(asrBackSilMs);
+                activeSoftVadAbort = SoftVadWatcher.start(recordDir, preSnap, startWallMs, backSil,
+                        new SoftVadWatcher.StopCallback() {
+                            @Override
+                            public void onSpeechEnd(int noiseFloor, int maxFrameRms, long speechMs, long silenceMs) {
+                                if (SPEECH_GEN.get() != myGen || sessionStartMs == 0L || SESSION_BUSY.get()) {
+                                    return;
+                                }
+                                L.i("[vad] 软VAD句尾判停 floor=" + noiseFloor + " maxRms=" + maxFrameRms
+                                        + " speech=" + speechMs + "ms sil=" + silenceMs + "ms (th=" + backSil + "ms)");
+                                postMain(new Runnable() {
+                                    @Override
+                                    public void run() {
+                                        if (SPEECH_GEN.get() != myGen || sessionStartMs == 0L || SESSION_BUSY.get()) {
+                                            return;
+                                        }
+                                        stopAsrSafe(ctx);
+                                        // 若原厂未及时回调 onASREventRecordingStop，350ms 后兜底收尾
+                                        postMain(new Runnable() {
+                                            @Override
+                                            public void run() {
+                                                if (SPEECH_GEN.get() == myGen && sessionStartMs != 0L && !SESSION_BUSY.get()) {
+                                                    onAsrSessionEnd(ctx, resolveLight(lastLight, ctx),
+                                                            DevCfg.appContextRef(), "soft_vad");
+                                                }
+                                            }
+                                        }, 350L);
+                                    }
+                                }, 0L);
+                            }
+                        });
+            }
         } catch (Throwable t) {
             L.w("[gw] enterASR 失败: " + t.getMessage());
         }
@@ -4597,7 +4654,8 @@ final class VoiceGateway {
         if (eb != null && eb.ready()) {
             eb.applyAsrMaxDuration(asrMaxDurationSec);
             eb.applyAsrBackSilMs(asrBackSilMs);
-            L.i("[gw] 已下发 ASR 时长参数: max=" + asrMaxDurationSec + "s backSil=" + asrBackSilMs + "ms");
+            L.i("[gw] 已下发 ASR 时长参数: max=" + asrMaxDurationSec + "s frontSil="
+                    + EngineBridge.calcFrontSilTimeoutMs(asrMaxDurationSec) + "ms backSil=" + asrBackSilMs + "ms");
         }
     }
 
@@ -4742,27 +4800,52 @@ final class VoiceGateway {
     private static byte[] extractBestChannel(byte[] pcm, int channels) {
         int frameBytes = channels * 2;
         int frames = pcm.length / frameBytes;
-        if (frames <= 0) return pcm;
+        if (frames <= 0) {
+            lastChannelStats = "";
+            return pcm;
+        }
         int bestCh = 0;
-        int bestRms = -1;
+        int bestWinRms = -1;
+        int bestGlobalRms = -1;
+        StringBuilder sb = new StringBuilder();
+        int winFrames = Math.min(frames, SILENT_WINDOW_SAMPLES);
+        int innerStep = winFrames > 400 ? 4 : 1;
         for (int ch = 0; ch < channels; ch++) {
-            double sumSq = 0.0;
-            int step = Math.max(1, frames / 2000);
-            int count = 0;
-            for (int i = 0; i < frames; i += step) {
-                int idx = i * frameBytes + ch * 2;
-                int lo = pcm[idx] & 0xFF;
-                int hi = pcm[idx + 1];
-                short s = (short) ((hi << 8) | lo);
-                sumSq += (double) s * (double) s;
-                count++;
+            double totalSumSq = 0.0;
+            int totalCount = 0;
+            int chMaxWinRms = 0;
+            for (int start = 0; start < frames; start += winFrames) {
+                int end = Math.min(frames, start + winFrames);
+                int len = end - start;
+                if (len < 160 && start > 0) break;
+                double wSumSq = 0.0;
+                int wCount = 0;
+                for (int i = start; i < end; i += innerStep) {
+                    int idx = i * frameBytes + ch * 2;
+                    int lo = pcm[idx] & 0xFF;
+                    int hi = pcm[idx + 1];
+                    short s = (short) ((hi << 8) | lo);
+                    double sq = (double) s * (double) s;
+                    wSumSq += sq;
+                    wCount++;
+                    totalSumSq += sq;
+                    totalCount++;
+                }
+                if (wCount > 0) {
+                    int wRms = (int) Math.sqrt(wSumSq / wCount);
+                    if (wRms > chMaxWinRms) chMaxWinRms = wRms;
+                }
             }
-            int rms = count > 0 ? (int) Math.sqrt(sumSq / count) : 0;
-            if (rms > bestRms) {
-                bestRms = rms;
+            int globalRms = totalCount > 0 ? (int) Math.sqrt(totalSumSq / totalCount) : 0;
+            if (sb.length() > 0) sb.append(',');
+            sb.append("c").append(ch).append('=').append(globalRms).append('/').append(chMaxWinRms);
+            if (chMaxWinRms > bestWinRms || (chMaxWinRms == bestWinRms && globalRms > bestGlobalRms)) {
+                bestWinRms = chMaxWinRms;
+                bestGlobalRms = globalRms;
                 bestCh = ch;
             }
         }
+        lastChannelStats = "bestCh=" + bestCh + " chRms=[" + sb + "]";
         byte[] out = new byte[frames * 2];
         for (int i = 0; i < frames; i++) {
             int src = i * frameBytes + bestCh * 2;
@@ -4770,6 +4853,16 @@ final class VoiceGateway {
             out[i * 2 + 1] = pcm[src + 1];
         }
         return out;
+    }
+
+    static boolean isSilentPcm(int globalRms, int maxWinRms) {
+        return globalRms < SILENT_RMS_THRESHOLD && maxWinRms < SILENT_WINDOW_RMS_THRESHOLD;
+    }
+
+    static boolean isSilentPcm(int globalRms, int maxWinRms, int peak) {
+        return globalRms < SILENT_RMS_THRESHOLD
+                && maxWinRms < SILENT_WINDOW_RMS_THRESHOLD
+                && peak < SILENT_PEAK_THRESHOLD;
     }
 
     static int calcPcmRms(byte[] monoPcm) {
@@ -4787,6 +4880,50 @@ final class VoiceGateway {
             count++;
         }
         return count > 0 ? (int) Math.sqrt(sumSq / count) : 0;
+    }
+
+    static int calcMaxWindowRms(byte[] monoPcm, int windowSamples) {
+        if (monoPcm == null || monoPcm.length < 2) return 0;
+        int samples = monoPcm.length / 2;
+        int win = windowSamples <= 0 ? SILENT_WINDOW_SAMPLES : windowSamples;
+        if (win > samples) win = samples;
+        int step = win > 400 ? 4 : 1;
+        int maxRms = 0;
+        for (int start = 0; start < samples; start += win) {
+            int end = Math.min(samples, start + win);
+            if (end - start < 160 && start > 0) break;
+            double sumSq = 0.0;
+            int count = 0;
+            for (int i = start; i < end; i += step) {
+                int idx = i * 2;
+                int lo = monoPcm[idx] & 0xFF;
+                int hi = monoPcm[idx + 1];
+                short s = (short) ((hi << 8) | lo);
+                sumSq += (double) s * (double) s;
+                count++;
+            }
+            if (count > 0) {
+                int rms = (int) Math.sqrt(sumSq / count);
+                if (rms > maxRms) maxRms = rms;
+            }
+        }
+        return maxRms;
+    }
+
+    static int calcPeakAbs(byte[] monoPcm) {
+        if (monoPcm == null || monoPcm.length < 2) return 0;
+        int samples = monoPcm.length / 2;
+        int step = samples > 8000 ? 2 : 1;
+        int peak = 0;
+        for (int i = 0; i < samples; i += step) {
+            int idx = i * 2;
+            int lo = monoPcm[idx] & 0xFF;
+            int hi = monoPcm[idx + 1];
+            short s = (short) ((hi << 8) | lo);
+            int a = s == Short.MIN_VALUE ? 32768 : Math.abs((int) s);
+            if (a > peak) peak = a;
+        }
+        return peak;
     }
 
     /** 4 通道 16-bit 交织 PCM → 取第 0 通道单声道（1/4 长度 -> 2 字节采样） */

@@ -671,10 +671,21 @@ final class EngineBridge {
         }
     }
 
+    /**
+     * 计算开口前静音等待超时（ASR_VAD_TIMEOUT_FRONTSIL）：
+     * 绝不能直接等同于 asrMaxDuration（25~30s），否则无人说话或轻声误唤醒时
+     * 会一直僵在拾音状态直到看门狗超时。这里钳位在 6s 以内，既留足开口时间又不挂死。
+     */
+    static int calcFrontSilTimeoutMs(int maxSec) {
+        int s = maxSec < 1 ? 1 : (maxSec > 30 ? 30 : maxSec);
+        return Math.min(s, 5) * 1000;
+    }
+
     boolean applyAsrMaxDuration(int sec) {
         Object eng = engine;
         if (eng == null) return false;
         int s = sec < 1 ? 1 : (sec > 30 ? 30 : sec);
+        int frontSilMs = calcFrontSilTimeoutMs(s);
         boolean any = false;
         try {
             Object cfg = Ref.call(eng, "config");
@@ -683,7 +694,7 @@ final class EngineBridge {
                 Method setOpt = cfg.getClass().getMethod("setOption", optCls, Object.class);
                 try {
                     Object k1 = optCls.getField("ASR_VAD_TIMEOUT_FRONTSIL").get(null);
-                    setOpt.invoke(cfg, k1, Integer.valueOf(s * 1000));
+                    setOpt.invoke(cfg, k1, Integer.valueOf(frontSilMs));
                     any = true;
                 } catch (Throwable ignore) { }
                 try {
@@ -696,6 +707,7 @@ final class EngineBridge {
         try {
             Class<?> prefCls = Class.forName("com.unisound.vui.common.config.ANTConfigPreference");
             prefCls.getField("asrMaxDuration").setInt(null, s * 1000);
+            try { prefCls.getField("asrVadTimeoutFrontSil").setInt(null, frontSilMs); } catch (Throwable ignore) { }
             any = true;
         } catch (Throwable ignore) { }
         return any;

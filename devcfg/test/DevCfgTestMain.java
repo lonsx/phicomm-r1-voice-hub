@@ -330,6 +330,56 @@ public final class DevCfgTestMain {
         byte[] norm4ch = VoiceGateway.normalizeMonoPcm(pcm4ch, 1000L);
         eq("normalizeMonoPcm 4ch(128KB/s) 抽取单声道长度=32000", 32000, norm4ch.length);
         eq("normalizeMonoPcm 4ch 自动选中 Ch2", 0x10, norm4ch[1] & 0xFF);
+
+        // 2ch: Ch0 恒定底噪 30, Ch1 仅 0.75s 有幅度 120 语音 -> 峰值窗口应选中 Ch1
+        byte[] pcm2chBurst = new byte[192000]; // 3s @ 16kHz 2ch
+        for (int f = 0; f < 48000; f++) {
+            int b0 = f * 4;
+            pcm2chBurst[b0] = 30;
+            pcm2chBurst[b0 + 1] = 0;
+            if (f >= 8000 && f < 20000) {
+                pcm2chBurst[b0 + 2] = 120;
+                pcm2chBurst[b0 + 3] = 0;
+            }
+        }
+        byte[] norm2chBurst = VoiceGateway.normalizeMonoPcm(pcm2chBurst, 3000L);
+        eq("normalizeMonoPcm 2ch 短语音胜过恒定底噪", 120, norm2chBurst[10000 * 2] & 0xFF);
+
+        // 6s 长窗口中仅含 0.75s 轻声语音(幅度 35): 全局 RMS 被稀释，但 200ms 窗口 RMS 仍能保留 -> 不可误判纯静音
+        byte[] mono6s = new byte[192000];
+        for (int s = 6400; s < 18400; s++) {
+            mono6s[s * 2] = 35;
+            mono6s[s * 2 + 1] = 0;
+        }
+        int gRms = VoiceGateway.calcPcmRms(mono6s);
+        int wRms = VoiceGateway.calcMaxWindowRms(mono6s, 3200);
+        eq("6s 短语音全局 RMS 低能量", true, gRms < 20);
+        eq("6s 短语音窗口 RMS 保留峰值 35", 35, wRms);
+        eq("6s 短语音不被误判纯静音", false, VoiceGateway.isSilentPcm(gRms, wRms));
+        eq("R1 轻声语音(4/15/64)不被剪枝", false, VoiceGateway.isSilentPcm(4, 15, 64));
+        eq("R1 纯死静底噪(1/3/10)仍被剪枝", true, VoiceGateway.isSilentPcm(1, 3, 10));
+
+        // SoftVadWatcher 状态机测试：模拟 R1 真实轻声电平（底噪 2，说话 15~27 持续 750ms，后静音 800ms）
+        SoftVadWatcher.VadState vad = new SoftVadWatcher.VadState(800L);
+        boolean fired = false;
+        for (int i = 0; i < 6; i++) fired |= vad.feedFrame(2, 50); // 300ms 校准 + 静音
+        eq("SoftVAD 校准静音不误触发", false, fired);
+        for (int i = 0; i < 15; i++) fired |= vad.feedFrame(i % 2 == 0 ? 15 : 27, 50); // 750ms 轻声说话
+        eq("SoftVAD 识别轻声起音", true, vad.isSpeaking());
+        eq("SoftVAD 说话中不误判停", false, fired);
+        int silFramesToFire = 0;
+        for (int i = 1; i <= 20; i++) {
+            if (vad.feedFrame(2, 50)) { silFramesToFire = i; break; }
+        }
+        eq("SoftVAD 说完 800ms 精准判停", 16, silFramesToFire);
+
+        // SoftVadWatcher 抗单帧爆音测试
+        SoftVadWatcher.VadState vadNoise = new SoftVadWatcher.VadState(800L);
+        boolean noiseFired = false;
+        for (int i = 0; i < 6; i++) noiseFired |= vadNoise.feedFrame(2, 50);
+        noiseFired |= vadNoise.feedFrame(40, 50); // 单帧 50ms 杂音
+        for (int i = 0; i < 40; i++) noiseFired |= vadNoise.feedFrame(3, 50);
+        eq("SoftVAD 单帧杂音不误触发", false, noiseFired);
     }
 
     private static void checkIntentRouter() {
@@ -1181,6 +1231,9 @@ public final class DevCfgTestMain {
         eq("clampAsrBackSilMs 下限钳位 400", 400, VoiceGateway.clampAsrBackSilMs(100));
         eq("clampAsrBackSilMs 正常值 1500", 1500, VoiceGateway.clampAsrBackSilMs(1500));
         eq("clampAsrBackSilMs 上限钳位 5000", 5000, VoiceGateway.clampAsrBackSilMs(9000));
+        eq("calcFrontSilTimeoutMs 25s 钳位为 5000ms", 5000, EngineBridge.calcFrontSilTimeoutMs(25));
+        eq("calcFrontSilTimeoutMs 3s 保留 3000ms", 3000, EngineBridge.calcFrontSilTimeoutMs(3));
+        eq("calcFrontSilTimeoutMs 30s 钳位为 5000ms", 5000, EngineBridge.calcFrontSilTimeoutMs(30));
 
         IntentRouter.Decision alVol = IntentRouter.decide("闹钟音量调到75", false, false);
         eq("闹钟音量调到75 -> cfg.set alarm.volume=75", "HUB_OP:cfg.set:alarm.volume:75",
