@@ -60,7 +60,9 @@ final class VoiceGateway {
     private static final int MIN_PCM_BYTES = 8000;
     private static final int MAX_PCM_BYTES = 50 * 1024 * 1024;
     private static final int DEFAULT_ASR_MAX_SEC = 25;
+    private static final int DEFAULT_ASR_BACK_SIL_MS = 800;
     private static volatile int asrMaxDurationSec = DEFAULT_ASR_MAX_SEC;
+    private static volatile int asrBackSilMs = DEFAULT_ASR_BACK_SIL_MS;
 
     static {
         try {
@@ -291,6 +293,7 @@ final class VoiceGateway {
             xfVoice = nz(spStr(sp, "xf_voice", ""));
             chatRounds = spInt(sp, "chat_rounds", 5);
             asrMaxDurationSec = clampAsrSec(spInt(sp, "asr_max_sec", DEFAULT_ASR_MAX_SEC));
+            asrBackSilMs = clampAsrBackSilMs(spInt(sp, "asr_back_sil_ms", DEFAULT_ASR_BACK_SIL_MS));
             muteBootSound = spBool(sp, "mute_boot_sound", false);
             nightLightEnabled = spBool(sp, "night_light_enabled", false);
             AlarmBridge.setAlarmVolume(spInt(sp, "alarm_volume", 60));
@@ -523,6 +526,21 @@ final class VoiceGateway {
             EngineBridge eb = DevCfg.engineBridge();
             if (eb != null && eb.ready()) {
                 eb.applyAsrMaxDuration(asrMaxDurationSec);
+            }
+            touched = true;
+        }
+        if (values.has("asr_back_sil_ms")) {
+            try { asrBackSilMs = clampAsrBackSilMs(Integer.parseInt(String.valueOf(values.opt("asr_back_sil_ms")).trim())); }
+            catch (Throwable ignore) { }
+            if (ed != null) {
+                try {
+                    ed.getClass().getMethod("putInt", String.class, int.class)
+                            .invoke(ed, "asr_back_sil_ms", Integer.valueOf(asrBackSilMs));
+                } catch (Throwable ignore) { }
+            }
+            EngineBridge eb = DevCfg.engineBridge();
+            if (eb != null && eb.ready()) {
+                eb.applyAsrBackSilMs(asrBackSilMs);
             }
             touched = true;
         }
@@ -2167,9 +2185,20 @@ final class VoiceGateway {
         return !chain.isEmpty() && !"local".equals(chain.get(0));
     }
 
+    static boolean isUpdateWakeupWordFeedback(String text) {
+        if (text == null) return false;
+        return text.contains("唤醒词修改成功") || text.contains("唤醒词修改失败");
+    }
+
     static boolean takeOverStockPlayTts(final Object ctx, final Object light, final Object appCtx, final String text) {
         if (text == null || text.trim().isEmpty()) return false;
         if (!shouldTakeOverStockPlayTts(appCtx)) return false;
+        // 自建 TTS 接管后不会触发原厂 onTTSEventPlayingEnd，必须同步清掉 UPDATE_WAKEUPWORD，
+        // 否则之后每次 setWakeupWord（如 PlaybackWakeupSync）都会反复播报「唤醒词修改成功」。
+        if (isUpdateWakeupWordFeedback(text)) {
+            EngineBridge eb = DevCfg.engineBridge();
+            if (eb != null) eb.clearUpdateWakeupWordAttr();
+        }
         L.i("[tts] 自建在线 TTS 接管原厂播报: " + text);
         EXEC.submit(new Runnable() {
             @Override
@@ -2916,6 +2945,7 @@ final class VoiceGateway {
         final LinkedBlockingQueue<AudioChunkTask> audioQueue = new LinkedBlockingQueue<AudioChunkTask>();
         final SseSentenceSplitter splitter = new SseSentenceSplitter();
         final AtomicBoolean streamFailed = new AtomicBoolean(false);
+        final AtomicBoolean earlyLightFired = new AtomicBoolean(false);
         final long chatT0 = monotonicMs();
 
         Thread sseThread = new Thread(new Runnable() {
@@ -2925,7 +2955,7 @@ final class VoiceGateway {
                     boolean ok = false;
                     try {
                         ok = postChatCompletionsStream(baseUrl, apiKey, model, prompt, text, maxTok, temp,
-                                splitter, audioQueue, appCtx, gen);
+                                splitter, audioQueue, appCtx, ctx, light, earlyLightFired, gen);
                     } catch (Throwable t) {
                         streamFailed.set(true);
                         L.w("[gw] AI 流式主模型失败: " + t.getMessage());
@@ -2933,7 +2963,7 @@ final class VoiceGateway {
                     if (!ok && splitter.emittedCount() == 0 && !bkUrl.isEmpty() && SPEECH_GEN.get() == gen) {
                         L.i("[gw] 切换备用 AI 流式模型: " + bkModel);
                         if (postChatCompletionsStream(bkUrl, bkKey, bkModel, prompt, text, maxTok, temp,
-                                splitter, audioQueue, appCtx, gen)) {
+                                splitter, audioQueue, appCtx, ctx, light, earlyLightFired, gen)) {
                             streamFailed.set(false);
                         }
                     }
@@ -3012,13 +3042,17 @@ final class VoiceGateway {
             parsed = new IntentRouter.LlmCommandResult(null, answer);
         }
         if (parsed.command != null) {
-            L.i("[gw] AI 语义指令回流: route=" + parsed.command.route + " action=" + parsed.command.action);
-            IntentRouter.Decision cmd = parsed.command;
-            if (playedAny && cmd.reply != null && !cmd.reply.isEmpty()) {
-                cmd = new IntentRouter.Decision(cmd.route, cmd.action, cmd.query, "", cmd.args, cmd.continueChat);
+            if (earlyLightFired.get() && parsed.command.route == IntentRouter.Route.LIGHT) {
+                L.i("[gw] 灯光指令已在流式首部提前触发，跳过重复执行");
+            } else {
+                L.i("[gw] AI 语义指令回流: route=" + parsed.command.route + " action=" + parsed.command.action);
+                IntentRouter.Decision cmd = parsed.command;
+                if (playedAny && cmd.reply != null && !cmd.reply.isEmpty()) {
+                    cmd = new IntentRouter.Decision(cmd.route, cmd.action, cmd.query, "", cmd.args, cmd.continueChat);
+                }
+                executeDecision(appCtx, ctx, light, cmd);
+                return;
             }
-            executeDecision(appCtx, ctx, light, cmd);
-            return;
         }
 
         if (!playedAny && !parsed.cleanReply.isEmpty() && SPEECH_GEN.get() == gen) {
@@ -3105,11 +3139,31 @@ final class VoiceGateway {
         }
     }
 
+    private static void tryDispatchEarlyLightCommand(
+            final Object appCtx, final Object ctx, final Object light,
+            String userText, String rawSoFar, AtomicBoolean earlyLightFired, int gen) {
+        if (earlyLightFired == null || earlyLightFired.get() || SPEECH_GEN.get() != gen) return;
+        if (rawSoFar == null || rawSoFar.indexOf(']') < 0) return;
+        if (!IntentRouter.allowsLlmDeviceCommand(userText)) return;
+        final IntentRouter.LlmCommandResult lcr = IntentRouter.parseLlmCommand(rawSoFar);
+        if (lcr.command == null || lcr.command.route != IntentRouter.Route.LIGHT) return;
+        if (!earlyLightFired.compareAndSet(false, true)) return;
+        L.i("[gw] 流式首部提前执行灯光指令: action=" + lcr.command.action);
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                dispatchLightDecision(appCtx, ctx, light, lcr.command, false, false);
+            }
+        }, "R1-EarlyLight");
+        t.setDaemon(true);
+        t.start();
+    }
+
     private static boolean postChatCompletionsStream(
             String baseUrl, String apiKey, String model,
             String sysPrompt, String userText, int maxTokens, double temp,
             SseSentenceSplitter splitter, LinkedBlockingQueue<AudioChunkTask> audioQueue,
-            Object appCtx, int gen) throws Exception {
+            Object appCtx, Object ctx, Object light, AtomicBoolean earlyLightFired, int gen) throws Exception {
         String url = baseUrl.endsWith("/chat/completions") ? baseUrl : (baseUrl + "/chat/completions");
         JSONArray msgs = new JSONArray();
         JSONObject sys = new JSONObject();
@@ -3180,6 +3234,8 @@ final class VoiceGateway {
                     if (!delta.isEmpty()) {
                         chunkOut.clear();
                         splitter.appendDelta(delta, chunkOut);
+                        tryDispatchEarlyLightCommand(appCtx, ctx, light, userText,
+                                splitter.fullRawText(), earlyLightFired, gen);
                         for (int i = 0; i < chunkOut.size(); i++) {
                             enqueueSpeechChunk(audioQueue, appCtx, chunkOut.get(i), gen);
                         }
@@ -4531,6 +4587,20 @@ final class VoiceGateway {
         return asrMaxDurationSec;
     }
 
+    static int getAsrBackSilMs() {
+        return asrBackSilMs;
+    }
+
+    static void applyPersistedAsrTimings(Object ctx) {
+        ensurePrefsLoaded(ctx);
+        EngineBridge eb = DevCfg.engineBridge();
+        if (eb != null && eb.ready()) {
+            eb.applyAsrMaxDuration(asrMaxDurationSec);
+            eb.applyAsrBackSilMs(asrBackSilMs);
+            L.i("[gw] 已下发 ASR 时长参数: max=" + asrMaxDurationSec + "s backSil=" + asrBackSilMs + "ms");
+        }
+    }
+
     static synchronized void setAsrMaxDurationSec(Object ctx, int sec) {
         asrMaxDurationSec = clampAsrSec(sec);
         Object sp = prefsOf(ctx);
@@ -4546,10 +4616,31 @@ final class VoiceGateway {
         }
     }
 
+    static synchronized void setAsrBackSilMs(Object ctx, int ms) {
+        asrBackSilMs = clampAsrBackSilMs(ms);
+        Object sp = prefsOf(ctx);
+        if (sp != null) {
+            try {
+                Object ed = sp.getClass().getMethod("edit").invoke(sp);
+                if (ed != null) {
+                    ed.getClass().getMethod("putInt", String.class, int.class)
+                            .invoke(ed, "asr_back_sil_ms", Integer.valueOf(asrBackSilMs));
+                    ed.getClass().getMethod("apply").invoke(ed);
+                }
+            } catch (Throwable ignore) { }
+        }
+    }
+
     private static int clampAsrSec(int sec) {
         if (sec < 1) return 1;
         if (sec > 30) return 30;
         return sec;
+    }
+
+    static int clampAsrBackSilMs(int ms) {
+        if (ms < 400) return 400;
+        if (ms > 5000) return 5000;
+        return ms;
     }
 
     private static synchronized void armWatchdog(final Object ctx) {

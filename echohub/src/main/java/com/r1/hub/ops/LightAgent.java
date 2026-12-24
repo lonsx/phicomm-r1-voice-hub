@@ -57,6 +57,13 @@ public final class LightAgent {
     private static volatile String nightPart = "both"; // both | top | bottom
     private static volatile int nightColor = 0xFF8C1A;
     private static volatile int nightBrightness = 30;
+    private static volatile boolean demoActive = false;
+    private static volatile String demoEffect = "rainbow";
+    private static volatile int demoColor = 0x4C8DFF;
+    private static volatile int demoBrightness = 80;
+    private static Timer demoTimer;
+    private static final java.util.concurrent.atomic.AtomicInteger demoGen =
+            new java.util.concurrent.atomic.AtomicInteger(0);
     private static volatile PlaybackProbe playbackProbe = DEFAULT_PROBE;
 
     private static Timer timer;
@@ -143,9 +150,73 @@ public final class LightAgent {
         }
     }
 
-    /** 当前硬件底部 15 颗灯是否应该由音乐氛围灯驱动（开启纯夜灯时让位给夜灯） */
+    /** 当前硬件底部 15 颗灯是否应该点亮（临时演示优先，否则纯夜灯让位，否则遵循 musicOnly） */
     public static boolean shouldEmitHardwareLight() {
-        return !nightEnabled && powered && !"off".equals(effect) && brightness > 0 && (!musicOnly || playbackActive);
+        return demoActive || (!nightEnabled && powered && !"off".equals(effect) && brightness > 0 && (!musicOnly || playbackActive));
+    }
+
+    private static int activeColor() {
+        return demoActive ? demoColor : color;
+    }
+
+    private static int activeBrightness() {
+        return demoActive ? demoBrightness : brightness;
+    }
+
+    private static void cancelDemo() {
+        demoGen.incrementAndGet();
+        demoActive = false;
+        if (demoTimer != null) {
+            try { demoTimer.cancel(); } catch (Throwable ignore) { }
+            demoTimer = null;
+        }
+    }
+
+    /**
+     * 临时灯光演示（不影响已保存的 musicOnly / light.enabled / light.effect 配置）。
+     * 到时自动恢复进入演示前的真实硬件灯态；若期间有手动调灯操作则立即取消恢复定时器。
+     */
+    public static synchronized boolean demo(String name, String colorHex, int durationMs) {
+        String eff = (name == null || name.trim().isEmpty()) ? "rainbow" : name.trim().toLowerCase();
+        if ("demo".equals(eff) || "on".equals(eff)) eff = "rainbow";
+        int dur = Math.max(1000, Math.min(30000, durationMs <= 0 ? 10000 : durationMs));
+        int useColor = color;
+        if (colorHex != null && !colorHex.trim().isEmpty()) {
+            int parsed = parseColor(colorHex);
+            if (parsed >= 0) useColor = parsed;
+        }
+        int useBri = lastBrightness > 0 ? lastBrightness : 80;
+        if (brightness > useBri) useBri = brightness;
+
+        cancelDemo();
+        if (!hasLed()) {
+            BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_EFFECT, effectCode(eff), null);
+            L.w("LedLight 不存在，临时演示 " + eff + " 仅发总线");
+            return false;
+        }
+
+        final int myGen = demoGen.incrementAndGet();
+        demoEffect = eff;
+        demoColor = useColor;
+        demoBrightness = Math.max(20, Math.min(100, useBri));
+        demoActive = true;
+        syncHardwareState();
+
+        demoTimer = new Timer("hub-light-demo", true);
+        demoTimer.schedule(new TimerTask() {
+            @Override
+            public void run() {
+                synchronized (LightAgent.class) {
+                    if (demoGen.get() != myGen) return;
+                    demoActive = false;
+                    demoTimer = null;
+                    playbackActive = probePlayback();
+                    syncHardwareState();
+                }
+            }
+        }, dur);
+        L.i("临时灯光演示启动: effect=" + eff + " duration=" + dur + "ms");
+        return true;
     }
 
     /** 由 PCtl 播放控制操作主动推送状态提示，零延迟同步灯效 */
@@ -210,6 +281,16 @@ public final class LightAgent {
 
     private static synchronized void syncHardwareState() {
         stopAnimation();
+        if (demoActive) {
+            if (!hasLed()) return;
+            BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
+            if ("mono".equals(demoEffect) || "solid".equals(demoEffect)) {
+                setLedColor(scaledColor(demoColor, demoBrightness));
+            } else {
+                startAnimation(demoEffect);
+            }
+            return;
+        }
         if (nightEnabled) {
             if (hasLed()) {
                 BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
@@ -240,6 +321,7 @@ public final class LightAgent {
     }
 
     public static boolean power(boolean on) {
+        cancelDemo();
         if (!on) {
             stopAnimation();
             boolean led = ledOff();
@@ -274,6 +356,7 @@ public final class LightAgent {
     }
 
     public static boolean setMusicOnly(boolean only) {
+        cancelDemo();
         musicOnly = only;
         persistKey("light.musicOnly", Boolean.valueOf(only));
         playbackActive = probePlayback();
@@ -390,6 +473,10 @@ public final class LightAgent {
      * @return 调用成功返回 true
      */
     private static boolean setLedMaskColor(long mask, int rgb) {
+        return setLedMaskColor(mask, rgb, false);
+    }
+
+    private static boolean setLedMaskColor(long mask, int rgb, boolean quiet) {
         if (!hasLed()) {
             if (!"missing".equals(lastLoggedApi)) {
                 lastLoggedApi = "missing";
@@ -405,7 +492,7 @@ public final class LightAgent {
             try {
                 cachedSetColorNative.invoke(null, Long.valueOf(mask), Integer.valueOf(maskedRgb));
                 resetLedCacheSentinel();
-                logLedWriteOnce("set_color", mask, maskedRgb);
+                if (!quiet) logLedWriteOnce("set_color", mask, maskedRgb);
                 return true;
             } catch (Throwable t2) {
                 L.w("ref:set_color 失败(" + t2.getClass().getSimpleName()
@@ -415,7 +502,7 @@ public final class LightAgent {
         if (cachedSetColorFallback != null) {
             try {
                 cachedSetColorFallback.invoke(null, Long.valueOf(mask), Integer.valueOf(maskedRgb));
-                logLedWriteOnce("setColor", mask, maskedRgb);
+                if (!quiet) logLedWriteOnce("setColor", mask, maskedRgb);
                 return true;
             } catch (Throwable t) {
                 L.w("ref:setColor 失败: " + t.getMessage());
@@ -467,6 +554,7 @@ public final class LightAgent {
      * @return 成功返回 true；effect 不认识或 LED 不可用返回 false
      */
     public static boolean applyEffect(String name, String colorHex) {
+        cancelDemo();
         if (name == null) name = "off";
         name = name.toLowerCase();
         if (colorHex != null && !colorHex.isEmpty()) {
@@ -534,9 +622,15 @@ public final class LightAgent {
     private static void startAnimation(final String name) {
         if (!running.compareAndSet(false, true)) return;
         final int gen = animGen.get();     // 记下本代编号
-        // 速度 1-100 映射到周期 2000ms ~ 200ms
-        int period = 2000 - (Math.min(100, Math.max(1, speed)) * 18);
-        if (period < 200) period = 200;
+        int sp = Math.min(100, Math.max(1, speed));
+        int period;
+        if ("rainbow".equals(name) || "aurora".equals(name) || "marquee".equals(name) || "rotate".equals(name)) {
+            period = Math.max(55, 255 - sp * 2);
+            if (demoActive && period > 90) period = 90;
+        } else {
+            period = Math.max(60, 460 - sp * 4);
+            if (demoActive && period > 120) period = 120;
+        }
 
         timer = new Timer("hub-light", true);
         timer.schedule(new TimerTask() {
@@ -546,31 +640,40 @@ public final class LightAgent {
                 if (animGen.get() != gen) return;   // 已被 stop，丢弃过期帧
                 try {
                     frame++;
+                    boolean quiet = frame > 1;
                     int rawRgb;
+                    int useColor = activeColor();
+                    int useBri = activeBrightness();
                     if ("rainbow".equals(name)) {
-                        int hue = (frame * 6) % 360;
-                        rawRgb = hsv(hue, 255, 255);
-                    } else if ("rotate".equals(name) || "marquee".equals(name)) {
-                        // 流光/跑马灯：逐颗高亮顺时针扫过 15 颗底灯
-                        if ("marquee".equals(name)) {
-                            int pos = frame % 15;
-                            int hue = (frame * 12) % 360;
-                            setLedMaskColor(MASK_ALL, scaledColor(color, Math.max(15, brightness / 4)));
-                            setLedMaskColor(1L << pos, scaledColor(hsv(hue, 255, 255), brightness));
-                            return;
+                        // 真·15 颗七彩环形流光：每颗间隔 24° 铺满 360° 色相环，随帧平滑旋转
+                        int baseHue = (frame * 15) % 360;
+                        for (int i = 0; i < 15; i++) {
+                            int rgb = hsv((baseHue + i * 24) % 360, 255, 255);
+                            setLedMaskColor(1L << i, scaledColor(rgb, useBri), quiet);
                         }
-                        int hue = (frame * 20) % 360;
-                        rawRgb = hsv(hue, 230, 255);
+                        return;
+                    } else if ("rotate".equals(name) || "marquee".equals(name)) {
+                        // 流光/跑马灯：亮头 + 拖尾渐变顺时针扫过 15 颗底灯
+                        int pos = frame % 15;
+                        int hue = (frame * 18) % 360;
+                        setLedMaskColor(MASK_ALL, scaledColor(useColor, Math.max(10, useBri / 6)), quiet);
+                        setLedMaskColor(1L << ((pos + 13) % 15), scaledColor(hsv((hue + 320) % 360, 255, 255), Math.max(15, useBri * 30 / 100)), quiet);
+                        setLedMaskColor(1L << ((pos + 14) % 15), scaledColor(hsv((hue + 340) % 360, 255, 255), Math.max(25, useBri * 65 / 100)), quiet);
+                        setLedMaskColor(1L << pos, scaledColor(hsv(hue, 255, 255), useBri), quiet);
+                        return;
                     } else if ("aurora".equals(name)) {
-                        // 极光渐变：青-绿-蓝-紫平滑摆动
-                        double wave = (Math.sin(frame * 0.25) + 1.0) * 0.5;
-                        int hue = 140 + (int) Math.round(wave * 150.0);
-                        rawRgb = hsv(hue % 360, 220, 255);
+                        // 极光多灯渐变：青-绿-蓝-紫在整环上同时波动流转
+                        for (int i = 0; i < 15; i++) {
+                            double wave = (Math.sin(frame * 0.28 + i * 0.42) + 1.0) * 0.5;
+                            int hue = 140 + (int) Math.round(wave * 150.0);
+                            setLedMaskColor(1L << i, scaledColor(hsv(hue % 360, 225, 255), useBri), quiet);
+                        }
+                        return;
                     } else if ("breath".equals(name)) {
                         // 呼吸灯：正弦包络平滑明暗
-                        double wave = (Math.sin(frame * 0.35) + 1.0) * 0.5;
-                        int b = (int) Math.round(40 + wave * 215);
-                        int c = color & 0xFFFFFF;
+                        double wave = (Math.sin(frame * 0.22) + 1.0) * 0.5;
+                        int b = (int) Math.round(30 + wave * 225);
+                        int c = useColor & 0xFFFFFF;
                         int r = ((c >> 16) & 0xFF) * b / 255;
                         int g = ((c >> 8) & 0xFF) * b / 255;
                         int bl = (c & 0xFF) * b / 255;
@@ -582,21 +685,21 @@ public final class LightAgent {
                         int b = 60 + (vol * 195 / 100);
                         int baseC = "spectrum".equals(name)
                                 ? hsv(((frame * 15) + vol * 2) % 360, 240, 255)
-                                : (color & 0xFFFFFF);
+                                : (useColor & 0xFFFFFF);
                         int r = ((baseC >> 16) & 0xFF) * b / 255;
                         int g = ((baseC >> 8) & 0xFF) * b / 255;
                         int bl = (baseC & 0xFF) * b / 255;
                         rawRgb = (r << 16) | (g << 8) | bl;
                     } else {
-                        rawRgb = color;
+                        rawRgb = useColor;
                     }
-                    setLedColor(scaledColor(rawRgb, brightness));
+                    setLedMaskColor(MASK_ALL, scaledColor(rawRgb, useBri), quiet);
                 } catch (Throwable t) {
                     L.w("灯光动画异常: " + t.getMessage());
                 }
             }
         }, 0, period);
-        L.i("灯光效果启动: " + name + " period=" + period + "ms");
+        L.i("灯光效果启动: " + name + " period=" + period + "ms demo=" + demoActive);
     }
 
     private static void stopAnimation() {
@@ -651,6 +754,7 @@ public final class LightAgent {
         J.put(d, "musicOnly", musicOnly);
         J.put(d, "musicPlaying", playing);
         J.put(d, "lit", shouldEmitHardwareLight());
+        J.put(d, "demo", Boolean.valueOf(demoActive));
         J.put(d, "color", String.format("#%06X", color & 0xFFFFFF));
         J.put(d, "brightness", brightness);
         J.put(d, "speed", speed);
@@ -680,6 +784,7 @@ public final class LightAgent {
     }
 
     public static synchronized JSONObject applyNightConfig(Boolean on, String part, String colorHex, Integer bri) {
+        cancelDemo();
         if (part != null && part.trim().length() > 0) {
             String np = part.trim().toLowerCase();
             if ("top".equals(np)) nightPart = "top";
@@ -773,12 +878,30 @@ public final class LightAgent {
             public JSONObject handle(String op, JSONObject args) {
                 String e = args.optString("effect", "off");
                 String c = args.optString("color", null);
-                boolean ok = applyEffect(e, c);
+                int demoMs = args.optInt("demoMs", 0);
+                boolean ok = demoMs > 0 ? demo(e, c, demoMs) : applyEffect(e, c);
                 JSONObject d = stateSnapshot();
-                J.put(d, "effect", e);
-                J.put(d, "colorInt", color);
+                J.put(d, "effect", demoMs > 0 ? demoEffect : e);
+                J.put(d, "colorInt", demoMs > 0 ? demoColor : color);
+                if (demoMs > 0) J.put(d, "durationMs", Math.max(1000, Math.min(30000, demoMs)));
                 if (ok) return J.ok("", d);
                 // 关键：不静默成功
+                return J.err("", "E_NO_VISUALIZER",
+                        "该效果需要直接驱动 LED，当前底包无 LedLight 入口");
+            }
+        });
+
+        r.register("light.demo", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                String e = args.optString("effect", "rainbow");
+                String c = args.optString("color", null);
+                int dur = args.optInt("durationMs", 10000);
+                boolean ok = demo(e, c, dur);
+                JSONObject d = stateSnapshot();
+                J.put(d, "demoEffect", demoEffect);
+                J.put(d, "durationMs", Math.max(1000, Math.min(30000, dur <= 0 ? 10000 : dur)));
+                if (ok) return J.ok("", d);
                 return J.err("", "E_NO_VISUALIZER",
                         "该效果需要直接驱动 LED，当前底包无 LedLight 入口");
             }

@@ -133,7 +133,7 @@ final class IntentRouter {
             "打开|开启|关闭|关掉|调|设|温度|气温|湿度|温湿度|几度|多少度|冷不冷|热不热|状态");
 
     private static final Pattern P_SPEAKER_LIGHT = Pattern.compile(
-            "夜灯|氛围灯|音箱灯|灯效|灯光|彩灯|呼吸灯|彩虹灯|流光|跑马灯|极光|律动|"
+            "夜灯|氛围灯|音箱灯|灯效|灯光|彩灯|七彩|呼吸灯|彩虹灯|流光|跑马灯|极光|律动|"
                     + "^(?:把|将)?灯(?:打开|开启|关闭|关掉|关了|熄灭)$|"
                     + "^(?:打开|开启|关闭|关掉|熄灭)灯$|"
                     + "^(?:打开|开启|关闭|关掉|熄灭)?(?:开|关)灯$");
@@ -452,7 +452,8 @@ final class IntentRouter {
                 + "蓝牙用 [CMD:bt|on/off]，投屏用 [CMD:cast|dlna_on/dlna_off/airplay_on/airplay_off/miplay_on/miplay_off]，"
                 + "播控用 [CMD:pause]、[CMD:resume]、[CMD:next]、[CMD:prev]、[CMD:stop]，"
                 + "调音量用 [CMD:volume|0到100]，睡眠定时用 [CMD:sleep|分钟数]，"
-                + "音箱灯光用 [CMD:light|off/on/rainbow/breath/aurora/marquee/spectrum]。"
+                + "音箱灯光用 [CMD:light|demo/rainbow/breath/aurora/marquee/spectrum/on/off]（其中 demo 与各种灯效会立即临时演示 10 秒后自动恢复原设置）。"
+                + "如果用户要求展示/操控灯光，必须在回复最最开头输出 [CMD:light|...] 标签后再用简短口语说明；未输出标签时不要声称已经操控或展示了灯光。"
                 + "普通问答与聊天不要输出任何 [CMD:...] 标签。";
     }
 
@@ -501,8 +502,10 @@ final class IntentRouter {
                 op = "light.power";
                 J.put(a, "on", Boolean.valueOf("on".equalsIgnoreCase(arg)));
             } else {
-                op = "light.effect";
-                J.put(a, "effect", arg.isEmpty() ? "rainbow" : arg);
+                op = "light.demo";
+                String eff = (arg.isEmpty() || "demo".equalsIgnoreCase(arg)) ? "rainbow" : arg.toLowerCase();
+                J.put(a, "effect", eff);
+                J.put(a, "durationMs", Integer.valueOf(10000));
             }
             return new LlmCommandResult(new Decision(Route.LIGHT, op, "", spoken, a, false), spoken);
         }
@@ -807,15 +810,22 @@ final class IntentRouter {
         }
         String eff = null;
         String effName = "";
-        if (t.contains("彩虹")) { eff = "rainbow"; effName = "彩虹流光"; }
+        if (t.contains("彩虹") || t.contains("七彩")) { eff = "rainbow"; effName = "彩虹流光"; }
         else if (t.contains("呼吸")) { eff = "breath"; effName = "呼吸灯"; }
         else if (t.contains("跑马") || t.contains("流光")) { eff = "marquee"; effName = "流光效果"; }
         else if (t.contains("极光")) { eff = "aurora"; effName = "极光效果"; }
         else if (t.contains("律动")) { eff = "spectrum"; effName = "音乐律动"; }
 
+        boolean wantDemo = t.contains("展示") || t.contains("演示") || t.contains("给我看")
+                || t.contains("看看") || t.contains("亮一下") || t.contains("闪一下")
+                || t.contains("灯光秀") || t.contains("操控灯光");
         if (eff != null) {
             JSONObject args = new JSONObject();
             J.put(args, "effect", eff);
+            if (wantDemo) {
+                J.put(args, "durationMs", Integer.valueOf(10000));
+                return new Decision(Route.LIGHT, "light.demo", "", "好的，这就为你展示" + effName, args, false);
+            }
             return new Decision(Route.LIGHT, "light.effect", "", "好的，已切换为" + effName, args, false);
         }
 
@@ -824,8 +834,19 @@ final class IntentRouter {
                 JSONObject args = new JSONObject();
                 J.put(args, "effect", "solid");
                 J.put(args, "color", e.getValue());
+                if (wantDemo) {
+                    J.put(args, "durationMs", Integer.valueOf(10000));
+                    return new Decision(Route.LIGHT, "light.demo", "", "好的，这就为你展示" + e.getKey() + "色灯光", args, false);
+                }
                 return new Decision(Route.LIGHT, "light.effect", "", "好的，氛围灯已切换为" + e.getKey() + "色", args, false);
             }
+        }
+
+        if (wantDemo) {
+            JSONObject args = new JSONObject();
+            J.put(args, "effect", "rainbow");
+            J.put(args, "durationMs", Integer.valueOf(10000));
+            return new Decision(Route.LIGHT, "light.demo", "", "好的，这就为你展示一段彩虹灯光", args, false);
         }
 
         if (t.contains("开灯") || t.contains("打开") || t.contains("开启")) {

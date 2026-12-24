@@ -243,6 +243,9 @@ public final class DevCfg {
                         } catch (Throwable t) {
                             L.e("handler 注册异常", t);
                         }
+                        try {
+                            VoiceGateway.applyPersistedAsrTimings(context0);
+                        } catch (Throwable ignore) { }
                     }
                 }
                 return;
@@ -267,6 +270,9 @@ public final class DevCfg {
             } catch (Throwable t) {
                 L.e("handler 注册异常（不影响语音主流程）", t);
             }
+            try {
+                VoiceGateway.applyPersistedAsrTimings(context0);
+            } catch (Throwable ignore) { }
 
             /* ★ 在主线程预创建 xiaofei_Handler 单例。
              *

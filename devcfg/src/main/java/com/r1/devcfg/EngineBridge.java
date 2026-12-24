@@ -498,6 +498,96 @@ final class EngineBridge {
     boolean stopWakeup() { return voidCall(engine, "stopWakeup"); }
     boolean enterASR() { return voidCall(engine, "enterASR"); }
 
+    /**
+     * 清理 ANTPipeline / HandlerContext 上残留的 UPDATE_WAKEUPWORD 标记。
+     *
+     * ★ 根因：原厂 PhicommWakeupWordChangedHandler.onWakeupEventSetWakeupwordDone 使用
+     *   ctx.attr(UPDATE_WAKEUPWORD).get() 读取而非 getAndRemove()，仅依赖原厂 TTS 播完回调
+     *   onTTSEventPlayingEnd() 移除该属性；若播报被自建 TTS 接管（GatewayGuard 拦截了
+     *   super.playTTS）或被中途打断，该属性会永久残留为 true，导致之后 PlaybackWakeupSync
+     *   每次调用 setWakeupWord() 注入/回收免唤醒词都重复播报「唤醒词修改成功」。
+     */
+    boolean clearUpdateWakeupWordAttr() {
+        Object eng = engine;
+        if (eng == null) return false;
+        try {
+            Class<?> akCls = Class.forName("com.unisound.vui.util.AttributeKey");
+            Object key = akCls.getMethod("valueOf", String.class).invoke(null, "UPDATE_WAKEUPWORD");
+            Object pipe = Ref.call(eng, "pipeline");
+            int cleared = clearUpdateWakeupWordAttr(pipe, eng, key);
+            if (cleared > 0) {
+                L.i("[wake-sync] 已清理残留 UPDATE_WAKEUPWORD 标记 x" + cleared);
+            }
+            return cleared > 0;
+        } catch (Throwable t) {
+            return false;
+        }
+    }
+
+    static int clearUpdateWakeupWordAttr(Object pipeline, Object eng, Object attrKey) {
+        if (attrKey == null) return 0;
+        int cleared = 0;
+        if (clearAttrIfPresent(eng, attrKey)) cleared++;
+        if (pipeline != null) {
+            Object cur = getFieldInHierarchy(pipeline, "head");
+            int guard = 0;
+            while (cur != null && guard < 128) {
+                if (clearAttrIfPresent(cur, attrKey)) cleared++;
+                cur = getFieldInHierarchy(cur, "next");
+                guard++;
+            }
+        }
+        return cleared;
+    }
+
+    private static boolean clearAttrIfPresent(Object target, Object attrKey) {
+        if (target == null || attrKey == null) return false;
+        try {
+            Method hasM = findOneArgMethod(target.getClass(), "hasAttr");
+            Method attrM = findOneArgMethod(target.getClass(), "attr");
+            if (hasM == null || attrM == null) return false;
+            hasM.setAccessible(true);
+            Object present = hasM.invoke(target, attrKey);
+            if (!(present instanceof Boolean) || !((Boolean) present).booleanValue()) return false;
+            attrM.setAccessible(true);
+            Object attr = attrM.invoke(target, attrKey);
+            if (attr == null) return false;
+            Method rmM = attr.getClass().getMethod("getAndRemove");
+            rmM.setAccessible(true);
+            Object old = rmM.invoke(attr);
+            return Boolean.TRUE.equals(old);
+        } catch (Throwable ignore) {
+            return false;
+        }
+    }
+
+    private static Method findOneArgMethod(Class<?> cls, String name) {
+        for (Class<?> c = cls; c != null; c = c.getSuperclass()) {
+            Method[] ms = c.getDeclaredMethods();
+            for (int i = 0; i < ms.length; i++) {
+                if (name.equals(ms[i].getName()) && ms[i].getParameterTypes().length == 1) {
+                    return ms[i];
+                }
+            }
+        }
+        return null;
+    }
+
+    private static Object getFieldInHierarchy(Object obj, String fieldName) {
+        if (obj == null || fieldName == null) return null;
+        for (Class<?> c = obj.getClass(); c != null; c = c.getSuperclass()) {
+            try {
+                java.lang.reflect.Field f = c.getDeclaredField(fieldName);
+                f.setAccessible(true);
+                return f.get(obj);
+            } catch (NoSuchFieldException ignore) {
+            } catch (Throwable t) {
+                return null;
+            }
+        }
+        return null;
+    }
+
     boolean setWakeupWord(List<String> words, boolean playBeep) {
         Object eng = engine;
         if (eng == null || words == null || words.isEmpty()) return false;
@@ -585,26 +675,63 @@ final class EngineBridge {
         Object eng = engine;
         if (eng == null) return false;
         int s = sec < 1 ? 1 : (sec > 30 ? 30 : sec);
+        boolean any = false;
         try {
             Object cfg = Ref.call(eng, "config");
-            if (cfg == null) return false;
-            Class<?> optCls = Class.forName("com.unisound.vui.engine.ANTEngineOption");
-            Method setOpt = cfg.getClass().getMethod("setOption", optCls, Object.class);
-            boolean any = false;
+            if (cfg != null) {
+                Class<?> optCls = Class.forName("com.unisound.vui.engine.ANTEngineOption");
+                Method setOpt = cfg.getClass().getMethod("setOption", optCls, Object.class);
+                try {
+                    Object k1 = optCls.getField("ASR_VAD_TIMEOUT_FRONTSIL").get(null);
+                    setOpt.invoke(cfg, k1, Integer.valueOf(s * 1000));
+                    any = true;
+                } catch (Throwable ignore) { }
+                try {
+                    Object k2 = optCls.getField("ASR_NET_TIMEOUT").get(null);
+                    setOpt.invoke(cfg, k2, Integer.valueOf(Math.max(s + 5, 10) * 1000));
+                    any = true;
+                } catch (Throwable ignore) { }
+            }
+        } catch (Throwable ignore) { }
+        try {
+            Class<?> prefCls = Class.forName("com.unisound.vui.common.config.ANTConfigPreference");
+            prefCls.getField("asrMaxDuration").setInt(null, s * 1000);
+            any = true;
+        } catch (Throwable ignore) { }
+        return any;
+    }
+
+    boolean applyAsrBackSilMs(int ms) {
+        Object eng = engine;
+        int m = ms < 400 ? 400 : (ms > 5000 ? 5000 : ms);
+        boolean any = false;
+        if (eng != null) {
             try {
-                Object k1 = optCls.getField("ASR_VAD_TIMEOUT_FRONTSIL").get(null);
-                setOpt.invoke(cfg, k1, Integer.valueOf(s * 1000));
-                any = true;
+                Object cfg = Ref.call(eng, "config");
+                if (cfg != null) {
+                    Class<?> optCls = Class.forName("com.unisound.vui.engine.ANTEngineOption");
+                    Method setOpt = cfg.getClass().getMethod("setOption", optCls, Object.class);
+                    try {
+                        Object k = optCls.getField("ASR_VAD_TIMEOUT_BACKSIL").get(null);
+                        setOpt.invoke(cfg, k, Integer.valueOf(m));
+                        any = true;
+                    } catch (Throwable ignore) { }
+                    try {
+                        Object k2 = optCls.getField("ASR_OPT_ONESHOT_VADBACKSIL_TIME").get(null);
+                        setOpt.invoke(cfg, k2, Integer.valueOf(Math.max(m, 1000)));
+                        any = true;
+                    } catch (Throwable ignore) { }
+                }
             } catch (Throwable ignore) { }
-            try {
-                Object k2 = optCls.getField("ASR_NET_TIMEOUT").get(null);
-                setOpt.invoke(cfg, k2, Integer.valueOf(Math.max(s + 5, 10) * 1000));
-                any = true;
-            } catch (Throwable ignore) { }
-            return any;
-        } catch (Throwable t) {
-            return false;
         }
+        try {
+            Class<?> prefCls = Class.forName("com.unisound.vui.common.config.ANTConfigPreference");
+            prefCls.getField("asrVadTimeoutBackSil").setInt(null, m);
+            try { prefCls.getField("oneshotAsrVadTimeoutBackSil").setInt(null, m); } catch (Throwable ignore) { }
+            try { prefCls.getField("oneshotVadBackSil").setInt(null, Math.max(m, 1000)); } catch (Throwable ignore) { }
+            any = true;
+        } catch (Throwable ignore) { }
+        return any;
     }
 
     private boolean boolCall(Object target, String name, boolean def) {

@@ -391,6 +391,7 @@ final class DevCfgServer {
             JSONObject d = J.obj();
             J.put(d, "engine", false);
             J.put(d, "asrMaxDuration", Integer.valueOf(VoiceGateway.getAsrMaxDurationSec()));
+            J.put(d, "asrBackSilMs", Integer.valueOf(VoiceGateway.getAsrBackSilMs()));
             if ("state".equals(act)) {
                 HttpResp.json(out, 200, J.ok("", d).toString(), false);
             } else {
@@ -437,7 +438,17 @@ final class DevCfgServer {
             int sec = r.optInt("duration", VoiceGateway.getAsrMaxDurationSec());
             VoiceGateway.setAsrMaxDurationSec(DevCfg.appContextRef(), sec);
             bridge.applyAsrMaxDuration(sec);
-            detail = String.valueOf(VoiceGateway.getAsrMaxDurationSec());
+            if (r.has("backSilMs")) {
+                int backMs = r.optInt("backSilMs", VoiceGateway.getAsrBackSilMs());
+                VoiceGateway.setAsrBackSilMs(DevCfg.appContextRef(), backMs);
+                bridge.applyAsrBackSilMs(backMs);
+            }
+            detail = VoiceGateway.getAsrMaxDurationSec() + "s/" + VoiceGateway.getAsrBackSilMs() + "ms";
+        } else if ("asr_back_sil".equals(act)) {
+            int backMs = r.optInt("backSilMs", r.optInt("durationMs", VoiceGateway.getAsrBackSilMs()));
+            VoiceGateway.setAsrBackSilMs(DevCfg.appContextRef(), backMs);
+            bridge.applyAsrBackSilMs(backMs);
+            detail = String.valueOf(VoiceGateway.getAsrBackSilMs());
         } else if (!"state".equals(act)) {
             HttpResp.json(out, 200, J.err("", "E_BAD_ARG", "未知 engine action: " + act).toString(), false);
             return;
@@ -460,6 +471,7 @@ final class DevCfgServer {
         J.put(d, "isASR", Boolean.valueOf(bridge.isASR()));
         J.put(d, "dormant", Boolean.valueOf(dormant));
         J.put(d, "asrMaxDuration", Integer.valueOf(VoiceGateway.getAsrMaxDurationSec()));
+        J.put(d, "asrBackSilMs", Integer.valueOf(VoiceGateway.getAsrBackSilMs()));
         HttpResp.json(out, 200, okAction ? J.ok("", d).toString()
                 : J.err("", "E_DEV_ERR", "操作未能生效: " + act, d).toString(), false);
     }

@@ -1046,6 +1046,39 @@ public final class DevCfgTestMain {
         JSONObject stoppedWakeSt = new JSONObject("{\"ok\":true,\"data\":{\"available\":true,\"playState\":0,\"userPaused\":false,\"pauseEpoch\":3}}");
         eq("playState=0 禁止唤醒自动续播", true, VoiceGateway.shouldSkipWakeupResume(stoppedWakeSt, 3L));
 
+        eq("识别唤醒词修改成功反馈文案", true, VoiceGateway.isUpdateWakeupWordFeedback("唤醒词修改成功"));
+        eq("识别唤醒词修改失败反馈文案", true, VoiceGateway.isUpdateWakeupWordFeedback("当前网络异常，唤醒词修改失败"));
+        eq("普通播报不误判为唤醒词修改反馈", false, VoiceGateway.isUpdateWakeupWordFeedback("好的，已暂停播放"));
+
+        final java.util.Map<Object, Boolean> node1Map = new java.util.HashMap<Object, Boolean>();
+        final java.util.Map<Object, Boolean> node2Map = new java.util.HashMap<Object, Boolean>();
+        node1Map.put("UPDATE_WAKEUPWORD", Boolean.TRUE);
+        node2Map.put("UPDATE_WAKEUPWORD", Boolean.TRUE);
+        class FakeAttr {
+            private final java.util.Map<Object, Boolean> map;
+            private final Object key;
+            FakeAttr(java.util.Map<Object, Boolean> map, Object key) { this.map = map; this.key = key; }
+            public Object getAndRemove() { return map.remove(key); }
+        }
+        class FakeCtx {
+            FakeCtx next;
+            private final java.util.Map<Object, Boolean> map;
+            FakeCtx(java.util.Map<Object, Boolean> map) { this.map = map; }
+            public boolean hasAttr(Object k) { return map.containsKey(k); }
+            public Object attr(Object k) { return new FakeAttr(map, k); }
+        }
+        class FakePipeline {
+            FakeCtx head;
+            FakePipeline(FakeCtx head) { this.head = head; }
+        }
+        FakeCtx ctx1 = new FakeCtx(node1Map);
+        FakeCtx ctx2 = new FakeCtx(node2Map);
+        ctx1.next = ctx2;
+        FakePipeline pipe = new FakePipeline(ctx1);
+        int clearedCount = EngineBridge.clearUpdateWakeupWordAttr(pipe, null, "UPDATE_WAKEUPWORD");
+        eq("clearUpdateWakeupWordAttr 清理全部残留节点", 2, clearedCount);
+        eq("clearUpdateWakeupWordAttr 移除后节点不再残留", false, node1Map.containsKey("UPDATE_WAKEUPWORD") || node2Map.containsKey("UPDATE_WAKEUPWORD"));
+
         String[] expectedActions = {
                 "暂停播放", "LOCAL_ACTION:pause",
                 "停止播放", "LOCAL_ACTION:stop",
@@ -1122,6 +1155,32 @@ public final class DevCfgTestMain {
         IntentRouter.Decision lightOff = IntentRouter.decide("把灯关掉", false, false);
         eq("把灯关掉 -> LIGHT light.power false", "LIGHT:light.power:false",
                 lightOff.route + ":" + lightOff.action + ":" + lightOff.args.optBoolean("on"));
+
+        IntentRouter.Decision lightDemo1 = IntentRouter.decide("展示一下灯光", false, false);
+        eq("展示一下灯光 -> LIGHT light.demo rainbow", "LIGHT:light.demo:rainbow:10000",
+                lightDemo1.route + ":" + lightDemo1.action + ":" + lightDemo1.args.optString("effect") + ":" + lightDemo1.args.optInt("durationMs"));
+        IntentRouter.Decision lightDemo2 = IntentRouter.decide("把彩虹灯打开给我看看", false, false);
+        eq("把彩虹灯打开给我看看 -> LIGHT light.demo rainbow", "LIGHT:light.demo:rainbow",
+                lightDemo2.route + ":" + lightDemo2.action + ":" + lightDemo2.args.optString("effect"));
+        IntentRouter.Decision lightDemo3 = IntentRouter.decide("操控灯光给我看", false, false);
+        eq("操控灯光给我看 -> LIGHT light.demo rainbow", "LIGHT:light.demo:rainbow",
+                lightDemo3.route + ":" + lightDemo3.action + ":" + lightDemo3.args.optString("effect"));
+        IntentRouter.Decision lightDemo4 = IntentRouter.decide("播放七彩灯光", false, false);
+        eq("播放七彩灯光 -> LIGHT light.effect rainbow", "LIGHT:light.effect:rainbow",
+                lightDemo4.route + ":" + lightDemo4.action + ":" + lightDemo4.args.optString("effect"));
+        IntentRouter.LlmCommandResult llmDemo = IntentRouter.parseLlmCommand("[CMD:light|rainbow]好的，这就给你展示彩虹灯。");
+        eq("LLM [CMD:light|rainbow] -> LIGHT light.demo", "LIGHT:light.demo:rainbow:10000",
+                llmDemo.command.route + ":" + llmDemo.command.action + ":" + llmDemo.command.args.optString("effect") + ":" + llmDemo.command.args.optInt("durationMs"));
+        eq("LLM [CMD:light|rainbow] 剥离标签保留口语", "好的，这就给你展示彩虹灯。", llmDemo.cleanReply);
+        IntentRouter.LlmCommandResult llmDemoDef = IntentRouter.parseLlmCommand("[CMD:light|demo]看好了。");
+        eq("LLM [CMD:light|demo] -> LIGHT light.demo rainbow", "LIGHT:light.demo:rainbow",
+                llmDemoDef.command.route + ":" + llmDemoDef.command.action + ":" + llmDemoDef.command.args.optString("effect"));
+        IntentRouter.LlmCommandResult llmLightOff = IntentRouter.parseLlmCommand("[CMD:light|off]已关灯。");
+        eq("LLM [CMD:light|off] -> LIGHT light.power false", "LIGHT:light.power:false",
+                llmLightOff.command.route + ":" + llmLightOff.command.action + ":" + llmLightOff.command.args.optBoolean("on"));
+        eq("clampAsrBackSilMs 下限钳位 400", 400, VoiceGateway.clampAsrBackSilMs(100));
+        eq("clampAsrBackSilMs 正常值 1500", 1500, VoiceGateway.clampAsrBackSilMs(1500));
+        eq("clampAsrBackSilMs 上限钳位 5000", 5000, VoiceGateway.clampAsrBackSilMs(9000));
 
         IntentRouter.Decision alVol = IntentRouter.decide("闹钟音量调到75", false, false);
         eq("闹钟音量调到75 -> cfg.set alarm.volume=75", "HUB_OP:cfg.set:alarm.volume:75",

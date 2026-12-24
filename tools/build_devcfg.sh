@@ -102,6 +102,12 @@ python3 tools/janus_pack_v2.py --dex "$FRONT" --apk "$ORIG_APK" \
     --require-class com.phicomm.speaker.device.custom.handler.PhicommExternalMusicHandler \
     --out "$OUT_APK"
 
+# 默认只保留最新版 APK，清理历史版本
+for old in releases/Unisound_MOD_v*.apk; do
+    [ -e "$old" ] || continue
+    [ "$old" = "$OUT_APK" ] || rm -f "$old"
+done
+
 echo
 echo "== 完成 =="
 echo "  产物: $OUT_APK"

@@ -247,6 +247,7 @@ public final class ConfigAgent {
         DEFAULTS.put("device.autoRestart.time", "03:00");
         DEFAULTS.put("device.muteBootSound", Boolean.FALSE);
         DEFAULTS.put("voice.asrMaxDuration", Integer.valueOf(25));
+        DEFAULTS.put("voice.asrBackSilMs", Integer.valueOf(800));
         DEFAULTS.put("voice.xiaoaiEnabled", Boolean.FALSE);
         DEFAULTS.put("voice.timeReport.enabled", Boolean.FALSE);
         DEFAULTS.put("voice.timeReport.hour", Boolean.TRUE);
@@ -261,7 +262,7 @@ public final class ConfigAgent {
             "light.brightness", "light.speed",
             /* 下面这几项由前端以字符串提交（input 框），必须是整数值，
              * 放进 NUMERIC_KEYS 才能把 "0.7abc" 这种直接挡在落盘之前。 */
-            "voice.ttsPitch", "ai.maxTokens", "voice.ttsSpeed", "voice.asrMaxDuration"));
+            "voice.ttsPitch", "ai.maxTokens", "voice.ttsSpeed", "voice.asrMaxDuration", "voice.asrBackSilMs"));
 
     private static final Object LOCK = new Object();
     private static JSONObject cache = null;
@@ -504,6 +505,9 @@ public final class ConfigAgent {
             } else if ("voice.asrMaxDuration".equals(key)) {
                 if (n < 1) n = 1;
                 if (n > 30) n = 30;
+            } else if ("voice.asrBackSilMs".equals(key)) {
+                if (n < 400) n = 400;
+                if (n > 5000) n = 5000;
             } else {
                 if (n < 1) n = 1;
                 if (n > 100) n = 100;
@@ -818,6 +822,7 @@ public final class ConfigAgent {
         J.put(w, "gw_xf_api_secret", s.optString("gw.xfApiSecret", ""));
         J.put(w, "gw_xf_voice", s.optString("gw.xfVoice", ""));
         J.put(w, "asr_max_duration", Integer.valueOf(s.optInt("voice.asrMaxDuration", 25)));
+        J.put(w, "asr_back_sil_ms", Integer.valueOf(s.optInt("voice.asrBackSilMs", 800)));
         J.put(w, "xiaoai_enabled", Boolean.valueOf(s.optBoolean("voice.xiaoaiEnabled", false)));
         J.put(w, "mute_boot_sound", Boolean.valueOf(s.optBoolean("device.muteBootSound", false)));
         J.put(w, "night_light_enabled", Boolean.valueOf(s.optBoolean("light.night.enabled", false)));

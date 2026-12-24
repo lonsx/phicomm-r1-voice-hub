@@ -191,6 +191,8 @@ final class PlaybackWakeupSync {
             @Override
             public void run() {
                 if (isExternalAudioMode() || !canMutateWakeupNow(eb)) return;
+                // 同步免唤醒词前清掉残留的 UPDATE_WAKEUPWORD，避免原厂误播「唤醒词修改成功」
+                eb.clearUpdateWakeupWordAttr();
                 boolean ok = eb.setWakeupWord(desired, false);
                 if (ok) {
                     appliedPlaybackMode = Boolean.valueOf(nextActive);

@@ -788,11 +788,15 @@ public final class VoiceAgent {
             public JSONObject handle(String op, JSONObject args) {
                 JSONObject d = J.obj();
                 int cfgSec = ConfigAgent.getInt("voice.asrMaxDuration", 25);
+                int cfgBackMs = ConfigAgent.getInt("voice.asrBackSilMs", 800);
                 JSONObject er = DevProxy.forward("dev.engine", new JSONObject());
-                int liveSec = (er != null && er.optBoolean("ok", false) && er.optJSONObject("data") != null)
-                        ? er.optJSONObject("data").optInt("asrMaxDuration", cfgSec) : cfgSec;
+                JSONObject ed = (er != null && er.optBoolean("ok", false)) ? er.optJSONObject("data") : null;
+                int liveSec = ed != null ? ed.optInt("asrMaxDuration", cfgSec) : cfgSec;
+                int liveBackMs = ed != null ? ed.optInt("asrBackSilMs", cfgBackMs) : cfgBackMs;
                 J.put(d, "duration", Integer.valueOf(liveSec));
                 J.put(d, "saved", Integer.valueOf(cfgSec));
+                J.put(d, "backSilMs", Integer.valueOf(liveBackMs));
+                J.put(d, "savedBackSilMs", Integer.valueOf(cfgBackMs));
                 return J.ok("", d);
             }
         });
@@ -803,14 +807,21 @@ public final class VoiceAgent {
                 int sec = clamp(args.optInt("duration", args.optInt("sec", 25)), 1, 30);
                 JSONObject vals = J.obj();
                 J.put(vals, "voice.asrMaxDuration", Integer.valueOf(sec));
+                boolean hasBack = args.has("backSilMs");
+                int backMs = hasBack ? clamp(args.optInt("backSilMs", 800), 400, 5000) : ConfigAgent.getInt("voice.asrBackSilMs", 800);
+                if (hasBack) {
+                    J.put(vals, "voice.asrBackSilMs", Integer.valueOf(backMs));
+                }
                 String err = ConfigAgent.setAll(vals);
                 if (err != null) return J.err("", err, "保存失败");
                 JSONObject eq = J.obj();
                 J.put(eq, "action", "asr_max");
                 J.put(eq, "duration", Integer.valueOf(sec));
+                if (hasBack) J.put(eq, "backSilMs", Integer.valueOf(backMs));
                 JSONObject er = DevProxy.forward("dev.engine", eq);
                 JSONObject d = J.obj();
                 J.put(d, "duration", Integer.valueOf(sec));
+                if (hasBack) J.put(d, "backSilMs", Integer.valueOf(backMs));
                 J.put(d, "applied", Boolean.valueOf(er != null && er.optBoolean("ok", false)));
                 return J.ok("", d);
             }
@@ -1371,6 +1382,7 @@ public final class VoiceAgent {
         J.put(d, "micEnabled", Boolean.TRUE);
         J.put(d, "readable", Boolean.FALSE);
         J.put(d, "asrMaxDuration", Integer.valueOf(ConfigAgent.getInt("voice.asrMaxDuration", 25)));
+        J.put(d, "asrBackSilMs", Integer.valueOf(ConfigAgent.getInt("voice.asrBackSilMs", 800)));
         return J.ok("", d);
     }
 

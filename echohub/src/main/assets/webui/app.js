@@ -4659,7 +4659,12 @@
     asrMaxIn.min = '1'; asrMaxIn.max = '30';
     asrMaxIn.value = String(CFG['voice.asrMaxDuration'] || 25);
     c0.appendChild(labelWithInput('最长识别时长（1-30 秒，默认 25）', asrMaxIn));
-    var bAsrMax = el('button', 'btn ghost', '保存识别时长');
+    var asrBackSilIn = mkInput('number', 'asr-back-sil-ms', '800');
+    asrBackSilIn.min = '400'; asrBackSilIn.max = '5000'; asrBackSilIn.step = '100';
+    asrBackSilIn.value = String(CFG['voice.asrBackSilMs'] || 800);
+    c0.appendChild(labelWithInput('尾静音判停（400-5000 毫秒，默认 800）', asrBackSilIn));
+    c0.appendChild(el('div', 'hint', '「最长识别时长」是开口前等待和整句录音上限；「尾静音判停」决定说完或停顿多久后停止拾音（容易被截断可调到 1200-2000 毫秒）。'));
+    var bAsrMax = el('button', 'btn ghost', '保存拾音时长设置');
     c0.appendChild(bAsrMax);
 
     c0.appendChild(el('div', 'subhd', '语音助手、休眠与麦克风'));
@@ -5327,9 +5332,12 @@
       if (d.asrMaxDuration && document.activeElement !== asrMaxIn) {
         asrMaxIn.value = String(d.asrMaxDuration);
       }
+      if (d.asrBackSilMs && document.activeElement !== asrBackSilIn) {
+        asrBackSilIn.value = String(d.asrBackSilMs);
+      }
       var stText = assistState.dormant ? '休眠中'
         : (!assistState.micEnabled ? '麦克风已禁用（仅临时）' : '正常聆听');
-      assistNote.textContent = '当前状态：' + stText + ' · 识别上限 ' + (d.asrMaxDuration || 25) + ' 秒';
+      assistNote.textContent = '当前状态：' + stText + ' · 识别上限 ' + (d.asrMaxDuration || 25) + ' 秒 · 尾静音 ' + (d.asrBackSilMs || 800) + 'ms';
       assistNote.className = 'hint eff' + ((assistState.dormant || !assistState.micEnabled) ? ' warn' : '');
     }
     function loadAssistantState() {
@@ -5361,13 +5369,18 @@
       var n = parseInt(asrMaxIn.value, 10);
       if (isNaN(n) || n < 1) n = 1;
       if (n > 30) n = 30;
+      var bs = parseInt(asrBackSilIn.value, 10);
+      if (isNaN(bs) || bs < 400) bs = 800;
+      if (bs > 5000) bs = 5000;
       asrMaxIn.value = String(n);
+      asrBackSilIn.value = String(bs);
       bAsrMax.disabled = true;
-      send('voice.asrMax.set', { duration: n }, function (ok, d, err) {
+      send('voice.asrMax.set', { duration: n, backSilMs: bs }, function (ok, d, err) {
         bAsrMax.disabled = false;
         if (!ok) { toast('设置失败：' + errText(err, 'voice.asrMax.set')); return; }
         CFG['voice.asrMaxDuration'] = n;
-        toast('识别时长已设为 ' + n + ' 秒');
+        CFG['voice.asrBackSilMs'] = bs;
+        toast('已保存：上限 ' + n + ' 秒 / 尾静音 ' + bs + 'ms');
         loadAssistantState();
       });
     };
