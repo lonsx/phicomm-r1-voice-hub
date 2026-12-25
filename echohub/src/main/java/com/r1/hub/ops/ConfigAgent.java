@@ -72,6 +72,10 @@ public final class ConfigAgent {
         DEFAULTS.put("gw.doubaoVoice", "zh_female_vv_uranus_bigtts");
         DEFAULTS.put("gw.doubaoAsrResource", "volc.seedasr.sauc.duration");
         DEFAULTS.put("gw.doubaoTtsResource", "seed-tts-2.0");
+        DEFAULTS.put("gw.doubaoAsrStream", Boolean.TRUE);
+        DEFAULTS.put("gw.xfAsrStream", Boolean.TRUE);
+        DEFAULTS.put("gw.asrStream", Boolean.TRUE);
+        DEFAULTS.put("gw.ttsStream", Boolean.TRUE);
         DEFAULTS.put("gw.edgeVoice", "zh-CN-XiaoxiaoNeural");   // = edge_voice
         DEFAULTS.put("gw.xfVoice", "");                          // = xf_voice（空=小燕）
         DEFAULTS.put("gw.ttsEngine", "edge");                    // = tts_engine：doubao|edge|xf
@@ -813,6 +817,10 @@ public final class ConfigAgent {
         J.put(w, "gw_doubao_voice", s.optString("gw.doubaoVoice", "zh_female_vv_uranus_bigtts"));
         J.put(w, "gw_doubao_asr_resource", s.optString("gw.doubaoAsrResource", "volc.seedasr.sauc.duration"));
         J.put(w, "gw_doubao_tts_resource", s.optString("gw.doubaoTtsResource", "seed-tts-2.0"));
+        J.put(w, "gw_doubao_asr_stream", Boolean.valueOf(s.optBoolean("gw.doubaoAsrStream", true)));
+        J.put(w, "gw_xf_asr_stream", Boolean.valueOf(s.optBoolean("gw.xfAsrStream", true)));
+        J.put(w, "gw_asr_stream", Boolean.valueOf(s.optBoolean("gw.asrStream", true)));
+        J.put(w, "gw_tts_stream", Boolean.valueOf(s.optBoolean("gw.ttsStream", true)));
         J.put(w, "gw_tts_engine", s.optString("gw.ttsEngine", "edge"));
         J.put(w, "gw_edge_voice", s.optString("gw.edgeVoice", "zh-CN-XiaoxiaoNeural"));
         J.put(w, "gw_chat_rounds", Integer.valueOf(s.optInt("gw.chatRounds", 5)));

@@ -65,10 +65,13 @@ def _ensure_stubs_if_needed():
                 def get(self, p, *a, **kw): return self._reg("GET", p)
                 def post(self, p, *a, **kw): return self._reg("POST", p)
                 def delete(self, p, *a, **kw): return self._reg("DELETE", p)
+                def websocket(self, p, *a, **kw): return self._reg("WS", p)
             fa.FastAPI = _DummyApp
             fa.File = lambda *a, **kw: None
             fa.Request = object
             fa.UploadFile = object
+            fa.WebSocket = object
+            fa.WebSocketDisconnect = type("WebSocketDisconnect", (Exception,), {})
             fa_mw = types.ModuleType("fastapi.middleware")
             fa_cors = types.ModuleType("fastapi.middleware.cors")
             fa_cors.CORSMiddleware = object
@@ -570,6 +573,172 @@ class GatewayCoreTest(unittest.TestCase):
             self.assertGreater(len(w1), 40000)
             self.assertEqual(w1, w2)
         doubao_free._TEST_SPEECH_CACHE.clear()
+
+    def test_streaming_switches_and_webui_labels(self):
+        cfg = config_store._coerce_config({
+            "doubao_asr_stream": False,
+            "doubao_web_asr_stream": False,
+            "xf_asr_stream": False,
+            "doubao_tts_stream": False,
+            "doubao_web_tts_stream": False,
+            "edge_tts_stream": False,
+            "xf_tts_stream": False,
+        })
+        for k in (
+            "doubao_asr_stream", "doubao_web_asr_stream", "xf_asr_stream",
+            "doubao_tts_stream", "doubao_web_tts_stream", "edge_tts_stream", "xf_tts_stream",
+        ):
+            self.assertFalse(cfg[k], k)
+        for eng in ("doubao", "doubao_web", "edge", "xf"):
+            self.assertFalse(speech_engines.is_tts_stream_enabled(eng, cfg))
+            self.assertTrue(speech_engines.is_tts_stream_enabled(eng, config_store.DEFAULT_CONFIG))
+        self.assertFalse(speech_engines.is_tts_stream_enabled("unknown", config_store.DEFAULT_CONFIG))
+
+        import webui_html
+        html = webui_html.GATEWAY_WEBUI_HTML
+        for marker in (
+            'id="doubao_asr_stream"', 'id="doubao_web_asr_stream"', 'id="xf_asr_stream"',
+            'id="doubao_tts_stream"', 'id="doubao_web_tts_stream"', 'id="edge_tts_stream"', 'id="xf_tts_stream"',
+            '支持流式输入', '支持流式输出', '非流式 · 整段上传',
+        ):
+            self.assertIn(marker, html)
+
+    def test_asr_stream_pipeline_race_priority_and_fallback(self):
+        # 1. Race mode: fast streaming engine wins & cancels slow engine
+        async def _run_race():
+            q = asyncio.Queue()
+
+            async def _fast(pq, cfg):
+                chunks = []
+                while True:
+                    c = await pq.get()
+                    if c is None:
+                        break
+                    chunks.append(c)
+                self.assertEqual(b"ab" * 400, b"".join(chunks))
+                return "你好音箱"
+
+            async def _slow(pq, cfg):
+                await asyncio.sleep(5.0)
+                return "慢速结果"
+
+            async def _feed():
+                await q.put(b"ab" * 200)
+                await asyncio.sleep(0.01)
+                await q.put(b"ab" * 200)
+                await q.put(None)
+
+            cfg = config_store._coerce_config({
+                "asr_chain": "doubao_ime,xf",
+                "asr_mode": "race",
+                "xf_app_id": "a", "xf_api_key": "k", "xf_api_secret": "s",
+            })
+            with mock.patch.object(speech_engines, "asr_doubao_ime_stream", side_effect=_fast), \
+                 mock.patch.object(speech_engines, "asr_xfyun_stream", side_effect=_slow):
+                feed_t = asyncio.create_task(_feed())
+                res = await speech_engines.run_asr_stream_pipeline(q, cfg)
+                await feed_t
+                return res
+
+        txt, eng, status = asyncio.run(_run_race())
+        self.assertEqual(("你好音箱", "doubao_ime", "ok"), (txt, eng, status))
+
+        # 2. Priority mode: primary stream fails -> falls back to buffered non-streaming sf on EOF
+        async def _run_priority_fallback():
+            q = asyncio.Queue()
+
+            async def _fail_stream(pq, cfg):
+                await pq.get()
+                raise RuntimeError("upstream reset")
+
+            async def _sf_ok(wav, cfg):
+                self.assertTrue(wav.startswith(b"RIFF"))
+                self.assertEqual(1044, len(wav))  # 44B WAV header + 1000B PCM
+                return "现在几点了"
+
+            async def _feed():
+                await q.put(b"\x01\x02" * 250)
+                await asyncio.sleep(0.02)
+                await q.put(b"\x03\x04" * 250)
+                await q.put(None)
+
+            cfg = config_store._coerce_config({
+                "asr_chain": "doubao_ime,sf",
+                "asr_mode": "priority",
+                "sf_api_key": "sk-test",
+            })
+            with mock.patch.object(speech_engines, "asr_doubao_ime_stream", side_effect=_fail_stream), \
+                 mock.patch.object(speech_engines, "asr_siliconflow", side_effect=_sf_ok):
+                feed_t = asyncio.create_task(_feed())
+                res = await speech_engines.run_asr_stream_pipeline(q, cfg)
+                await feed_t
+                return res
+
+        txt2, eng2, status2 = asyncio.run(_run_priority_fallback())
+        self.assertEqual(("现在几点了", "sf", "ok"), (txt2, eng2, status2))
+
+        # 3. _is_streaming_asr_engine respects per-engine stream toggle & auc_turbo
+        c_off = config_store._coerce_config({
+            "doubao_asr_stream": False,
+            "doubao_web_asr_stream": False,
+            "xf_asr_stream": False,
+        })
+        self.assertTrue(speech_engines._is_streaming_asr_engine("doubao_ime", c_off))
+        self.assertFalse(speech_engines._is_streaming_asr_engine("doubao", c_off))
+        self.assertFalse(speech_engines._is_streaming_asr_engine("doubao_web", c_off))
+        self.assertFalse(speech_engines._is_streaming_asr_engine("xf", c_off))
+        self.assertFalse(speech_engines._is_streaming_asr_engine("sf", config_store.DEFAULT_CONFIG))
+        c_turbo = config_store._coerce_config({"doubao_asr_resource": "volc.bigasr.auc_turbo"})
+        self.assertFalse(speech_engines._is_streaming_asr_engine("doubao", c_turbo))
+
+    def test_local_speech_config_stream_detection_and_webui(self):
+        cfg = config_store._coerce_config({
+            "asr_chain": "r1_speech,doubao_ime",
+            "tts_chain": "local_tts,edge",
+            "local_speech_url": "http://192.168.1.11:8099/",
+            "local_asr_engine": "qwen3",
+            "local_tts_engine": "suxin",
+            "local_tts_stream": True,
+            "local_timeout_s": 18,
+        })
+        self.assertEqual(["local", "doubao_ime"], cfg["asr_chain"])
+        self.assertEqual(["local", "edge"], cfg["tts_chain"])
+        self.assertEqual("http://192.168.1.11:8099", cfg["local_speech_url"])
+        self.assertEqual("qwen3", cfg["local_asr_engine"])
+        self.assertEqual("suxin", cfg["local_tts_engine"])
+        self.assertEqual(18.0, cfg["local_timeout_s"])
+
+        # Local ASR is always non-streaming
+        self.assertFalse(speech_engines._is_streaming_asr_engine("local", cfg))
+
+        # Local TTS streaming capability strictly depends on selected engine & probe cache
+        speech_engines._LOCAL_PROBE_CACHE.clear()
+        self.assertEqual("native", speech_engines.local_tts_stream_mode("suxin"))
+        self.assertEqual("sentence", speech_engines.local_tts_stream_mode("melo"))
+        self.assertEqual("none", speech_engines.local_tts_stream_mode("moss"))
+        self.assertEqual("none", speech_engines.local_tts_stream_mode("edge"))
+        self.assertEqual("native", speech_engines.local_tts_stream_mode("auto", {"tts_primary": "suxin"}))
+        self.assertEqual("none", speech_engines.local_tts_stream_mode("auto", {"tts_primary": "moss"}))
+
+        # edge is removed from local_tts_engine (coerced to auto) & local_tts_format supports wav
+        c_edge = config_store._coerce_config({"local_tts_engine": "edge", "local_tts_format": "wav"})
+        self.assertEqual("auto", c_edge["local_tts_engine"])
+        self.assertEqual("wav", c_edge["local_tts_format"])
+
+        self.assertTrue(speech_engines.is_tts_stream_enabled("local", cfg))
+        cfg_moss = {**cfg, "local_tts_engine": "moss"}
+        self.assertFalse(speech_engines.is_tts_stream_enabled("local", cfg_moss))
+        speech_engines._LOCAL_PROBE_CACHE["http://192.168.1.11:8099"] = {"stream_endpoint": False, "config": {"tts_primary": "suxin"}}
+        self.assertFalse(speech_engines.is_tts_stream_enabled("local", cfg))
+        speech_engines._LOCAL_PROBE_CACHE.clear()
+
+        import webui_html
+        html = webui_html.GATEWAY_WEBUI_HTML
+        for marker in (
+            'id="local_speech_url"', 'id="local_asr_engine"', 'id="local_tts_engine"',
+            'id="local_tts_format"', 'id="local_tts_voice"', 'id="local_tts_stream"', 'probeLocalSpeech',
+        ):
+            self.assertIn(marker, html)
 
 
 if __name__ == "__main__":

@@ -1,0 +1,38 @@
+services:
+  r1-speech:
+    image: r1-speech:0.4.0
+    build: ./app
+    container_name: r1-speech
+    # 与 r1-gateway 同网络命名空间，走 127.0.0.1:8099 零 NAT 开销
+    network_mode: host
+    restart: unless-stopped
+    # 监听 0.0.0.0 以便局域网访问 Web 控制台；防火墙 ufw 仅放行 192.168.1.0/24 -> 8099。
+    # 本机服务（r1-gateway 等）仍可走 127.0.0.1:8099。
+    command: ["python", "-m", "uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8099"]
+    # 实测（2026-12-25 v0.3）：paraformer 0.20G + qwen3 1.63G + melo 0.45G + suxin 0.23G + edge 0.05G
+    # ≈ 2.56G 常驻，另 moss 按需 2.1G（用完即卸）。容器 10G 上限（memswap 禁换页）；宿主机 11.9G。
+    mem_limit: 10000m
+    memswap_limit: 10000m
+    # CPU 配额 16 核（宿主机 16 逻辑核全开）；线程数 8（实测 4~8 最优，16 变慢）。
+    cpus: 16.0
+    environment:
+      - TZ=Asia/Shanghai
+      - OMP_NUM_THREADS=8
+      - MKL_NUM_THREADS=8
+      - HF_ENDPOINT=https://hf-mirror.com
+      - R1_LOAD=hot
+      - R1_EDGE_ENABLED=0
+      - R1_IDLE_TTS_S=1800
+      - R1_MEM_BUDGET_G=9.5
+      - R1_TTS_PRIMARY=melo
+      - R1_TTS_FALLBACK=suxin
+      - R1_ASR_PRIMARY=paraformer
+      - R1_ASR_QUALITY=qwen3
+    volumes:
+      - /opt/r1-speech/models:/models:ro
+      - /opt/r1-speech/data:/data
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8099/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3

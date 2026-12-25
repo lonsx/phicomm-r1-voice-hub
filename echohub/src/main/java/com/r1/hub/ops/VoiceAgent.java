@@ -1251,6 +1251,22 @@ public final class VoiceAgent {
                 mapStr(vals, args, "gw.doubaoVoice", "doubao_voice", "doubaoVoice");
                 mapStr(vals, args, "gw.doubaoAsrResource", "doubao_asr_resource", "doubaoAsrResource");
                 mapStr(vals, args, "gw.doubaoTtsResource", "doubao_tts_resource", "doubaoTtsResource");
+                if (args.has("doubao_asr_stream") || args.has("doubaoAsrStream")) {
+                    J.put(vals, "gw.doubaoAsrStream", Boolean.valueOf(
+                            args.optBoolean("doubao_asr_stream", args.optBoolean("doubaoAsrStream", true))));
+                }
+                if (args.has("xf_asr_stream") || args.has("xfAsrStream")) {
+                    J.put(vals, "gw.xfAsrStream", Boolean.valueOf(
+                            args.optBoolean("xf_asr_stream", args.optBoolean("xfAsrStream", true))));
+                }
+                if (args.has("gw_asr_stream") || args.has("gwAsrStream")) {
+                    J.put(vals, "gw.asrStream", Boolean.valueOf(
+                            args.optBoolean("gw_asr_stream", args.optBoolean("gwAsrStream", true))));
+                }
+                if (args.has("gw_tts_stream") || args.has("gwTtsStream")) {
+                    J.put(vals, "gw.ttsStream", Boolean.valueOf(
+                            args.optBoolean("gw_tts_stream", args.optBoolean("gwTtsStream", true))));
+                }
                 mapStr(vals, args, "gw.xfAppId", "app_id", "appId");
                 mapStr(vals, args, "gw.xfApiKey", "api_key", "apiKey");
                 mapStr(vals, args, "gw.xfApiSecret", "api_secret", "apiSecret");
@@ -1602,6 +1618,10 @@ public final class VoiceAgent {
         J.put(d, "doubao_voice", cfgStr("gw.doubaoVoice", "zh_female_vv_uranus_bigtts"));
         J.put(d, "doubao_asr_resource", cfgStr("gw.doubaoAsrResource", "volc.seedasr.sauc.duration"));
         J.put(d, "doubao_tts_resource", cfgStr("gw.doubaoTtsResource", "seed-tts-2.0"));
+        J.put(d, "doubao_asr_stream", Boolean.valueOf(ConfigAgent.getBool("gw.doubaoAsrStream")));
+        J.put(d, "xf_asr_stream", Boolean.valueOf(ConfigAgent.getBool("gw.xfAsrStream")));
+        J.put(d, "gw_asr_stream", Boolean.valueOf(ConfigAgent.getBool("gw.asrStream")));
+        J.put(d, "gw_tts_stream", Boolean.valueOf(ConfigAgent.getBool("gw.ttsStream")));
         J.put(d, "app_id", cfgStr("gw.xfAppId", ""));
         J.put(d, "api_key", cfgStr("gw.xfApiKey", ""));
         J.put(d, "api_secret", cfgStr("gw.xfApiSecret", ""));

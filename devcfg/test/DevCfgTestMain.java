@@ -1241,8 +1241,32 @@ public final class DevCfgTestMain {
 
         AlarmBridge.handle("vol", new JSONObject("{\"volume\":72}"));
         eq("AlarmBridge vol 设置并读回", 72, AlarmBridge.handle("list", new JSONObject()).optJSONObject("data").optInt("volume"));
-        VoiceGateway.writeConfig(null, new JSONObject("{\"night_light_enabled\":true,\"alarm_volume\":55}"));
+        VoiceGateway.writeConfig(null, new JSONObject("{\"night_light_enabled\":true,\"alarm_volume\":55,\"gw_doubao_asr_stream\":false,\"gw_xf_asr_stream\":false,\"gw_asr_stream\":false,\"gw_tts_stream\":false}"));
         eq("VoiceGateway night_light_enabled 同步", true, VoiceGateway.readConfig(null).optBoolean("night_light_enabled"));
+        eq("VoiceGateway doubao_asr_stream 关闭", false, VoiceGateway.readConfig(null).optBoolean("doubao_asr_stream", true));
+        eq("VoiceGateway xf_asr_stream 关闭", false, VoiceGateway.readConfig(null).optBoolean("xf_asr_stream", true));
+        eq("VoiceGateway gw_asr_stream 关闭", false, VoiceGateway.readConfig(null).optBoolean("gw_asr_stream", true));
+        eq("VoiceGateway gw_tts_stream 关闭", false, VoiceGateway.readConfig(null).optBoolean("gw_tts_stream", true));
+        VoiceGateway.writeConfig(null, new JSONObject("{\"gw_doubao_asr_stream\":true,\"gw_xf_asr_stream\":true,\"gw_asr_stream\":true,\"gw_tts_stream\":true}"));
+        eq("VoiceGateway 流式开关恢复开启", true, VoiceGateway.readConfig(null).optBoolean("doubao_asr_stream", false)
+                && VoiceGateway.readConfig(null).optBoolean("xf_asr_stream", false)
+                && VoiceGateway.readConfig(null).optBoolean("gw_asr_stream", false)
+                && VoiceGateway.readConfig(null).optBoolean("gw_tts_stream", false));
+        GatewayAsrStreamClient.Endpoint epHttp = GatewayAsrStreamClient.parseStreamEndpoint("http://192.168.1.11:8090/");
+        eq("GW WS http->ws endpoint", "false:192.168.1.11:8090:/asr_stream",
+                epHttp == null ? "null" : (epHttp.tls + ":" + epHttp.host + ":" + epHttp.port + ":" + epHttp.path));
+        GatewayAsrStreamClient.Endpoint epHttps = GatewayAsrStreamClient.parseStreamEndpoint("https://gw.example.com/r1/");
+        eq("GW WS https->wss endpoint", "true:gw.example.com:443:/r1/asr_stream",
+                epHttps == null ? "null" : (epHttps.tls + ":" + epHttps.host + ":" + epHttps.port + ":" + epHttps.path));
+        VoiceGateway.resetGatewayHealthForTest();
+        String multiGw = "http://192.168.1.12:8090,http://192.168.1.11:8090";
+        eq("GW 初始顺序保持主优先", "http://192.168.1.12:8090", VoiceGateway.orderedGatewayUrls(multiGw).get(0));
+        VoiceGateway.markGatewayUnhealthy("http://192.168.1.12:8090");
+        eq("GW 主网关冷却中自动优先备网关", "http://192.168.1.11:8090", VoiceGateway.orderedGatewayUrls(multiGw).get(0));
+        eq("GW 主网关仍在冷却列表中", true, VoiceGateway.isGatewayInCooldown("http://192.168.1.12:8090"));
+        VoiceGateway.markGatewayHealthy("http://192.168.1.12:8090");
+        eq("GW 主网关恢复健康切回首位", "http://192.168.1.12:8090", VoiceGateway.orderedGatewayUrls(multiGw).get(0));
+        VoiceGateway.resetGatewayHealthForTest();
         eq("VoiceGateway alarm_volume 同步", 55, AlarmBridge.getAlarmVolume());
         VoiceGateway.writeConfig(null, new JSONObject("{\"night_light_enabled\":false}"));
         eq("TopKeyController 非响铃单击放行", false, TopKeyController.onClick());

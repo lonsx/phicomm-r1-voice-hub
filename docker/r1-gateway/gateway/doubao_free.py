@@ -618,6 +618,54 @@ def encode_pcm_to_opus_frames(pcm_data: bytes, sample_rate: int = 16000, channel
     return frames
 
 
+class _OpusStreamEncoder:
+    """增量 Opus 编码器（16kHz mono 20ms 帧），用于端到端实时流式 ASR。"""
+
+    def __init__(self, sample_rate: int = 16000, channels: int = 1, frame_ms: int = 20):
+        try:
+            import opuslib  # type: ignore
+        except Exception as e:
+            raise RuntimeError(f"缺少 opuslib/libopus0 依赖，请重建容器镜像: {e}") from e
+        self._enc = opuslib.Encoder(sample_rate, channels, opuslib.APPLICATION_VOIP)
+        try:
+            self._enc.complexity = 4
+        except Exception:
+            pass
+        self._samples_per_frame = sample_rate * frame_ms // 1000
+        self._bytes_per_frame = self._samples_per_frame * channels * 2
+        self._buf = bytearray()
+        self.emitted = 0
+
+    def feed(self, pcm_chunk: bytes) -> List[bytes]:
+        if pcm_chunk:
+            self._buf += pcm_chunk
+        frames: List[bytes] = []
+        bpf = self._bytes_per_frame
+        spf = self._samples_per_frame
+        while len(self._buf) >= bpf:
+            raw = bytes(self._buf[:bpf])
+            del self._buf[:bpf]
+            frames.append(self._enc.encode(raw, spf))
+            self.emitted += 1
+        return frames
+
+    def finish(self) -> List[bytes]:
+        if len(self._buf) & 1:
+            del self._buf[-1:]
+        frames: List[bytes] = []
+        bpf = self._bytes_per_frame
+        spf = self._samples_per_frame
+        if self._buf:
+            pad = bytes(self._buf) + b"\x00" * (bpf - len(self._buf))
+            self._buf.clear()
+            frames.append(self._enc.encode(pad, spf))
+            self.emitted += 1
+        elif self.emitted == 0:
+            frames.append(self._enc.encode(b"\x00" * bpf, spf))
+            self.emitted += 1
+        return frames
+
+
 # ==================== 豆包输入法设备注册与 ASR ====================
 
 def load_ime_creds() -> Optional[Dict[str, Any]]:
@@ -1146,6 +1194,199 @@ async def asr_doubao_ime(wav_bytes: bytes, cfg: Dict[str, Any]) -> str:
     raise last_err or TimeoutError("doubao_ime upstream unstable (all retries failed)")
 
 
+async def asr_doubao_ime_stream(
+    pcm_queue: asyncio.Queue,
+    cfg: Dict[str, Any],
+    *,
+    first_result_timeout_s: float = 2.5,
+    endpoint: str = "frontierx",
+    use_sdk_key: bool = True,
+) -> str:
+    """豆包输入法 1.5.10 端到端实时流式 ASR（边收 PCM 边编码 Opus 边上行）。"""
+    timeout_s = max(5.0, float(cfg.get("asr_timeout_s", 5.0)))
+    creds = await ensure_ime_creds(timeout_s=timeout_s)
+    device_id = str(creds["device_id"])
+    token = IME_SDK_APP_KEY if use_sdk_key else (str(creds.get("token") or "") or IME_SDK_APP_KEY)
+    enable_punc = bool(cfg.get("doubao_ime_enable_punc", True))
+    app_name = str(cfg.get("doubao_ime_app_name") or "com.android.chrome").strip()
+    raw_pace = cfg.get("doubao_ime_frame_pace_ms", IME_FAST_PACE_MS)
+    try:
+        pace_ms = max(0.0, min(float(IME_FRAME_DURATION_MS), float(raw_pace)))
+    except (TypeError, ValueError):
+        pace_ms = IME_FAST_PACE_MS
+    interval_s = pace_ms / 1000.0
+
+    ws_url, headers = build_ime_ws_endpoint(device_id, endpoint=endpoint)
+    extra_obj: Dict[str, Any] = {
+        "app_name": app_name,
+        "cell_compress_rate": int(creds.get("cell_compress_rate") or 8),
+        "did": device_id,
+        "enable_asr_threepass": True,
+        "enable_asr_twopass": True,
+        "input_mode": "tool",
+    }
+    if creds.get("asr_params"):
+        extra_obj["asr_params"] = str(creds["asr_params"])
+    session_payload = json.dumps({
+        "audio_info": {"channel": 1, "format": "speech_opus", "sample_rate": 16000},
+        "enable_punctuation": enable_punc,
+        "enable_speech_rejection": False,
+        "extra": extra_obj,
+    }, ensure_ascii=False)
+    req_id = str(uuid.uuid4())
+    merger = StreamingMerger()
+    init_timeout_s = min(timeout_s, 2.5)
+    enc = _OpusStreamEncoder(16000, 1, IME_FRAME_DURATION_MS)
+
+    async with _ws_connect(ws_url, headers=headers, open_timeout=min(timeout_s, 3.0)) as ws:
+        await ws.send(encode_asr_request(token=token, method_name="StartTask", request_id=req_id))
+        raw = await asyncio.wait_for(ws.recv(), timeout=init_timeout_s)
+        p = decode_asr_response(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
+        if p["message_type"] in ("TaskFailed", "SessionFailed"):
+            raise RuntimeError(f"doubao_ime StartTask failed: {p['status_code']} {p['status_message']}")
+
+        await ws.send(encode_asr_request(token=token, method_name="StartSession", payload=session_payload, request_id=req_id))
+        raw = await asyncio.wait_for(ws.recv(), timeout=init_timeout_s)
+        p = decode_asr_response(raw if isinstance(raw, bytes) else raw.encode("utf-8"))
+        if p["message_type"] in ("TaskFailed", "SessionFailed"):
+            raise RuntimeError(f"doubao_ime StartSession failed: {p['status_code']} {p['status_message']}")
+
+        send_done = asyncio.Event()
+        stop_send = asyncio.Event()
+        send_stats: Dict[str, Any] = {"frames_sent": 0, "send_elapsed_ms": 0.0}
+        recv_stats: Dict[str, Any] = {
+            "last_pk": None,
+            "hb_count": 0,
+            "finished_seen": False,
+            "got_any_text": False,
+        }
+
+        async def _send() -> None:
+            send_t0 = time.monotonic()
+            frame_idx = 0
+            ts_ms = int(time.time() * 1000)
+            try:
+                while not stop_send.is_set():
+                    chunk = await pcm_queue.get()
+                    if chunk is None:
+                        tail_frames = enc.finish()
+                        for j, frame in enumerate(tail_frames):
+                            if stop_send.is_set():
+                                break
+                            is_last = (j == len(tail_frames) - 1)
+                            if frame_idx == 0 and is_last:
+                                fs = FRAME_STATE_LAST
+                            elif frame_idx == 0:
+                                fs = FRAME_STATE_FIRST
+                            elif is_last:
+                                fs = FRAME_STATE_LAST
+                            else:
+                                fs = FRAME_STATE_MIDDLE
+                            meta = json.dumps({"extra": {}, "timestamp_ms": ts_ms + frame_idx * IME_FRAME_DURATION_MS})
+                            await ws.send(encode_asr_request(
+                                method_name="TaskRequest",
+                                payload=meta,
+                                audio_data=frame,
+                                request_id=req_id,
+                                frame_state=fs,
+                            ))
+                            frame_idx += 1
+                            if interval_s > 0 and not is_last:
+                                await asyncio.sleep(interval_s)
+                        if not stop_send.is_set():
+                            await ws.send(encode_asr_request(token=token, method_name="FinishSession", request_id=req_id))
+                        break
+                    frames = enc.feed(chunk)
+                    for j, frame in enumerate(frames):
+                        if stop_send.is_set():
+                            break
+                        fs = FRAME_STATE_FIRST if frame_idx == 0 else FRAME_STATE_MIDDLE
+                        meta = json.dumps({"extra": {}, "timestamp_ms": ts_ms + frame_idx * IME_FRAME_DURATION_MS})
+                        await ws.send(encode_asr_request(
+                            method_name="TaskRequest",
+                            payload=meta,
+                            audio_data=frame,
+                            request_id=req_id,
+                            frame_state=fs,
+                        ))
+                        frame_idx += 1
+                        if interval_s > 0 and j < len(frames) - 1:
+                            await asyncio.sleep(interval_s)
+            finally:
+                send_stats["frames_sent"] = frame_idx
+                send_stats["send_elapsed_ms"] = round((time.monotonic() - send_t0) * 1000.0, 1)
+                send_done.set()
+
+        async def _recv() -> None:
+            first_result_deadline: Optional[float] = None
+            while True:
+                now = time.monotonic()
+                if send_done.is_set() and not recv_stats["got_any_text"]:
+                    if first_result_deadline is None:
+                        first_result_deadline = now + first_result_timeout_s
+                    rem = first_result_deadline - now
+                    if rem <= 0:
+                        raise TimeoutError(
+                            f"doubao_ime stream silent after FinishSession "
+                            f"(packet_number={recv_stats['last_pk']}, heartbeats={recv_stats['hb_count']})"
+                        )
+                    wait_t = rem
+                elif recv_stats["got_any_text"] and send_done.is_set():
+                    wait_t = min(timeout_s, 2.5)
+                else:
+                    wait_t = 35.0
+                msg = await asyncio.wait_for(ws.recv(), timeout=wait_t)
+                pb = decode_asr_response(msg if isinstance(msg, bytes) else msg.encode("utf-8"))
+                mt = pb["message_type"]
+                if mt in ("TaskFailed", "SessionFailed"):
+                    raise RuntimeError(f"doubao_ime {mt}: {pb['status_code']} {pb['status_message']}")
+                if pb["result_json"]:
+                    try:
+                        j = json.loads(pb["result_json"])
+                        if isinstance(j, dict):
+                            ex = j.get("extra")
+                            if isinstance(ex, dict) and "packet_number" in ex:
+                                try:
+                                    pk = int(ex["packet_number"])
+                                    if pk >= 0:
+                                        recv_stats["last_pk"] = pk
+                                except (TypeError, ValueError):
+                                    pass
+                            rs = j.get("results")
+                            has_text = isinstance(rs, list) and any(
+                                isinstance(it, dict) and str(it.get("text") or "").strip()
+                                for it in rs
+                            )
+                            if has_text:
+                                recv_stats["got_any_text"] = True
+                            elif rs is None:
+                                recv_stats["hb_count"] += 1
+                            merger.accept_json(j)
+                    except Exception:
+                        pass
+                if mt == "SessionFinished":
+                    recv_stats["finished_seen"] = True
+                    return
+
+        send_task = asyncio.create_task(_send())
+        try:
+            await _recv()
+        finally:
+            stop_send.set()
+            send_task.cancel()
+            await asyncio.gather(send_task, return_exceptions=True)
+        txt = merger.text()
+        if not txt:
+            if recv_stats["finished_seen"]:
+                raise RuntimeError(
+                    f"doubao_ime stream silent finish "
+                    f"(packet_number={recv_stats['last_pk']}, heartbeats={recv_stats['hb_count']}, "
+                    f"send_ms={send_stats['send_elapsed_ms']})"
+                )
+            raise DoubaoNoSpeech("doubao_ime stream empty text")
+        return txt
+
+
 # ==================== 豆包网页账号扫码登录与 ASR ====================
 
 def _gen_numeric_id() -> str:
@@ -1475,6 +1716,7 @@ async def asr_doubao_web(
     }
     # 末尾附加 0.4s 静音，帮助服务端 VAD 迅速定稿出 finish；探活模式只发原始静音即可
     pcm_padded = pcm if probe_mode else (pcm + bytes(12800))
+    use_stream = bool(cfg.get("doubao_web_asr_stream", True)) and not probe_mode
 
     async def _run() -> str:
         async with _ws_connect(ws_url, headers=headers, open_timeout=min(timeout_s, 6.0)) as ws:
@@ -1483,8 +1725,11 @@ async def asr_doubao_web(
 
             async def _send() -> None:
                 try:
-                    for off in range(0, len(pcm_padded), WEB_CHUNK_BYTES):
-                        await ws.send(pcm_padded[off:off + WEB_CHUNK_BYTES])
+                    if not use_stream:
+                        await ws.send(pcm_padded)
+                    else:
+                        for off in range(0, len(pcm_padded), WEB_CHUNK_BYTES):
+                            await ws.send(pcm_padded[off:off + WEB_CHUNK_BYTES])
                 finally:
                     send_done.set()
 
@@ -1556,6 +1801,89 @@ async def asr_doubao_web(
 
     run_timeout = 5.0 if probe_mode else (timeout_s + max(3.0, len(pcm) / 32000.0))
     return await asyncio.wait_for(_run(), timeout=run_timeout)
+
+
+async def asr_doubao_web_stream(pcm_queue: asyncio.Queue, cfg: Dict[str, Any]) -> str:
+    """豆包网页账号端到端实时流式 ASR（边收 PCM 边直推 ws-samantha）。"""
+    sess = load_web_session()
+    if not sess:
+        raise DoubaoWebAuthError("doubao_web not logged in")
+    timeout_s = max(4.0, float(cfg.get("asr_timeout_s", 5.0)))
+    ws_url = build_doubao_web_ws_url(sess["device_id"], sess["web_id"])
+    headers = {
+        "Cookie": cookie_header_from_dict(sess["cookies"]),
+        "Origin": WEB_ORIGIN,
+        "User-Agent": WEB_USER_AGENT,
+    }
+
+    async with _ws_connect(ws_url, headers=headers, open_timeout=min(timeout_s, 6.0)) as ws:
+        best_text = ""
+        send_done = asyncio.Event()
+
+        async def _send() -> None:
+            try:
+                while True:
+                    chunk = await pcm_queue.get()
+                    if chunk is None:
+                        await ws.send(bytes(12800))  # 0.4s trailing silence
+                        break
+                    if not chunk:
+                        continue
+                    for off in range(0, len(chunk), WEB_CHUNK_BYTES):
+                        await ws.send(chunk[off:off + WEB_CHUNK_BYTES])
+            finally:
+                send_done.set()
+
+        async def _recv() -> str:
+            nonlocal best_text
+            last_text_at: Optional[float] = None
+            send_finished_at: Optional[float] = None
+            saw_server_ack = False
+            while True:
+                now = time.monotonic()
+                if send_done.is_set() and send_finished_at is None:
+                    send_finished_at = now
+                if send_done.is_set() and best_text and last_text_at is not None:
+                    wait_t = max(0.05, WEB_QUIET_PERIOD_S - (now - last_text_at))
+                elif send_done.is_set() and send_finished_at is not None:
+                    sil_lim = min(timeout_s, 2.0) if saw_server_ack else timeout_s
+                    rem = sil_lim - (now - send_finished_at)
+                    if rem <= 0:
+                        raise DoubaoNoSpeech("doubao_web stream empty text")
+                    wait_t = min(rem, 1.0)
+                else:
+                    wait_t = 2.0
+                try:
+                    msg = await asyncio.wait_for(ws.recv(), timeout=wait_t)
+                except asyncio.TimeoutError:
+                    if send_done.is_set() and best_text and last_text_at is not None:
+                        if time.monotonic() - last_text_at >= WEB_QUIET_PERIOD_S:
+                            return best_text
+                    if send_done.is_set() and last_text_at is None and send_finished_at is not None:
+                        sil_lim = min(timeout_s, 2.0) if saw_server_ack else timeout_s
+                        if time.monotonic() - send_finished_at >= sil_lim:
+                            raise DoubaoNoSpeech("doubao_web stream empty text")
+                    continue
+                except websockets.exceptions.ConnectionClosed:
+                    if best_text:
+                        return best_text
+                    raise DoubaoNoSpeech("doubao_web stream closed without text")
+                txt, finished = _handle_web_message(msg)
+                saw_server_ack = True
+                if txt:
+                    best_text = txt
+                    last_text_at = time.monotonic()
+                if finished:
+                    if not best_text:
+                        raise DoubaoNoSpeech("doubao_web stream finish without text")
+                    return best_text
+
+        send_task = asyncio.create_task(_send())
+        try:
+            return await _recv()
+        finally:
+            send_task.cancel()
+            await asyncio.gather(send_task, return_exceptions=True)
 
 
 # ==================== 豆包网页账号 TTS（复刻 callmerio/doubao-tts & VanillaNahida/doubao-tts-webui） ====================

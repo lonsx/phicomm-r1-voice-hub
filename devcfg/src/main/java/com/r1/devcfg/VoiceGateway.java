@@ -172,10 +172,22 @@ final class VoiceGateway {
     private static volatile String doubaoVoice = DoubaoClient.DEFAULT_VOICE;
     private static volatile String doubaoAsrResource = DoubaoClient.DEFAULT_ASR_RESOURCE;
     private static volatile String doubaoTtsResource = DoubaoClient.DEFAULT_TTS_RESOURCE;
+    private static volatile boolean doubaoAsrStream = true;
+    private static volatile boolean xfAsrStream = true;
+    private static volatile boolean gwAsrStream = true;
+    private static volatile boolean gwTtsStream = true;
     private static volatile DoubaoClient.StreamingSession activeDoubaoAsr = null;
     private static volatile XunfeiClient.StreamingSession activeXunfeiAsr = null;
+    private static volatile GatewayAsrStreamClient.StreamingSession activeGwAsr = null;
+    private static volatile String activeGwAsrUrl = "";
     private static final Map<String, String[]> GATEWAY_PROTO_CACHE =
             new java.util.concurrent.ConcurrentHashMap<String, String[]>();
+    private static final Map<String, Long> GATEWAY_COOLDOWN_UNTIL =
+            new java.util.concurrent.ConcurrentHashMap<String, Long>();
+    private static final long GATEWAY_COOLDOWN_MS = 60000L;
+    private static final long GATEWAY_PROBE_INTERVAL_MS = 30000L;
+    private static volatile long lastGwProbeAtMs = 0L;
+    private static final AtomicBoolean GW_PROBE_RUNNING = new AtomicBoolean(false);
     private static volatile String ttsEngine = "edge";
     private static volatile String edgeVoice = "zh-CN-XiaoxiaoNeural";
     private static volatile String xfAppId = "";
@@ -290,6 +302,10 @@ final class VoiceGateway {
             doubaoVoice = def(spStr(sp, "doubao_voice", ""), DoubaoClient.DEFAULT_VOICE);
             doubaoAsrResource = def(spStr(sp, "doubao_asr_resource", ""), DoubaoClient.DEFAULT_ASR_RESOURCE);
             doubaoTtsResource = def(spStr(sp, "doubao_tts_resource", ""), DoubaoClient.DEFAULT_TTS_RESOURCE);
+            doubaoAsrStream = spBool(sp, "doubao_asr_stream", true);
+            xfAsrStream = spBool(sp, "xf_asr_stream", true);
+            gwAsrStream = spBool(sp, "gw_asr_stream", true);
+            gwTtsStream = spBool(sp, "gw_tts_stream", true);
             ttsEngine = def(spStr(sp, "tts_engine", ""), "edge");
             edgeVoice = def(spStr(sp, "edge_voice", ""), "zh-CN-XiaoxiaoNeural");
             xfAppId = nz(spStr(sp, "xf_app_id", ""));
@@ -401,6 +417,7 @@ final class VoiceGateway {
         if (values.has("gw_url")) {
             gwUrl = normUrlList(values.optString("gw_url", ""));
             GATEWAY_PROTO_CACHE.clear();
+            GATEWAY_COOLDOWN_UNTIL.clear();
             edPutStr(ed, "gw_url", gwUrl);
             touched = true;
         }
@@ -469,6 +486,26 @@ final class VoiceGateway {
         if (values.has("gw_doubao_tts_resource")) {
             doubaoTtsResource = def(values.optString("gw_doubao_tts_resource", ""), DoubaoClient.DEFAULT_TTS_RESOURCE);
             edPutStr(ed, "doubao_tts_resource", doubaoTtsResource);
+            touched = true;
+        }
+        if (values.has("gw_doubao_asr_stream")) {
+            doubaoAsrStream = asBool(values.opt("gw_doubao_asr_stream"));
+            edPutBool(ed, "doubao_asr_stream", doubaoAsrStream);
+            touched = true;
+        }
+        if (values.has("gw_xf_asr_stream")) {
+            xfAsrStream = asBool(values.opt("gw_xf_asr_stream"));
+            edPutBool(ed, "xf_asr_stream", xfAsrStream);
+            touched = true;
+        }
+        if (values.has("gw_asr_stream")) {
+            gwAsrStream = asBool(values.opt("gw_asr_stream"));
+            edPutBool(ed, "gw_asr_stream", gwAsrStream);
+            touched = true;
+        }
+        if (values.has("gw_tts_stream")) {
+            gwTtsStream = asBool(values.opt("gw_tts_stream"));
+            edPutBool(ed, "gw_tts_stream", gwTtsStream);
             touched = true;
         }
         if (values.has("gw_asr_model")) {
@@ -630,6 +667,10 @@ final class VoiceGateway {
         J.put(o, "doubao_voice", doubaoVoice);
         J.put(o, "doubao_asr_resource", doubaoAsrResource);
         J.put(o, "doubao_tts_resource", doubaoTtsResource);
+        J.put(o, "doubao_asr_stream", Boolean.valueOf(doubaoAsrStream));
+        J.put(o, "xf_asr_stream", Boolean.valueOf(xfAsrStream));
+        J.put(o, "gw_asr_stream", Boolean.valueOf(gwAsrStream));
+        J.put(o, "gw_tts_stream", Boolean.valueOf(gwTtsStream));
         J.put(o, "chat_rounds", Integer.valueOf(chatRounds));
         J.put(o, "has_sf_key", Boolean.valueOf(!splitMulti(sfKey).isEmpty()));
         J.put(o, "has_xf", Boolean.valueOf(!splitXunfeiCredentials(xfAppId, xfApiKey, xfApiSecret).isEmpty()));
@@ -897,6 +938,10 @@ final class VoiceGateway {
         activeDoubaoAsr = null;
         final XunfeiClient.StreamingSession liveXunfei = activeXunfeiAsr;
         activeXunfeiAsr = null;
+        final GatewayAsrStreamClient.StreamingSession liveGw = activeGwAsr;
+        activeGwAsr = null;
+        final String liveGwUrl = activeGwAsrUrl;
+        activeGwAsrUrl = "";
         long durMs = (asrRecordStopMs > asrRecordStartMs && asrRecordStartMs > 0L)
                 ? (asrRecordStopMs - asrRecordStartMs) : 0L;
         if (liveDoubao != null) {
@@ -905,13 +950,16 @@ final class VoiceGateway {
         if (liveXunfei != null) {
             liveXunfei.signalStop(durMs);
         }
+        if (liveGw != null) {
+            liveGw.signalStop(durMs);
+        }
         final Object fLight = light != null ? light : lastLight;
         final Object fCtx = ctx != null ? ctx : lastCtx;
         EXEC.submit(new Runnable() {
             @Override
             public void run() {
                 try {
-                    processSessionWithStartIndex(appCtx, fCtx, fLight, 0, liveDoubao, liveXunfei);
+                    processSessionWithStartIndex(appCtx, fCtx, fLight, 0, liveDoubao, liveXunfei, liveGw, liveGwUrl);
                 } catch (Throwable t) {
                     L.e("[gw] 会话处理异常", t);
                     restoreWakeup(fCtx, fLight);
@@ -1259,18 +1307,22 @@ final class VoiceGateway {
     // ==================== 录音采集 + ASR + NLU + TTS ====================
 
     private static void processSessionWithStartIndex(Object appCtx, Object ctx, Object light, int startIdx) {
-        processSessionWithStartIndex(appCtx, ctx, light, startIdx, null, null);
+        processSessionWithStartIndex(appCtx, ctx, light, startIdx, null, null, null, "");
     }
 
     private static void processSessionWithStartIndex(
             Object appCtx, Object ctx, Object light, int startIdx,
             DoubaoClient.StreamingSession liveDoubao,
-            XunfeiClient.StreamingSession liveXunfei) {
+            XunfeiClient.StreamingSession liveXunfei,
+            GatewayAsrStreamClient.StreamingSession liveGw,
+            String liveGwUrl) {
         String streamedText = "";
         byte[] streamedMono = null;
         String liveDoubaoErr = "";
         boolean liveDoubaoTried = (startIdx == 0 && liveDoubao != null);
         boolean liveXunfeiTried = (startIdx == 0 && liveXunfei != null);
+        boolean liveGwTried = (startIdx == 0 && liveGw != null);
+        boolean liveGwNoSpeech = false;
         String liveEngine = "";
         if (liveDoubaoTried) {
             DoubaoClient.StreamingResult sr = liveDoubao.awaitResult(4000L);
@@ -1292,6 +1344,22 @@ final class VoiceGateway {
             if (sr.monoPcm != null && sr.monoPcm.length >= 3200) streamedMono = sr.monoPcm;
             if (!sr.error.isEmpty()) {
                 L.w("[xf] 实时流式识别反馈: " + sr.error);
+            }
+        } else if (liveGwTried) {
+            GatewayAsrStreamClient.StreamingResult sr = liveGw.awaitResult(5500L);
+            if ("ok".equals(sr.status) && !sr.text.isEmpty()) {
+                streamedText = sr.text;
+                liveEngine = sr.engine.isEmpty() ? "gw" : ("gw:" + sr.engine);
+                if (!liveGwUrl.isEmpty()) markGatewayHealthy(liveGwUrl);
+            } else if ("no_speech".equals(sr.status)) {
+                liveGwNoSpeech = true;
+                if (!liveGwUrl.isEmpty()) markGatewayHealthy(liveGwUrl);
+            } else if ("error".equals(sr.status) && !liveGwUrl.isEmpty() && !sr.error.isEmpty()) {
+                markGatewayUnhealthy(liveGwUrl);
+            }
+            if (sr.monoPcm != null && sr.monoPcm.length >= 3200) streamedMono = sr.monoPcm;
+            if (!sr.error.isEmpty()) {
+                L.w("[gw-asr] 实时流式识别反馈: " + sr.error);
             }
         }
 
@@ -1335,7 +1403,10 @@ final class VoiceGateway {
         String[] statusOut = new String[]{""};
         String text = streamedText;
         if (text.isEmpty()) {
-            if (startIdx == 0 && isSilentPcm(rms, maxWinRms, peak)) {
+            if (liveGwNoSpeech) {
+                L.i("[gw-asr] 网关流式识别明确返回无人说话");
+                statusOut[0] = "no_speech";
+            } else if (startIdx == 0 && isSilentPcm(rms, maxWinRms, peak)) {
                 // 仅剪枝真正死静/底噪文件，避免误杀 R1 低增益轻声语音（实测 peak=64/winRms=15 云端仍可 0.99 识别）
                 L.i("[asr] 纯静音能量剪枝 rms=" + rms + "(<" + SILENT_RMS_THRESHOLD
                         + ") winRms=" + maxWinRms + "(<" + SILENT_WINDOW_RMS_THRESHOLD
@@ -1536,18 +1607,26 @@ final class VoiceGateway {
     }
 
     private static boolean handleGatewayNlu(Object appCtx, Object ctx, Object light, String text) {
-        List<String> urls = splitMulti(gwUrl);
+        List<String> urls = orderedGatewayUrls(gwUrl);
         if (urls.isEmpty()) return false;
         int gen = SPEECH_GEN.get();
         for (int i = 0; i < urls.size(); i++) {
             String base = urls.get(i);
             String proto = detectGatewayProtocol(base);
             if ("openai".equals(proto)) continue;
-            // 优先走端到端流式 /nlu_stream + /tts_stream（网关 404/405 时自动回退阻塞 /nlu）
-            int streamRc = tryHandleGatewayNluStream(appCtx, ctx, light, base, text, gen);
-            if (streamRc > 0) return true;
-            if (streamRc == 0) continue; // 明确判定未命中/可尝试下一网关
-            if (SPEECH_GEN.get() != gen) return true;
+            // 仅在开启流式管道开关时优先走端到端流式 /nlu_stream + /tts_stream（网关 404/405 时自动回退阻塞 /nlu）
+            if (gwTtsStream) {
+                int streamRc = tryHandleGatewayNluStream(appCtx, ctx, light, base, text, gen);
+                if (streamRc > 0) {
+                    markGatewayHealthy(base);
+                    return true;
+                }
+                if (streamRc == 0) {
+                    markGatewayHealthy(base);
+                    continue; // 明确判定未命中/可尝试下一网关
+                }
+                if (SPEECH_GEN.get() != gen) return true;
+            }
             try {
                 Map<String, String> hdr = new LinkedHashMap<String, String>();
                 hdr.put("X-Client", "r1-speaker");
@@ -1556,9 +1635,11 @@ final class VoiceGateway {
                 if (!convId.isEmpty()) hdr.put("X-Conversation-Id", convId);
                 String u = base + "/nlu?text=" + URLEncoder.encode(text, "UTF-8");
                 byte[] raw = httpRequestBytes("POST", u, hdr, new byte[0], 22000);
+                markGatewayHealthy(base);
                 JSONObject obj = new JSONObject(new String(raw, "UTF-8"));
                 if (handleGatewayNluResultJson(appCtx, ctx, light, text, obj)) return true;
             } catch (Throwable t) {
+                if (isGatewayFailureThrowable(t)) markGatewayUnhealthy(base);
                 L.w("[gw] Docker 网关 /nlu 调用失败 url=" + base + ": " + t.getMessage());
             }
         }
@@ -3305,6 +3386,96 @@ final class VoiceGateway {
         return b + "/v1/audio/" + audioSubpath;
     }
 
+    static void resetGatewayHealthForTest() {
+        GATEWAY_COOLDOWN_UNTIL.clear();
+        lastGwProbeAtMs = 0L;
+        GW_PROBE_RUNNING.set(false);
+    }
+
+    static void markGatewayHealthy(String baseUrl) {
+        String b = normUrl(baseUrl);
+        if (b.isEmpty()) return;
+        Long prev = GATEWAY_COOLDOWN_UNTIL.remove(b);
+        if (prev != null) {
+            L.i("[gw] 网关恢复健康，解除冷却: " + b);
+        }
+    }
+
+    static void markGatewayUnhealthy(String baseUrl) {
+        String b = normUrl(baseUrl);
+        if (b.isEmpty()) return;
+        long until = System.currentTimeMillis() + GATEWAY_COOLDOWN_MS;
+        Long prev = GATEWAY_COOLDOWN_UNTIL.put(b, Long.valueOf(until));
+        if (prev == null || prev.longValue() < System.currentTimeMillis()) {
+            L.w("[gw] 网关连接异常，进入 " + (GATEWAY_COOLDOWN_MS / 1000L) + "s 冷却熔断: " + b);
+        }
+    }
+
+    static boolean isGatewayInCooldown(String baseUrl) {
+        String b = normUrl(baseUrl);
+        if (b.isEmpty()) return false;
+        Long until = GATEWAY_COOLDOWN_UNTIL.get(b);
+        if (until == null) return false;
+        if (System.currentTimeMillis() >= until.longValue()) {
+            GATEWAY_COOLDOWN_UNTIL.remove(b);
+            return false;
+        }
+        return true;
+    }
+
+    private static boolean isGatewayFailureThrowable(Throwable t) {
+        if (t instanceof HttpStatusException) {
+            return ((HttpStatusException) t).code >= 500;
+        }
+        return true;
+    }
+
+    static List<String> orderedGatewayUrls(String rawUrls) {
+        List<String> all = splitMulti(rawUrls);
+        if (all.size() <= 1) return all;
+        List<String> healthy = new ArrayList<String>(all.size());
+        List<String> cooling = new ArrayList<String>();
+        for (int i = 0; i < all.size(); i++) {
+            String u = all.get(i);
+            if (isGatewayInCooldown(u)) cooling.add(u);
+            else healthy.add(u);
+        }
+        if (!cooling.isEmpty()) {
+            maybeTriggerGatewayRecoveryProbe(cooling);
+            healthy.addAll(cooling);
+        }
+        return healthy;
+    }
+
+    private static void maybeTriggerGatewayRecoveryProbe(final List<String> coolingUrls) {
+        long now = System.currentTimeMillis();
+        if (now - lastGwProbeAtMs < GATEWAY_PROBE_INTERVAL_MS) return;
+        if (!GW_PROBE_RUNNING.compareAndSet(false, true)) return;
+        lastGwProbeAtMs = now;
+        final List<String> targets = new ArrayList<String>(coolingUrls);
+        Thread t = new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    for (int i = 0; i < targets.size(); i++) {
+                        String base = normUrl(targets.get(i));
+                        if (base.isEmpty()) continue;
+                        try {
+                            String body = httpGetText(base + "/health", null, 1500);
+                            if (body != null && body.trim().length() > 0) {
+                                markGatewayHealthy(base);
+                            }
+                        } catch (Throwable ignore) { }
+                    }
+                } finally {
+                    GW_PROBE_RUNNING.set(false);
+                }
+            }
+        }, "gw-health-probe");
+        t.setDaemon(true);
+        t.start();
+    }
+
     static String detectGatewayProtocol(String baseUrl) {
         if ("r1_gateway".equals(gwProtocol) || "openai".equals(gwProtocol)) return gwProtocol;
         String b = normUrl(baseUrl);
@@ -3342,7 +3513,7 @@ final class VoiceGateway {
     }
 
     static String transcribeViaGatewayChain(Object appCtx, byte[] wav, boolean[] outNoSpeech) {
-        List<String> urls = splitMulti(gwUrl);
+        List<String> urls = orderedGatewayUrls(gwUrl);
         if (urls.isEmpty()) {
             L.w("[asr] 启用了网关 ASR 但未配置 gw_url");
             return "";
@@ -3375,6 +3546,7 @@ final class VoiceGateway {
             } else {
                 try {
                     String raw = httpPostMultipart(base + "/asr", wav, null, 15000);
+                    markGatewayHealthy(base);
                     JSONObject jo = new JSONObject(raw);
                     if ("no_speech".equals(jo.optString("reason", ""))) {
                         if (outNoSpeech != null && outNoSpeech.length > 0) outNoSpeech[0] = true;
@@ -3387,6 +3559,7 @@ final class VoiceGateway {
                     }
                     if (outNoSpeech != null && outNoSpeech.length > 0) outNoSpeech[0] = true;
                 } catch (Throwable t) {
+                    if (isGatewayFailureThrowable(t)) markGatewayUnhealthy(base);
                     L.w("[asr] Docker 语音网关 ASR 失败 url=" + base + ": " + t.getMessage());
                 }
             }
@@ -3645,20 +3818,31 @@ final class VoiceGateway {
                 return J.err("", "E_NO_CREDENTIAL", "请先填写 Docker / OpenAI 兼容网关地址", d);
             }
             String lastErr = "";
-            List<String> urls = splitMulti(rawGwUrl);
+            List<String> urls = orderedGatewayUrls(rawGwUrl);
             for (int ui = 0; ui < urls.size(); ui++) {
                 if (SPEECH_GEN.get() != expectedGen) return J.err("", "E_ABORTED", "已中断", d);
                 String u = urls.get(ui);
                 try {
+                    if (gwTtsStream && !"openai".equals(detectGatewayProtocolWith(u, rawProto))
+                            && tryPlayViaGatewayStream(u, text, rawTtsVoice, expectedGen)) {
+                        markGatewayHealthy(u);
+                        J.put(d, "url", u);
+                        J.put(d, "stream", Boolean.TRUE);
+                        J.put(d, "via", "r1_gateway_stream");
+                        return J.ok("", d);
+                    }
+                    if (SPEECH_GEN.get() != expectedGen) return J.err("", "E_ABORTED", "已中断", d);
                     byte[] mp3 = synthesizeViaGatewaySingle(
                             ctx, u, rawProto, rawKey, rawTtsMod, text, rawTtsVoice, synthTimeoutMs);
                     if (playMp3Bytes(ctx, mp3, "gw_docker_tts.mp3", expectedGen)) {
+                        markGatewayHealthy(u);
                         J.put(d, "url", u);
                         J.put(d, "bytes", Integer.valueOf(mp3.length));
                         J.put(d, "via", detectGatewayProtocolWith(u, rawProto));
                         return J.ok("", d);
                     }
                 } catch (Throwable t) {
+                    if (isGatewayFailureThrowable(t)) markGatewayUnhealthy(u);
                     lastErr = t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName();
                     L.w("[gw] 网关 TTS 失败 url=" + u + ": " + lastErr);
                 }
@@ -3780,15 +3964,20 @@ final class VoiceGateway {
     private static byte[] synthesizeOnlineTtsBytes(String engine, String text, String voiceOverride, int timeoutMs)
             throws Exception {
         if ("gw".equalsIgnoreCase(engine)) {
-            List<String> urls = splitMulti(gwUrl);
+            List<String> urls = orderedGatewayUrls(gwUrl);
             if (urls.isEmpty()) throw new IllegalStateException("未配置 Docker / OpenAI 兼容网关地址");
             Exception lastErr = null;
             for (int ui = 0; ui < urls.size(); ui++) {
+                String u = urls.get(ui);
                 try {
                     byte[] mp3 = synthesizeViaGatewaySingle(
-                            lastCtx, urls.get(ui), gwProtocol, gwApiKey, gwTtsModel, text, voiceOverride, timeoutMs);
-                    if (mp3 != null && mp3.length >= 64) return mp3;
+                            lastCtx, u, gwProtocol, gwApiKey, gwTtsModel, text, voiceOverride, timeoutMs);
+                    if (mp3 != null && mp3.length >= 64) {
+                        markGatewayHealthy(u);
+                        return mp3;
+                    }
                 } catch (Exception e) {
+                    if (isGatewayFailureThrowable(e)) markGatewayUnhealthy(u);
                     lastErr = e;
                 }
             }
@@ -4021,6 +4210,28 @@ final class VoiceGateway {
         String explicitVoice = nz(voiceOverride).isEmpty() ? "" : firstItem(voiceOverride, "");
         if (!explicitVoice.isEmpty()) q.append("&voice=").append(URLEncoder.encode(explicitVoice, "UTF-8"));
         return httpRequestBytes("POST", q.toString(), null, new byte[0], timeoutMs);
+    }
+
+    private static boolean tryPlayViaGatewayStream(
+            String baseUrl, String text, String voiceOverride, int expectedGen) {
+        if (SPEECH_GEN.get() != expectedGen) return false;
+        try {
+            String base = normUrl(baseUrl);
+            StringBuilder q = new StringBuilder();
+            q.append(base).append("/tts_request?text=").append(URLEncoder.encode(text, "UTF-8"));
+            String explicitVoice = nz(voiceOverride).isEmpty() ? "" : firstItem(voiceOverride, "");
+            if (!explicitVoice.isEmpty()) q.append("&voice=").append(URLEncoder.encode(explicitVoice, "UTF-8"));
+            byte[] raw = httpRequestBytes("POST", q.toString(), null, new byte[0], 5000);
+            if (raw == null || raw.length == 0) return false;
+            JSONObject obj = new JSONObject(new String(raw, "UTF-8"));
+            String sid = nz(obj.optString("id", ""));
+            if (sid.isEmpty()) return false;
+            String streamUrl = base + "/tts_stream?id=" + URLEncoder.encode(sid, "UTF-8");
+            return playStreamUrl(streamUrl, expectedGen);
+        } catch (Throwable t) {
+            L.w("[gw] 单句流式 /tts_request 不可用或失败，回退 /tts: " + t.getMessage());
+            return false;
+        }
     }
 
     static JSONObject testSiliconFlow(Object ctx, JSONObject req) {
@@ -4341,16 +4552,26 @@ final class VoiceGateway {
         String primary = chain.get(0);
         File dir = new File(Environment.getExternalStorageDirectory(), "unisound/record/asr");
         if ("doubao".equals(primary)) {
+            if (!doubaoAsrStream) return;
             List<String[]> creds = splitDoubaoCredentials(doubaoAppId, doubaoToken);
             if (creds.isEmpty()) return;
             String[] p = creds.get(0);
             String resId = firstItem(doubaoAsrResource, DoubaoClient.DEFAULT_ASR_RESOURCE);
             activeDoubaoAsr = DoubaoClient.startLiveSession(p[0], p[1], resId, dir, startMs);
         } else if ("xf".equals(primary)) {
+            if (!xfAsrStream) return;
             List<String[]> creds = splitXunfeiCredentials(xfAppId, xfApiKey, xfApiSecret);
             if (creds.isEmpty()) return;
             String[] p = creds.get(0);
             activeXunfeiAsr = XunfeiClient.startLiveSession(p[0], p[1], p[2], dir, startMs);
+        } else if ("gw".equals(primary)) {
+            if (!gwAsrStream) return;
+            List<String> urls = orderedGatewayUrls(gwUrl);
+            if (urls.isEmpty()) return;
+            String base = urls.get(0);
+            if ("openai".equals(detectGatewayProtocol(base))) return;
+            activeGwAsrUrl = base;
+            activeGwAsr = GatewayAsrStreamClient.startLiveSession(base, dir, startMs);
         }
     }
 
@@ -4368,6 +4589,10 @@ final class VoiceGateway {
         XunfeiClient.StreamingSession xs = activeXunfeiAsr;
         activeXunfeiAsr = null;
         if (xs != null) xs.abort();
+        GatewayAsrStreamClient.StreamingSession gs = activeGwAsr;
+        activeGwAsr = null;
+        activeGwAsrUrl = "";
+        if (gs != null) gs.abort();
     }
 
     private static void reenterChat(final Object ctx, final Object light) {

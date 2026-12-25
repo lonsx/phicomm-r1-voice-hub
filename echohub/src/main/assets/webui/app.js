@@ -4413,19 +4413,19 @@
   ];
 
   var ASR_PROVIDERS = [
-    { v: 'unisound', t: '原厂云知声（实时流式 · 免配置）' },
-    { v: 'doubao', t: '豆包双向流式识别（实时高精度 · 火山引擎）' },
-    { v: 'sf_direct', t: '硅基流动（直连 API · 免费推荐）' },
-    { v: 'xf', t: '讯飞语音识别（直连官方 WSS）' },
-    { v: 'gw', t: '自建 Docker / OpenAI 兼容网关 ASR（需填下方 URL）' }
+    { v: 'unisound', t: '原厂云知声 [实时流式 · 免配置]' },
+    { v: 'doubao', t: '豆包双向流式识别 [流式输入 · 火山引擎]' },
+    { v: 'sf_direct', t: '硅基流动 [非流式 · 整段上传]' },
+    { v: 'xf', t: '讯飞语音识别 [流式输入 · 官方 WSS]' },
+    { v: 'gw', t: '自建 Docker 网关 ASR [端到端流式 · WS /asr_stream]' }
   ];
 
   var TTS_PROVIDERS = [
-    { v: 'local', t: '原厂离线音色（本机内置 · 无网络依赖）' },
-    { v: 'doubao', t: '豆包大模型语音（高拟真情感音色 · 火山引擎）' },
-    { v: 'edge', t: '微软 Edge-TTS（直连官方 · 免费免密钥）' },
-    { v: 'xf', t: '讯飞在线语音（直连官方 WSS）' },
-    { v: 'gw', t: '自建 Docker / OpenAI 兼容网关 TTS（需填下方 URL）' }
+    { v: 'local', t: '原厂离线音色 [本机离线]' },
+    { v: 'doubao', t: '豆包大模型语音 [句级流水 · 本机整句播]' },
+    { v: 'edge', t: '微软 Edge-TTS [句级流水 · 本机整句播]' },
+    { v: 'xf', t: '讯飞在线语音 [句级流水 · 本机整句播]' },
+    { v: 'gw', t: '自建 Docker / OpenAI 网关 TTS [流式管道 · 可开关]' }
   ];
 
   function splitVoiceTokens(raw) {
@@ -4815,6 +4815,20 @@
     var asrChainCtrl = mkPriorityChain('asrChainList', ASR_PROVIDERS, ['unisound', 'doubao', 'sf_direct', 'xf'], syncAllVoicePanels);
     gwBody.appendChild(asrChainCtrl.el);
 
+    /* ---- 自建 Docker 网关 ASR 流式开关（gw 在 ASR 链时显示） ---- */
+    var gwAsrStreamRow = el('div', 'kv');
+    gwAsrStreamRow.id = 'gwAsrStreamRow';
+    gwAsrStreamRow.appendChild(el('span', null, '启用网关 ASR 端到端实时流式（WS /asr_stream 边录边传；关闭=录完走 POST /asr）'));
+    var gwAsrStreamSw = el('label', 'sw');
+    var gwAsrStreamCb = document.createElement('input');
+    gwAsrStreamCb.type = 'checkbox';
+    gwAsrStreamCb.id = 'gw_asr_stream';
+    gwAsrStreamCb.checked = true;
+    gwAsrStreamSw.appendChild(gwAsrStreamCb);
+    gwAsrStreamSw.appendChild(el('i'));
+    gwAsrStreamRow.appendChild(gwAsrStreamSw);
+    gwBody.appendChild(gwAsrStreamRow);
+
     /* ---- 硅基流动参数（sf_direct 时显示） ---- */
     var sfWrap = el('div', '');
     sfWrap.id = 'sfWrap';
@@ -4947,6 +4961,17 @@
 
     var dbAsrSub = el('div', '');
     dbAsrSub.id = 'doubaoAsrSub';
+    var dbAsrStreamRow = el('div', 'kv');
+    dbAsrStreamRow.appendChild(el('span', null, '启用豆包 ASR 实时双向流式（边说话边推流；关闭=录完整段上传）'));
+    var dbAsrStreamSw = el('label', 'sw');
+    var dbAsrStreamCb = document.createElement('input');
+    dbAsrStreamCb.type = 'checkbox';
+    dbAsrStreamCb.id = 'doubao_asr_stream';
+    dbAsrStreamCb.checked = true;
+    dbAsrStreamSw.appendChild(dbAsrStreamCb);
+    dbAsrStreamSw.appendChild(el('i'));
+    dbAsrStreamRow.appendChild(dbAsrStreamSw);
+    dbAsrSub.appendChild(dbAsrStreamRow);
     var dbAsrRes = mkInput('text', 'doubao-asr-res', 'volc.seedasr.sauc.duration');
     dbAsrSub.appendChild(labelWithInput('豆包 ASR Resource-Id', dbAsrRes));
     dbAsrSub.appendChild(mkChips([
@@ -5010,6 +5035,19 @@
     xfCredPanel.appendChild(bXfTest);
     xfCredPanel.appendChild(xfTestOut);
 
+    var xfAsrStreamRow = el('div', 'kv');
+    xfAsrStreamRow.id = 'xfAsrStreamRow';
+    xfAsrStreamRow.appendChild(el('span', null, '启用讯飞 ASR 实时流式（边说话边推流；关闭=录完整段发送）'));
+    var xfAsrStreamSw = el('label', 'sw');
+    var xfAsrStreamCb = document.createElement('input');
+    xfAsrStreamCb.type = 'checkbox';
+    xfAsrStreamCb.id = 'xf_asr_stream';
+    xfAsrStreamCb.checked = true;
+    xfAsrStreamSw.appendChild(xfAsrStreamCb);
+    xfAsrStreamSw.appendChild(el('i'));
+    xfAsrStreamRow.appendChild(xfAsrStreamSw);
+    xfCredPanel.appendChild(xfAsrStreamRow);
+
     var xfTtsSub = el('div', '');
     xfTtsSub.id = 'xfTtsSub';
     xfTtsSub.appendChild(el('div', 'subhd', '讯飞发音人设置（下拉选择 · 支持主备切换）'));
@@ -5023,7 +5061,18 @@
     /* ---- 自建 Docker / OpenAI 网关 TTS 面板 ---- */
     var gwTtsPanel = el('div', '');
     gwTtsPanel.id = 'gwTtsPanel';
-    gwTtsPanel.appendChild(el('div', 'subhd', 'Docker / OpenAI 兼容网关 TTS 试听'));
+    gwTtsPanel.appendChild(el('div', 'subhd', 'Docker / OpenAI 兼容网关 TTS 设置与试听'));
+    var gwTtsStreamRow = el('div', 'kv');
+    gwTtsStreamRow.appendChild(el('span', null, '启用网关流式管道（优先走 /nlu_stream + /tts_stream；关闭=走阻塞 /nlu 与 /tts）'));
+    var gwTtsStreamSw = el('label', 'sw');
+    var gwTtsStreamCb = document.createElement('input');
+    gwTtsStreamCb.type = 'checkbox';
+    gwTtsStreamCb.id = 'gw_tts_stream';
+    gwTtsStreamCb.checked = true;
+    gwTtsStreamSw.appendChild(gwTtsStreamCb);
+    gwTtsStreamSw.appendChild(el('i'));
+    gwTtsStreamRow.appendChild(gwTtsStreamSw);
+    gwTtsPanel.appendChild(gwTtsStreamRow);
     var gwTtsHint = el('div', 'hint', '当前 TTS 链已包含「自建网关 TTS」，将按上方分类 3 配置的网关 URL 与协议合成语音。');
     gwTtsPanel.appendChild(gwTtsHint);
     var bPrevGw = el('button', 'btn ghost', '试听网关 TTS');
@@ -5073,15 +5122,18 @@
       var needXfAsr = on && asrChainCtrl.has('xf');
       var needXfTts = on && ttsChainCtrl.has('xf');
       var needXf = needXfAsr || needXfTts;
+      var needGwAsr = on && hasGwUrl && asrChainCtrl.has('gw');
       var needGwTts = on && hasGwUrl && ttsChainCtrl.has('gw');
 
       sfWrap.style.display = needSf ? '' : 'none';
+      gwAsrStreamRow.style.display = needGwAsr ? '' : 'none';
       doubaoCredPanel.style.display = needDb ? '' : 'none';
       dbAsrSub.style.display = needDbAsr ? '' : 'none';
       dbTtsSub.style.display = needDbTts ? '' : 'none';
       bPrevDb.style.display = needDbTts ? '' : 'none';
       edgeTtsPanel.style.display = needEdge ? '' : 'none';
       xfCredPanel.style.display = needXf ? '' : 'none';
+      xfAsrStreamRow.style.display = needXfAsr ? '' : 'none';
       xfTtsSub.style.display = needXfTts ? '' : 'none';
       gwTtsPanel.style.display = needGwTts ? '' : 'none';
 
@@ -5191,6 +5243,10 @@
       dbTok.value = g.doubao_token || '';
       dbAsrRes.value = g.doubao_asr_resource || 'volc.seedasr.sauc.duration';
       dbTtsRes.value = g.doubao_tts_resource || 'seed-tts-2.0';
+      dbAsrStreamCb.checked = g.doubao_asr_stream !== false;
+      xfAsrStreamCb.checked = g.xf_asr_stream !== false;
+      gwAsrStreamCb.checked = g.gw_asr_stream !== false;
+      gwTtsStreamCb.checked = g.gw_tts_stream !== false;
       var dbVoiceVal = g.doubao_voice || 'zh_female_vv_uranus_bigtts';
       var dbTokens = splitVoiceTokens(dbVoiceVal);
       var dbFirst = dbTokens.length ? dbTokens[0] : 'zh_female_vv_uranus_bigtts';
@@ -5485,6 +5541,10 @@
         doubao_voice: effectiveDoubaoVoiceCsv(),
         doubao_asr_resource: dbAsrRes.value || 'volc.seedasr.sauc.duration',
         doubao_tts_resource: dbTtsRes.value || 'seed-tts-2.0',
+        doubao_asr_stream: !!dbAsrStreamCb.checked,
+        xf_asr_stream: !!xfAsrStreamCb.checked,
+        gw_asr_stream: !!gwAsrStreamCb.checked,
+        gw_tts_stream: !!gwTtsStreamCb.checked,
         app_id: xfApp.value,
         api_key: xfKey.value,
         api_secret: xfSec.value,

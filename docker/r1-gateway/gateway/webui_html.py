@@ -418,12 +418,17 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <div class="hd"><span class="srcCatTag">引擎 1</span> 豆包 ASR（火山引擎双向流式 · 识别极准）</div>
+        <div class="hd"><span class="srcCatTag">引擎 1</span> 豆包 ASR（火山引擎 · 识别极准）<span class="pill ok" style="margin-left:auto;">支持流式输入</span></div>
         <div class="guideBox">
           <b>火山引擎豆包凭证获取步骤（新应用含免费体验额度）：</b><br>
           1. 登录控制台 <code>console.volcengine.com/speech/app</code> 创建应用；<br>
           2. 开通「<b>流式语音识别大模型</b>」（与下方「语音合成大模型 Seed-TTS」共用同一应用）；<br>
-          3. 复制 <b>App ID</b> 和 <b>Access Token</b> 填入下方（若使用统一 <code>API Key</code>，App ID 可留空）；逗号或换行可填多组作主备。
+          3. 复制 <b>App ID</b> 和 <b>Access Token</b> 填入下方（若使用统一 <code>API Key</code>，App ID 可留空）；逗号或换行可填多组作主备。<br>
+          · <b>流式说明：</b>SAUC 1.0/2.0 走 WSS 6400B 分片流水发送（<code>auc_turbo</code> 极速录音版为非流式 REST）。
+        </div>
+        <div class="kv">
+          <span>启用流式分片发送（开启=WSS 6400B 分片流水推送；关闭=单帧整包发送）</span>
+          <label class="sw"><input type="checkbox" id="doubao_asr_stream" checked /><i></i></label>
         </div>
         <div class="field2">
           <div class="field">
@@ -452,7 +457,7 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <div class="hd"><span class="srcCatTag">引擎 2</span> 硅基流动 ASR（SenseVoiceSmall 免费推荐）</div>
+        <div class="hd"><span class="srcCatTag">引擎 2</span> 硅基流动 ASR（SenseVoiceSmall 免费推荐）<span class="pill" style="margin-left:auto;">非流式 · 整段上传</span></div>
         <div class="guideBox">
           <b>硅基流动 Key 获取步骤（零门槛免费兜底）：</b><br>
           1. 打开官网 <code>cloud.siliconflow.cn</code> 注册登录 → 左侧进入「API 密钥」→ 新建 <code>sk-</code> 密钥；<br>
@@ -499,11 +504,15 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <div class="hd"><span class="srcCatTag">引擎 3</span> 科大讯飞 ASR（IAT 流式听写）</div>
+        <div class="hd"><span class="srcCatTag">引擎 3</span> 科大讯飞 ASR（IAT 听写）<span class="pill ok" style="margin-left:auto;">支持流式输入</span></div>
         <div class="guideBox">
           <b>讯飞三件套获取步骤（与下方讯飞 TTS 共用同一套密钥）：</b><br>
           1. 打开 <code>console.xfyun.cn</code> 创建应用，按需开通「<b>语音听写（流式版）</b>」和「<b>在线语音合成（流式版）</b>」；<br>
           2. 在应用概览右侧复制 <b>APPID</b>、<b>APIKey</b>、<b>APISecret</b>；多组账号可用逗号/换行按相同顺序填入作主备。
+        </div>
+        <div class="kv">
+          <span>启用流式分片发送（开启=WSS 1280B 分片流水推送；关闭=单帧整包发送）</span>
+          <label class="sw"><input type="checkbox" id="xf_asr_stream" checked /><i></i></label>
         </div>
         <div class="field2">
           <div class="field"><label>APPID（支持逗号多组）</label><input type="text" id="xf_app_id" placeholder="例 5a1b2c3d" /></div>
@@ -533,7 +542,8 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
       <div class="card">
         <div class="hd">
           <span class="srcCatTag">引擎 4 · 免费</span> 豆包输入法 ASR（复刻 doubao-asr-free · 免配置）
-          <span class="pill ok" id="imeStatusBadge" style="margin-left:auto;">免配置可用</span>
+          <span class="pill ok" style="margin-left:auto;">流式分帧 · 免配置</span>
+          <span class="pill ok" id="imeStatusBadge" style="margin-left:6px;">可用</span>
         </div>
         <div class="guideBox">
           <b>零门槛免密钥方案（已升级豆包输入法 1.5.10 协议）：</b>复刻自 <code>RayMorTwinkle/doubao-asr-free</code>（<code>frontierx-audio-ime.doubao.com</code> + 内置 SDK Key + <code>sdk-version=2</code> / <code>x-tt-e-k</code>）。<br>
@@ -574,12 +584,17 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
       <div class="card">
         <div class="hd">
           <span class="srcCatTag">引擎 5 · 账号</span> 豆包网页账号 ASR（复刻 doubao-say · 浏览器登录）
-          <span class="pill" id="webStatusBadge" style="margin-left:auto;">未登录</span>
+          <span class="pill ok" style="margin-left:auto;">支持流式输入</span>
+          <span class="pill" id="webStatusBadge" style="margin-left:6px;">未登录</span>
         </div>
         <div class="guideBox">
           <b>使用个人豆包网页账号免费识别：</b>复刻自 <code>quanru/doubao-say</code>（<code>ws-samantha.doubao.com</code> 裸 PCM 流式识别）。<br>
           · 点击下方 <b>「登录豆包账号」</b>，按指引安装一次网关预置的同步扩展并打开豆包官方登录页（扫码首选，手机号/抖音均可）；<br>
           · 扩展会在后台自动回填 Cookie 至网关暂存区，<b>你点击「保存并生效」后</b>持久化保存在 <code>/data/doubao_web_session.json</code>（无需浏览器容器，ASR/TTS 共用）。
+        </div>
+        <div class="kv">
+          <span>启用流式分块发送（开启=WSS 按块流水推送；关闭=单包整段发送）</span>
+          <label class="sw"><input type="checkbox" id="doubao_web_asr_stream" checked /><i></i></label>
         </div>
         <div class="hint" id="webStatusLine" style="margin-top:0;margin-bottom:6px;">正在查询登录状态…</div>
         <div class="row">
@@ -599,6 +614,47 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
             <span class="hint" id="out-web-import" style="margin:0;"></span>
           </div>
         </details>
+      </div>
+
+      <div class="card">
+        <div class="hd"><span class="srcCatTag">引擎 6</span> 本地 CPU 小模型 ASR（r1-speech Docker）<span class="pill warn" style="margin-left:auto;">非流式 · 整段上传</span></div>
+        <div class="guideBox">
+          <b>对接同局域网/本机 <code>docker/r1-speech</code> 容器（默认端口 <code>8099</code>）：</b><br>
+          · <code>paraformer</code>（~200MB，RTF ~0.02，纯中文无标点极速）与 <code>qwen3</code>（~1.6GB，RTF ~0.45，带标点/方言）当前<b>均不支持实时流式输入</b>，由网关缓存音频后调用 <code>POST /asr</code>。<br>
+          · 下方服务地址与超时同时供「2. 语音合成 TTS → 本地 CPU 小模型 TTS」共用；点击「探测本地服务与流式能力」可实时检测各引擎是否加载及 TTS 流式支持情况。
+        </div>
+        <div class="field2">
+          <div class="field">
+            <label>本地语音服务地址（r1-speech URL）</label>
+            <input type="text" id="local_speech_url" placeholder="如 http://192.168.1.11:8099（留空=禁用本地模型）" />
+          </div>
+          <div class="field">
+            <label>本地 ASR 引擎选择</label>
+            <select id="local_asr_engine">
+              <option value="auto">auto · 跟随 r1-speech 主配置</option>
+              <option value="paraformer">paraformer · 中文极速 int8（非流式）</option>
+              <option value="qwen3">qwen3 · Qwen3-ASR 0.6B（非流式 · 带标点/方言）</option>
+              <option value="quality">quality · 跟随 r1-speech 高质量档</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>本地模型调用超时时间（秒 · qwen3/moss 建议 ≥12s）</label>
+          <select id="local_timeout_s_sel" onchange="onComboSel('local_timeout_s', this)">
+            <option value="8">8 秒（仅极速 paraformer/suxin）</option>
+            <option value="12">12 秒（推荐默认）</option>
+            <option value="20">20 秒（兼顾 qwen3 / moss 长句）</option>
+            <option value="30">30 秒（CPU 低配兜底）</option>
+            <option value="__custom__">自定义秒数…</option>
+          </select>
+          <input type="text" id="local_timeout_s" class="customInp" placeholder="输入 2~60 之间的秒数" />
+        </div>
+        <div class="row">
+          <button class="btn mini" onclick="probeLocalSpeech(this)">探测本地服务与流式能力</button>
+          <button class="btn ghost mini" onclick="testAsr('local', this)">测试本地 ASR</button>
+          <span class="hint" id="out-asr-local" style="margin:0;"></span>
+        </div>
+        <div class="hint" id="localProbeBox" style="margin-top:8px;white-space:pre-line;">尚未探测本地模型服务（填入地址后点击上方探测按钮）。</div>
       </div>
     </div>
 
@@ -629,10 +685,15 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <div class="hd"><span class="srcCatTag">音色 1</span> 豆包大模型 TTS（高拟真情感音色）</div>
+        <div class="hd"><span class="srcCatTag">音色 1</span> 豆包大模型 TTS（高拟真情感音色）<span class="pill ok" style="margin-left:auto;">支持流式输出</span></div>
         <div class="guideBox">
           · 若与豆包 ASR 使用同一应用，<b>App ID 与 Token 留空即可自动继承</b>，不用重复填写。<br>
-          · 音色名含 <code>_uranus_</code> 属 <b>2.0 版</b>，配 <code>seed-tts-2.0</code>；含 <code>_moon_</code>/<code>_mars_</code> 属 <b>1.0 版</b>，配 <code>seed-tts-1.0</code>（或选自动推断）。
+          · 音色名含 <code>_uranus_</code> 属 <b>2.0 版</b>，配 <code>seed-tts-2.0</code>；含 <code>_moon_</code>/<code>_mars_</code> 属 <b>1.0 版</b>，配 <code>seed-tts-1.0</code>（或选自动推断）。<br>
+          · <b>流水线说明：</b>开启下方流式开关后，网关 <code>/tts_request</code>+<code>/tts_stream</code> 与 <code>/nlu_stream</code> 将逐行解码上游 NDJSON 分块实时推送 MP3。
+        </div>
+        <div class="kv">
+          <span>启用流式输出（边收上游 NDJSON 分块边吐音频流；关闭=整句合成完再返回）</span>
+          <label class="sw"><input type="checkbox" id="doubao_tts_stream" checked /><i></i></label>
         </div>
         <div class="field2">
           <div class="field"><label>豆包 TTS APP ID（留空继承 ASR）</label><input type="text" id="doubao_tts_app_id" placeholder="留空自动复用 ASR App ID" /></div>
@@ -684,10 +745,14 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <div class="hd"><span class="srcCatTag">音色 2</span> 微软 Edge-TTS（免费免密钥 · 14 款中文音色）</div>
+        <div class="hd"><span class="srcCatTag">音色 2</span> 微软 Edge-TTS（免费免密钥 · 14 款中文音色）<span class="pill ok" style="margin-left:auto;">支持流式输出</span></div>
         <div class="guideBox">
           完全免费、无需申请任何 Key，适合作为长期主力或兜底备选。已按 <code>TalkifyTTS</code> 参考并经容器 <code>edge-tts</code> 实测筛选全部 <b>14 款中文可用音色</b>（含普通话/童声/方言/粤语/台湾）。<br>
           · 注：<code>TalkifyTTS</code> 中部分音色（如 <code>Xiaochen/Xiaohan/Yunfan/Yunze</code> 等）属付费 Azure Speech 专属，免费 Edge 接口不支持，未混入下拉。
+        </div>
+        <div class="kv">
+          <span>启用流式输出（边合成边吐 MP3 音频流；关闭=整句合成完再返回）</span>
+          <label class="sw"><input type="checkbox" id="edge_tts_stream" checked /><i></i></label>
         </div>
         <div class="field2">
           <div class="field">
@@ -749,9 +814,13 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
       </div>
 
       <div class="card">
-        <div class="hd"><span class="srcCatTag">音色 3</span> 科大讯飞 TTS（复用第 1 页讯飞三件套）</div>
+        <div class="hd"><span class="srcCatTag">音色 3</span> 科大讯飞 TTS（复用第 1 页讯飞三件套）<span class="pill ok" style="margin-left:auto;">支持流式输出</span></div>
         <div class="guideBox">
           自动读取「1. 语音识别 ASR」中填写的讯飞 <code>APPID / APIKey / APISecret</code>，请确认在讯飞控制台为同一应用开通了「<b>在线语音合成（流式版）</b>」。
+        </div>
+        <div class="kv">
+          <span>启用流式输出（WSS 逐帧返回边吐音频流；关闭=整句合成完再返回）</span>
+          <label class="sw"><input type="checkbox" id="xf_tts_stream" checked /><i></i></label>
         </div>
         <div class="field2">
           <div class="field">
@@ -788,12 +857,17 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
       <div class="card">
         <div class="hd">
           <span class="srcCatTag">音色 4 · 账号</span> 豆包网页账号 TTS（复用登录 Cookie · 免费）
-          <span class="pill warn" id="webTtsStatusBadge" style="margin-left:auto;">未登录</span>
+          <span class="pill ok" style="margin-left:auto;">支持流式输出</span>
+          <span class="pill warn" id="webTtsStatusBadge" style="margin-left:6px;">未登录</span>
         </div>
         <div class="guideBox">
           <b>复刻自 <code>callmerio/doubao-tts</code> 与 <code>VanillaNahida/doubao-tts-webui</code>：</b><br>
           · 与「1. 语音识别 ASR → 引擎 5（豆包网页账号）」<b>共用同一份登录 Cookie</b>（<code>/data/doubao_web_session.json</code>），<b>登录一次同时解锁 ASR 与 TTS</b>；<br>
-          · 启用上方 TTS 优先级链中的「豆包网页账号 TTS」并拖到所需顺序保存后，R1 音箱调用 <code>/tts</code> 即可直接播报（支持流式分块输出）。
+          · 启用上方 TTS 优先级链中的「豆包网页账号 TTS」并拖到所需顺序保存后，R1 音箱调用 <code>/tts</code> 或流式 <code>/tts_request</code> 即可直接播报。
+        </div>
+        <div class="kv">
+          <span>启用流式输出（WSS 分块边收边吐 AAC 音频流；关闭=整句合成完再返回）</span>
+          <label class="sw"><input type="checkbox" id="doubao_web_tts_stream" checked /><i></i></label>
         </div>
         <div class="hint" id="webTtsStatusLine" style="margin-top:0;margin-bottom:6px;">正在查询登录状态…</div>
         <div class="field2">
@@ -864,6 +938,49 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
           <button class="btn ghost mini" onclick="previewTts('doubao_web', this)">试听豆包网页 TTS</button>
           <button class="btn ghost mini" id="btnWebTtsLogout" onclick="logoutWeb()" style="display:none;">退出登录</button>
           <span class="hint" id="out-tts-doubao_web" style="margin:0;"></span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="hd"><span class="srcCatTag">音色 5</span> 本地 CPU 小模型 TTS（r1-speech Docker）<span class="pill" id="localTtsStreamBadge" style="margin-left:auto;">按引擎探测流式</span></div>
+        <div class="guideBox">
+          <b>共用「1. 语音识别 ASR → 引擎 6」中的本地服务地址与超时设置：</b><br>
+          · <code>suxin</code>：<b>原生流式</b>（RTF ~0.044，首包最快，22.05k）；<br>
+          · <code>melo</code>：<b>分句流式</b>（RTF ~0.45，44.1k，听感更自然）；<br>
+          · <code>moss</code>：<b>非流式</b>（整段单块返回；网关探测后自动走 <code>POST /tts</code>）；<br>
+          · 本地服务不再内置云端 edge 兜底，不可用时自动按上方 <b>TTS 优先级链</b>回退至网关在线引擎（如豆包 / 微软 Edge / 讯飞）。
+        </div>
+        <div class="kv">
+          <span>启用本地 TTS 流式输出（仅对探测支持流式的引擎走 /tts_stream；关闭=统一走 /tts）</span>
+          <label class="sw"><input type="checkbox" id="local_tts_stream" checked /><i></i></label>
+        </div>
+        <div class="field2">
+          <div class="field">
+            <label>本地 TTS 引擎选择</label>
+            <select id="local_tts_engine" onchange="updateLocalTtsBadge()">
+              <option value="auto">auto · 跟随 r1-speech 主配置</option>
+              <option value="suxin">suxin · Suxin-Light [原生流式 · 最快]</option>
+              <option value="melo">melo · MeloTTS zh_en [分句流式 · 44.1k]</option>
+              <option value="moss">moss · MOSS-TTS-Nano [非流式 · 克隆/18音色]</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>输出编码格式（WAV 可跳过 ffmpeg 转码降首包）</label>
+            <select id="local_tts_format">
+              <option value="mp3">MP3（兼容全部播放器 · 经 ffmpeg 转码）</option>
+              <option value="wav">WAV（零转码直出 · 首包更快）</option>
+            </select>
+          </div>
+        </div>
+        <div class="field">
+          <label>音色覆盖（MOSS 内置名 / clone:名 / 留空默认）</label>
+          <input type="text" id="local_tts_voice" list="localVoiceList" placeholder="留空跟随 r1-speech 默认音色" />
+          <datalist id="localVoiceList"></datalist>
+        </div>
+        <div class="row">
+          <button class="btn mini" onclick="probeLocalSpeech(this)">探测并刷新音色与流式</button>
+          <button class="btn ghost mini" onclick="previewTts('local', this)">试听本地 TTS</button>
+          <span class="hint" id="out-tts-local" style="margin:0;"></span>
         </div>
       </div>
       <audio id="previewAudio" controls style="width:100%;display:none;margin-top:8px;"></audio>
@@ -1236,20 +1353,22 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
   </div>
 
 <script>
-const ALL_ASR_KEYS = ['doubao', 'doubao_ime', 'doubao_web', 'sf', 'xf'];
+const ALL_ASR_KEYS = ['doubao', 'doubao_ime', 'doubao_web', 'sf', 'xf', 'local'];
 const ASR_META = {
-  doubao: '豆包 SAUC 官方（需火山引擎凭据）',
-  doubao_ime: '豆包输入法免费 ASR（免配置自动注册）',
-  doubao_web: '豆包网页账号 ASR（浏览器扩展回填）',
-  sf: '硅基流动 SenseVoiceSmall',
-  xf: '科大讯飞 IAT 听写'
+  doubao: '豆包 SAUC 官方 [流式输入 · WSS]',
+  doubao_ime: '豆包输入法免费 ASR [流式分帧 · 免配置]',
+  doubao_web: '豆包网页账号 ASR [流式输入 · WSS]',
+  sf: '硅基流动 SenseVoiceSmall [非流式 · 整段上传]',
+  xf: '科大讯飞 IAT 听写 [流式输入 · WSS]',
+  local: '本地 CPU 小模型 r1-speech [非流式 · 整段上传]'
 };
-const ALL_TTS_KEYS = ['doubao', 'doubao_web', 'edge', 'xf'];
+const ALL_TTS_KEYS = ['doubao', 'doubao_web', 'edge', 'xf', 'local'];
 const TTS_META = {
-  doubao: '豆包大模型 V3 语音（需火山引擎凭据）',
-  doubao_web: '豆包网页账号 TTS（复用登录 Cookie）',
-  edge: '微软 Edge-TTS（免费）',
-  xf: '科大讯飞在线语音'
+  doubao: '豆包大模型 V3 语音 [流式输出 · NDJSON]',
+  doubao_web: '豆包网页账号 TTS [流式输出 · WSS]',
+  edge: '微软 Edge-TTS [流式输出 · WSS · 免费]',
+  xf: '科大讯飞在线语音 [流式输出 · WSS]',
+  local: '本地 CPU 小模型 r1-speech [按引擎探测流式]'
 };
 const COMBO_IDS = [
   { id: 'asr_timeout_s', num: true },
@@ -1267,7 +1386,8 @@ const COMBO_IDS = [
   { id: 'ai_max_tokens', num: true },
   { id: 'chat_rounds', num: true },
   { id: 'ai_backup_base_url', num: false },
-  { id: 'ai_backup_model', num: false }
+  { id: 'ai_backup_model', num: false },
+  { id: 'local_timeout_s', num: true }
 ];
 const PAIR_IDS = ['sf_asr_model', 'doubao_voice', 'doubao_web_tts_voice', 'edge_voice', 'xf_voice'];
 const NUM_MAP = Object.fromEntries(COMBO_IDS.map(x => [x.id, x.num]));
@@ -1523,13 +1643,14 @@ function renderChain(boxId, allKeys, meta, activeList, setter) {
 
 const FIELDS = [
   'asr_mode','asr_timeout_s','asr_require_cjk',
-  'doubao_app_id','doubao_token','doubao_asr_resource',
-  'doubao_ime_enable_punc','doubao_ime_app_name','doubao_ime_realtime',
+  'doubao_app_id','doubao_token','doubao_asr_resource','doubao_asr_stream',
+  'doubao_ime_enable_punc','doubao_ime_app_name','doubao_ime_realtime','doubao_web_asr_stream',
   'sf_base_url','sf_api_key','sf_asr_model',
-  'xf_app_id','xf_api_key','xf_api_secret','xf_iat_pace_s',
-  'tts_timeout_s','doubao_tts_app_id','doubao_tts_token','doubao_tts_resource','doubao_voice',
-  'doubao_web_tts_voice','doubao_web_tts_format','doubao_web_tts_speed','doubao_web_tts_pitch',
-  'edge_voice','xf_voice',
+  'xf_app_id','xf_api_key','xf_api_secret','xf_iat_pace_s','xf_asr_stream',
+  'tts_timeout_s','doubao_tts_app_id','doubao_tts_token','doubao_tts_resource','doubao_tts_stream','doubao_voice',
+  'doubao_web_tts_voice','doubao_web_tts_format','doubao_web_tts_speed','doubao_web_tts_pitch','doubao_web_tts_stream',
+  'edge_voice','edge_tts_stream','xf_voice','xf_tts_stream',
+  'local_speech_url','local_asr_engine','local_tts_engine','local_tts_voice','local_tts_format','local_tts_stream','local_timeout_s',
   'nlu_enabled','ai_enabled','ai_stream','ai_base_url','ai_api_key','ai_model',
   'ai_temperature','ai_max_tokens','chat_rounds','ai_prompt',
   'ai_backup_enabled','ai_backup_base_url','ai_backup_api_key','ai_backup_model',
@@ -1566,6 +1687,94 @@ function applyConfig(c) {
   curTtsChain = Array.isArray(c.tts_chain) && c.tts_chain.length ? c.tts_chain : ['doubao', 'edge', 'xf'];
   renderChain('asrChainBox', ALL_ASR_KEYS, ASR_META, curAsrChain, v => { curAsrChain = v; });
   renderChain('ttsChainBox', ALL_TTS_KEYS, TTS_META, curTtsChain, v => { curTtsChain = v; });
+  updateLocalTtsBadge();
+}
+
+let _lastLocalProbe = null;
+function _streamModeLabel(mode) {
+  if (mode === 'native') return '原生流式';
+  if (mode === 'sentence') return '分句流式';
+  return '非流式';
+}
+function updateLocalTtsBadge() {
+  const badge = document.getElementById('localTtsStreamBadge');
+  if (!badge) return;
+  const eng = (document.getElementById('local_tts_engine')?.value || 'auto').toLowerCase();
+  const cfgPrimary = (_lastLocalProbe && _lastLocalProbe.config && _lastLocalProbe.config.tts_primary) || 'melo';
+  const eff = eng === 'auto' ? cfgPrimary : eng;
+  if (_lastLocalProbe && _lastLocalProbe.stream_probe && _lastLocalProbe.stream_probe.endpoint_ok === false) {
+    badge.className = 'pill warn';
+    badge.textContent = '服务端无流式接口（回退 /tts）';
+    return;
+  }
+  if (eff === 'suxin') {
+    badge.className = 'pill ok';
+    badge.textContent = '支持原生流式';
+  } else if (eff === 'melo') {
+    badge.className = 'pill ok';
+    badge.textContent = '支持分句流式';
+  } else {
+    badge.className = 'pill warn';
+    badge.textContent = '非流式 · 整段输出';
+  }
+}
+
+async function probeLocalSpeech(btn) {
+  const box = document.getElementById('localProbeBox');
+  const url = (document.getElementById('local_speech_url')?.value || '').trim();
+  if (!url) {
+    if (box) box.textContent = '请先填写本地语音模型服务地址（如 http://192.168.1.11:8099）';
+    toast('请先填写本地语音服务地址');
+    return;
+  }
+  if (btn) btn.disabled = true;
+  if (box) box.textContent = '正在探测 ' + url + ' 的引擎状态与 /tts_stream 流式能力…';
+  try {
+    const r = await fetch('/api/local_speech/probe', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ url, config: collectPayload(), test_stream: true })
+    });
+    const d = await r.json();
+    if (!r.ok || !d.ok) {
+      if (box) box.textContent = '探测失败：' + (d.error || r.status);
+      toast('本地模型探测失败');
+      return;
+    }
+    _lastLocalProbe = d;
+    updateLocalTtsBadge();
+    const dl = document.getElementById('localVoiceList');
+    if (dl && d.voices) {
+      dl.innerHTML = '';
+      const opts = [];
+      (d.voices.builtin || []).forEach(v => opts.push(v));
+      (d.voices.clones || []).forEach(c => { if (c && c.name) opts.push('clone:' + c.name); });
+      opts.forEach(v => { const o = document.createElement('option'); o.value = v; dl.appendChild(o); });
+    }
+    const asrLines = Object.entries(d.asr_engines || {}).map(([k, v]) =>
+      `  ASR ${k}: ${v.loaded ? '已加载' : '未加载'} (${v.mem_est_g || '?'}G) · ${_streamModeLabel(v.stream_mode)}`
+    );
+    const ttsLines = Object.entries(d.tts_engines || {}).map(([k, v]) =>
+      `  TTS ${k}: ${v.loaded ? '已加载' : '按需'} (${v.mem_est_g || '?'}G) · ${_streamModeLabel(v.stream_mode)}`
+    );
+    const sp = d.stream_probe || {};
+    const spLine = sp.endpoint_ok
+      ? `流式探测 /tts_stream (${sp.format||'mp3'})：可用 · 实际引擎=${sp.used_engine || '?'} (${_streamModeLabel(sp.stream_mode)}) · 首包=${sp.first_ms}ms / 总计=${sp.total_ms}ms / ${sp.chunks}块`
+      : `流式探测 /tts_stream：${sp.note || sp.error || '不可用（自动回退 /tts）'}`;
+    if (box) {
+      box.textContent = [
+        `连接成功 (${d.latency_ms}ms) · 内存 ${d.used_g || '?'}G / ${d.budget_g || '?'}G · 默认 ASR=${(d.config||{}).asr_primary} / TTS=${(d.config||{}).tts_primary}`,
+        ...asrLines,
+        ...ttsLines,
+        spLine
+      ].join('\n');
+    }
+    toast('本地模型探测成功');
+  } catch (e) {
+    if (box) box.textContent = '探测异常：' + e.message;
+  } finally {
+    if (btn) btn.disabled = false;
+  }
 }
 
 async function refreshHealth() {
@@ -1579,6 +1788,7 @@ async function refreshHealth() {
     if (d.doubao_web_asr) ready.push('网页');
     if (d.sf_asr) ready.push('硅基');
     if (d.xf_asr) ready.push('讯飞');
+    if (d.local_asr) ready.push('本地');
     dot.className = 'dot on';
     document.getElementById('statusBadge').textContent =
       `在线 · ${(d.asr_mode||'race')} [${ready.join('/') || '待配ASR'}]`;

@@ -115,32 +115,48 @@ final class WsClient {
 
     static WsClient connect(String host, int port, String pathAndQuery,
                             Map<String, String> extraHeaders, int timeoutMs) throws Exception {
-        SSLSocketFactory sf = tls12Factory();
+        return connect(host, port, pathAndQuery, extraHeaders, timeoutMs, true);
+    }
+
+    static WsClient connectPlain(String host, int port, String pathAndQuery,
+                                 Map<String, String> extraHeaders, int timeoutMs) throws Exception {
+        return connect(host, port, pathAndQuery, extraHeaders, timeoutMs, false);
+    }
+
+    static WsClient connect(String host, int port, String pathAndQuery,
+                            Map<String, String> extraHeaders, int timeoutMs, boolean useTls) throws Exception {
         int safeTimeout = Math.max(1000, timeoutMs);
         Socket raw = new Socket();
-        SSLSocket sock = null;
+        Socket sock = null;
         try {
             raw.connect(new java.net.InetSocketAddress(host, port), safeTimeout);
             raw.setSoTimeout(safeTimeout);
-            sock = (SSLSocket) sf.createSocket(raw, host, port, true);
-            sock.setSoTimeout(safeTimeout);
-            try { sock.setEnabledProtocols(new String[]{"TLSv1.2", "TLSv1.1", "TLSv1"}); } catch (Throwable ignore) { }
-            enableSni(sock, host);
-            sock.startHandshake();
-            HostnameVerifier hv = HttpsURLConnection.getDefaultHostnameVerifier();
-            if (hv != null) {
-                SSLSession session = sock.getSession();
-                if (!hv.verify(host, session)) {
-                    throw new SSLException("HTTPS 主机名校验失败: " + host);
+            if (useTls) {
+                SSLSocketFactory sf = tls12Factory();
+                SSLSocket ssl = (SSLSocket) sf.createSocket(raw, host, port, true);
+                ssl.setSoTimeout(safeTimeout);
+                try { ssl.setEnabledProtocols(new String[]{"TLSv1.2", "TLSv1.1", "TLSv1"}); } catch (Throwable ignore) { }
+                enableSni(ssl, host);
+                ssl.startHandshake();
+                HostnameVerifier hv = HttpsURLConnection.getDefaultHostnameVerifier();
+                if (hv != null) {
+                    SSLSession session = ssl.getSession();
+                    if (!hv.verify(host, session)) {
+                        throw new SSLException("HTTPS 主机名校验失败: " + host);
+                    }
                 }
+                sock = ssl;
+            } else {
+                sock = raw;
             }
 
             byte[] nonce = new byte[16];
             RNG.nextBytes(nonce);
             String wsKey = base64Encode(nonce);
+            String hostHdr = ((useTls && port != 443) || (!useTls && port != 80)) ? (host + ":" + port) : host;
             StringBuilder req = new StringBuilder();
             req.append("GET ").append(pathAndQuery).append(" HTTP/1.1\r\n");
-            req.append("Host: ").append(host).append("\r\n");
+            req.append("Host: ").append(hostHdr).append("\r\n");
             req.append("Upgrade: websocket\r\n");
             req.append("Connection: Upgrade\r\n");
             req.append("Sec-WebSocket-Key: ").append(wsKey).append("\r\n");

@@ -23,7 +23,7 @@ from typing import Any, Dict, List, Optional
 from urllib.parse import urlparse
 
 import httpx
-from fastapi import FastAPI, File, Request, UploadFile
+from fastapi import FastAPI, File, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse, Response, StreamingResponse
 
@@ -57,13 +57,19 @@ from speech_engines import (
     asr_doubao,
     asr_doubao_ime,
     asr_doubao_web,
+    asr_local,
     asr_siliconflow,
     asr_xfyun,
     close_shared_clients,
     edge_tts_chunks,
     get_http_client,
+    is_tts_stream_enabled,
+    normalize_local_url,
     primary_voice_for_tts,
+    probe_local_speech,
+    stream_tts_chunks,
     run_asr_pipeline,
+    run_asr_stream_pipeline,
     run_tts_pipeline,
     tts_cache_get,
     tts_cache_key,
@@ -274,6 +280,26 @@ async def api_save_config(request: Request):
     return {"ok": True, "config": saved}
 
 
+@app.post("/api/local_speech/probe")
+async def api_local_speech_probe(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        body = {}
+    if not isinstance(body, dict):
+        body = {}
+    raw_cfg = body.get("config") if isinstance(body.get("config"), dict) else {}
+    patch = dict(raw_cfg)
+    if body.get("url"):
+        patch["local_speech_url"] = body["url"]
+    if body.get("engine"):
+        patch["local_tts_engine"] = body["engine"]
+    cfg = _coerce_config({**load_config(), **patch})
+    test_stream = body.get("test_stream", True) is not False
+    res = await probe_local_speech(cfg, test_stream=test_stream, engine_override=str(body.get("engine") or ""))
+    return JSONResponse(res, status_code=200 if res.get("ok") else 502)
+
+
 @app.post("/api/test/asr")
 async def api_test_asr(request: Request):
     try:
@@ -292,7 +318,9 @@ async def api_test_asr(request: Request):
         return JSONResponse({"ok": False, "error": "请填写硅基流动 API Key"}, status_code=400)
     if eng == "xf" and not pair_xf_creds(cfg):
         return JSONResponse({"ok": False, "error": "请填写讯飞 APPID / APIKey / APISecret"}, status_code=400)
-    if eng not in ("doubao", "doubao_ime", "doubao_web", "sf", "xf"):
+    if eng == "local" and not normalize_local_url(cfg.get("local_speech_url")):
+        return JSONResponse({"ok": False, "error": "请填写本地语音模型服务地址（如 http://192.168.1.11:8099）"}, status_code=400)
+    if eng not in ("doubao", "doubao_ime", "doubao_web", "sf", "xf", "local"):
         return JSONResponse({"ok": False, "error": f"未知 ASR 引擎: {eng}"}, status_code=400)
 
     sample_text = "你好，语音测试"
@@ -338,6 +366,12 @@ async def api_test_asr(request: Request):
             except AsrNoSpeech:
                 if use_speech:
                     raise RuntimeError("真实语音测试未识别出任何文字")
+        elif eng == "local":
+            try:
+                recognized = await asr_local(test_wav, cfg)
+            except AsrNoSpeech:
+                if use_speech:
+                    raise RuntimeError("真实语音测试未识别出任何文字")
 
         latency_ms = int((time.monotonic() - t0) * 1000)
         if use_speech:
@@ -360,10 +394,19 @@ async def api_test_asr(request: Request):
             "doubao_web": "豆包网页账号 WSS 鉴权与首包确认通过",
             "sf": "硅基流动 ASR 接口校验通过（静音探活）",
             "xf": "讯飞 IAT WSS 鉴权与建连通过（静音探活）",
+            "local": "本地模型服务 /asr 调用通过（静音探活）",
         }
         return {"ok": True, "mode": "probe", "note": note_map[eng], "latency_ms": latency_ms}
     except Exception as e:
         return JSONResponse({"ok": False, "error": str(e), "latency_ms": int((time.monotonic() - t0) * 1000)}, status_code=502)
+
+
+def _tts_media_type(engine: str, cfg: Dict[str, Any]) -> str:
+    if engine == "doubao_web":
+        return "audio/aac"
+    if engine == "local" and str(cfg.get("local_tts_format") or "mp3").lower() == "wav":
+        return "audio/wav"
+    return "audio/mpeg"
 
 
 @app.post("/api/test/tts")
@@ -378,10 +421,12 @@ async def api_test_tts(request: Request):
     cfg = _coerce_config({**load_config(), **(raw_cfg if isinstance(raw_cfg, dict) else {})})
     if eng == "doubao_web" and not load_web_session():
         return JSONResponse({"ok": False, "error": "请先登录豆包网页账号（可与 ASR 复用同一账号 Cookie）"}, status_code=400)
+    if eng == "local" and not normalize_local_url(cfg.get("local_speech_url")):
+        return JSONResponse({"ok": False, "error": "请填写本地语音模型服务地址（如 http://192.168.1.11:8099）"}, status_code=400)
     mp3, used = await run_tts_pipeline(text, cfg, force_engine=eng)
     if not mp3:
         return JSONResponse({"ok": False, "error": f"{eng} 合成失败，请检查凭据/登录态或网络"}, status_code=502)
-    mtype = "audio/aac" if used == "doubao_web" else "audio/mpeg"
+    mtype = _tts_media_type(used, cfg)
     return Response(mp3, media_type=mtype, headers={"X-TTS-Engine": used})
 
 
@@ -548,6 +593,106 @@ async def asr(request: Request, audio: UploadFile = File(...)):
     return JSONResponse({"error": "all asr engines failed"}, status_code=503)
 
 
+@app.websocket("/asr_stream")
+async def asr_stream(ws: WebSocket):
+    """端到端实时流式 ASR：接收 16kHz/16bit/mono 裸 PCM 二进制帧，收到 {"event":"stop"} 后返回 final JSON。"""
+    await ws.accept()
+    t0 = time.monotonic()
+    cfg = load_config()
+    force_engine = ws.query_params.get("engine", "").strip().lower()
+    pcm_queue: asyncio.Queue = asyncio.Queue()
+    got_audio = False
+    total_bytes = 0
+    max_pcm_bytes = 2 * 1024 * 1024
+
+    pipeline_task = asyncio.create_task(run_asr_stream_pipeline(pcm_queue, cfg, force_engine=force_engine))
+
+    async def _pump_in() -> None:
+        nonlocal got_audio, total_bytes
+        try:
+            while True:
+                msg = await ws.receive()
+                if msg.get("type") == "websocket.disconnect":
+                    break
+                raw_bytes = msg.get("bytes")
+                if raw_bytes:
+                    if total_bytes + len(raw_bytes) <= max_pcm_bytes:
+                        pcm_queue.put_nowait(raw_bytes)
+                        total_bytes += len(raw_bytes)
+                        got_audio = True
+                    continue
+                raw_text = msg.get("text")
+                if raw_text:
+                    try:
+                        obj = json.loads(raw_text)
+                        ev = str(obj.get("event") or "").strip().lower()
+                        if ev in ("stop", "finish", "end", "eos"):
+                            break
+                    except Exception:
+                        pass
+        except WebSocketDisconnect:
+            pass
+        except Exception as e:
+            log.info("asr_stream recv closed: %s", e)
+        finally:
+            pcm_queue.put_nowait(None)
+
+    pump_task = asyncio.create_task(_pump_in())
+    try:
+        done, _ = await asyncio.wait(
+            {pipeline_task, pump_task},
+            return_when=asyncio.FIRST_COMPLETED,
+        )
+        if pipeline_task not in done:
+            text, eng, status = await pipeline_task
+        else:
+            text, eng, status = pipeline_task.result()
+            if not pump_task.done():
+                pump_task.cancel()
+                await asyncio.gather(pump_task, return_exceptions=True)
+        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        if not got_audio and status != "no_engine":
+            status = "no_speech"
+            text = ""
+            eng = ""
+        log.info(
+            "asr_stream done: status=%s engine=%s bytes=%d total=%dms text=%r",
+            status, eng, total_bytes, elapsed_ms, text[:32],
+        )
+        try:
+            await ws.send_text(json.dumps({
+                "event": "final",
+                "text": text,
+                "engine": eng,
+                "status": status,
+                "elapsed_ms": elapsed_ms,
+            }, ensure_ascii=False))
+        except Exception:
+            pass
+    except Exception as e:
+        log.warning("asr_stream failed: %s", e)
+        try:
+            await ws.send_text(json.dumps({
+                "event": "final",
+                "text": "",
+                "engine": "",
+                "status": "error",
+                "error": str(e)[:160],
+                "elapsed_ms": int((time.monotonic() - t0) * 1000),
+            }, ensure_ascii=False))
+        except Exception:
+            pass
+    finally:
+        for t in (pump_task, pipeline_task):
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(pump_task, pipeline_task, return_exceptions=True)
+        try:
+            await ws.close()
+        except Exception:
+            pass
+
+
 @app.post("/tts")
 async def tts(text: str, request: Request):
     t0 = time.monotonic()
@@ -564,7 +709,7 @@ async def tts(text: str, request: Request):
                 voice_override = request.headers.get("X-XF-Voice") or ""
     mp3, used = await run_tts_pipeline(text, cfg, force_engine=force_engine, voice_override=voice_override)
     if mp3 is not None:
-        mtype = "audio/aac" if used == "doubao_web" else "audio/mpeg"
+        mtype = _tts_media_type(used, cfg)
         return Response(mp3, media_type=mtype, headers={"X-TTS-Engine": used})
     log.warning("tts all engines failed %dms", int((time.monotonic() - t0) * 1000))
     return JSONResponse({"error": "all tts engines failed"}, status_code=503)
@@ -577,7 +722,7 @@ async def tts_request(text: str, request: Request):
     primary = chain[0]
     voice = primary_voice_for_tts(primary, cfg, request.query_params.get("voice", ""))
 
-    mtype = "audio/aac" if primary == "doubao_web" else "audio/mpeg"
+    mtype = _tts_media_type(primary, cfg)
     q: asyncio.Queue = asyncio.Queue(maxsize=256)
     sid = secrets.token_urlsafe(16)
 
@@ -590,46 +735,43 @@ async def tts_request(text: str, request: Request):
     async def _produce():
         sent_any = False
         try:
-            if primary == "edge":
+            if is_tts_stream_enabled(primary, cfg) and (
+                primary == "edge"
+                or (primary == "doubao_web" and load_web_session())
+                or (primary == "doubao" and pair_doubao_creds(cfg, for_tts=True))
+                or (primary == "xf" and pair_xf_creds(cfg))
+                or (primary == "local" and bool(normalize_local_url(cfg.get("local_speech_url"))))
+            ):
                 buf = bytearray()
-                ckey = tts_cache_key("edge", voice, text)
+                if primary == "doubao_web":
+                    ckey = tts_cache_key(
+                        primary,
+                        f"{voice}|{cfg.get('doubao_web_tts_format','aac')}|{cfg.get('doubao_web_tts_speed',0.0)}|{cfg.get('doubao_web_tts_pitch',0.0)}",
+                        text,
+                    )
+                elif primary == "doubao":
+                    ckey = tts_cache_key(primary, f"{voice}|{cfg.get('doubao_tts_resource','')}", text)
+                else:
+                    ckey = tts_cache_key(primary, voice, text)
                 cached = tts_cache_get(ckey)
                 if cached is not None:
                     await q.put(cached)
                     sent_any = True
                     return
-                async for chunk in edge_tts_chunks(text, voice):
+                async for chunk in stream_tts_chunks(primary, text, cfg, voice_override=voice):
                     await q.put(chunk)
                     sent_any = True
                     buf += chunk
                 if len(buf) >= 64:
                     tts_cache_put(ckey, bytes(buf))
                     return
-                raise RuntimeError("edge stream empty")
-            if primary == "doubao_web" and load_web_session():
-                buf = bytearray()
-                ckey = tts_cache_key(
-                    "doubao_web",
-                    f"{voice}|{cfg.get('doubao_web_tts_format','aac')}|{cfg.get('doubao_web_tts_speed',0.0)}|{cfg.get('doubao_web_tts_pitch',0.0)}",
-                    text,
-                )
-                cached = tts_cache_get(ckey)
-                if cached is not None:
-                    await q.put(cached)
-                    sent_any = True
-                    return
-                async for chunk in doubao_web_tts_chunks(text, cfg, voice_override=voice):
-                    await q.put(chunk)
-                    sent_any = True
-                    buf += chunk
-                if len(buf) >= 64:
-                    tts_cache_put(ckey, bytes(buf))
-                    return
-                raise RuntimeError("doubao_web tts stream empty")
+                raise RuntimeError(f"{primary} tts stream empty")
             mp3, used = await run_tts_pipeline(text, cfg)
             if mp3:
                 if used == "doubao_web":
                     _TTS_STREAMS.get(sid, {})["media_type"] = "audio/aac"
+                elif sid in _TTS_STREAMS:
+                    _TTS_STREAMS[sid]["media_type"] = _tts_media_type(used, cfg)
                 if sid in _TTS_STREAMS:
                     _TTS_STREAMS[sid]["engine"] = used
                 await q.put(mp3)
@@ -642,9 +784,7 @@ async def tts_request(text: str, request: Request):
                 mp3, used = await run_tts_pipeline(text, cfg)
                 if mp3:
                     if sid in _TTS_STREAMS:
-                        _TTS_STREAMS[sid]["media_type"] = (
-                            "audio/aac" if used == "doubao_web" else "audio/mpeg"
-                        )
+                        _TTS_STREAMS[sid]["media_type"] = _tts_media_type(used, cfg)
                         _TTS_STREAMS[sid]["engine"] = used
                     await q.put(mp3)
         finally:
@@ -989,14 +1129,26 @@ async def nlu_stream(text: str, request: Request):
                 return
 
             tts_chain = cfg.get("tts_chain") or ["edge"]
+            primary_tts = tts_chain[0]
             _sweep_tts_streams()
-            if tts_chain[0] == "edge":
+            can_pipe_tts = is_tts_stream_enabled(primary_tts, cfg) and (
+                primary_tts == "edge"
+                or (primary_tts == "doubao_web" and load_web_session())
+                or (primary_tts == "doubao" and pair_doubao_creds(cfg, for_tts=True))
+                or (primary_tts == "xf" and pair_xf_creds(cfg))
+                or (primary_tts == "local" and bool(normalize_local_url(cfg.get("local_speech_url"))))
+            )
+            pipe_mtype = _tts_media_type(primary_tts, cfg)
+            if can_pipe_tts:
                 pipe_q = asyncio.Queue(maxsize=512)
                 pipe_id = secrets.token_urlsafe(16)
-                _TTS_STREAMS[pipe_id] = {"q": pipe_q, "task": None, "ts": time.monotonic(), "media_type": "audio/mpeg", "engine": "edge"}
+                _TTS_STREAMS[pipe_id] = {
+                    "q": pipe_q, "task": None, "ts": time.monotonic(),
+                    "media_type": pipe_mtype, "engine": primary_tts,
+                }
                 yield await ev("tts", {"id": pipe_id})
 
-            edge_voice = primary_voice_for_tts("edge", cfg)
+            pipe_voice = primary_voice_for_tts(primary_tts, cfg)
             sent_q: Optional[asyncio.Queue] = None
             tts_task: Optional[asyncio.Task] = None
             if pipe_q is not None:
@@ -1009,14 +1161,23 @@ async def nlu_stream(text: str, request: Request):
                             sent = await sent_q.get()
                             if sent is None:
                                 break
-                            ckey = tts_cache_key("edge", edge_voice, sent)
+                            if primary_tts == "doubao_web":
+                                ckey = tts_cache_key(
+                                    primary_tts,
+                                    f"{pipe_voice}|{cfg.get('doubao_web_tts_format','aac')}|{cfg.get('doubao_web_tts_speed',0.0)}|{cfg.get('doubao_web_tts_pitch',0.0)}",
+                                    sent,
+                                )
+                            elif primary_tts == "doubao":
+                                ckey = tts_cache_key(primary_tts, f"{pipe_voice}|{cfg.get('doubao_tts_resource','')}", sent)
+                            else:
+                                ckey = tts_cache_key(primary_tts, pipe_voice, sent)
                             cached = tts_cache_get(ckey)
                             if cached is not None:
                                 await pipe_q.put(cached)
                                 continue
                             buf = bytearray()
                             try:
-                                async for ch in edge_tts_chunks(sent, edge_voice):
+                                async for ch in stream_tts_chunks(primary_tts, sent, cfg, voice_override=pipe_voice):
                                     await pipe_q.put(ch)
                                     buf += ch
                                 if len(buf) >= 64:
@@ -1096,9 +1257,12 @@ async def health():
         "doubao_web_nickname": ws_st["nickname"],
         "sf_asr": bool(split_tokens(cfg.get("sf_api_key"))),
         "xf_asr": bool(pair_xf_creds(cfg)),
+        "local_asr": bool(normalize_local_url(cfg.get("local_speech_url"))),
         "doubao_tts": bool(pair_doubao_creds(cfg, for_tts=True)),
         "doubao_web_tts": bool(ws_st["logged"]),
         "xf_tts": bool(pair_xf_creds(cfg)),
+        "local_tts": bool(normalize_local_url(cfg.get("local_speech_url"))),
+        "local_speech_url": normalize_local_url(cfg.get("local_speech_url")),
         "asr_mode": cfg.get("asr_mode", "race"),
         "asr_chain": cfg.get("asr_chain", []),
         "tts_chain": cfg.get("tts_chain", []),

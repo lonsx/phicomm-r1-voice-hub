@@ -27,8 +27,8 @@ DEFAULT_SYSTEM_PROMPT = (
     "普通问答与聊天不要输出任何 [CMD:...] 标签。"
 )
 
-ALL_ASR_ENGINES = ("doubao", "doubao_ime", "doubao_web", "sf", "xf")
-ALL_TTS_ENGINES = ("doubao", "doubao_web", "edge", "xf")
+ALL_ASR_ENGINES = ("doubao", "doubao_ime", "doubao_web", "sf", "xf", "local")
+ALL_TTS_ENGINES = ("doubao", "doubao_web", "edge", "xf", "local")
 
 DEFAULT_CONFIG: Dict[str, Any] = {
     # 基础设置
@@ -47,15 +47,19 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "doubao_app_id": os.environ.get("DOUBAO_APP_ID", ""),
     "doubao_token": os.environ.get("DOUBAO_TOKEN", ""),
     "doubao_asr_resource": os.environ.get("DOUBAO_ASR_RESOURCE", "volc.seedasr.sauc.duration"),
+    "doubao_asr_stream": True,
     "doubao_tts_app_id": os.environ.get("DOUBAO_TTS_APP_ID", ""),
     "doubao_tts_token": os.environ.get("DOUBAO_TTS_TOKEN", ""),
     "doubao_tts_resource": os.environ.get("DOUBAO_TTS_RESOURCE", "seed-tts-2.0"),
+    "doubao_tts_stream": True,
     "doubao_voice": os.environ.get("DOUBAO_VOICE", "zh_female_vv_uranus_bigtts"),
 
     # 豆包输入法免费 ASR（复刻 doubao-asr-free · 零配置自动注册）
     "doubao_ime_enable_punc": True,
     "doubao_ime_app_name": "com.android.chrome",
     "doubao_ime_realtime": False,
+    # 豆包网页账号 ASR（WSS 裸 PCM 流式分块）
+    "doubao_web_asr_stream": True,
 
     # 硅基流动 ASR（支持多 Key / 多模型主备）
     "sf_base_url": os.environ.get("SF_BASE", "https://api.siliconflow.cn"),
@@ -67,18 +71,31 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     "xf_api_key": os.environ.get("XF_API_KEY", ""),
     "xf_api_secret": os.environ.get("XF_API_SECRET", ""),
     "xf_iat_pace_s": float(os.environ.get("XF_IAT_PACE_S", "0.0")),
+    "xf_asr_stream": True,
+    "xf_tts_stream": True,
     "xf_voice": os.environ.get("XF_VCN", "xiaoyan"),
 
     # TTS 语音合成设置（按优先级链故障转移）
     "tts_chain": ["doubao", "edge", "xf"],
     "tts_timeout_s": 8.0,
     "edge_voice": os.environ.get("EDGE_VOICE", "zh-CN-XiaoxiaoNeural"),
+    "edge_tts_stream": True,
 
     # 豆包网页账号 TTS（复刻 callmerio/doubao-tts & VanillaNahida/doubao-tts-webui，复用扫码 Cookie）
     "doubao_web_tts_voice": os.environ.get("DOUBAO_WEB_TTS_VOICE", "zh_female_taozi_conversation_v4_wvae_bigtts"),
     "doubao_web_tts_format": os.environ.get("DOUBAO_WEB_TTS_FORMAT", "aac"),
     "doubao_web_tts_speed": 0.0,
     "doubao_web_tts_pitch": 0.0,
+    "doubao_web_tts_stream": True,
+
+    # 本地 CPU 小模型服务（docker/r1-speech，默认端口 8099）
+    "local_speech_url": os.environ.get("LOCAL_SPEECH_URL", ""),
+    "local_asr_engine": os.environ.get("LOCAL_ASR_ENGINE", "auto"),      # auto | paraformer | qwen3 | quality
+    "local_tts_engine": os.environ.get("LOCAL_TTS_ENGINE", "auto"),      # auto | melo | suxin | moss
+    "local_tts_voice": os.environ.get("LOCAL_TTS_VOICE", ""),            # 空=跟随 r1-speech 默认音色
+    "local_tts_format": os.environ.get("LOCAL_TTS_FORMAT", "mp3"),       # mp3 | wav（wav 零转码直出）
+    "local_tts_stream": True,                                            # 按引擎流式探测结果自动启用 /tts_stream
+    "local_timeout_s": float(os.environ.get("LOCAL_TIMEOUT_S", "12.0")),
 
     # NLU 与 AI 大模型兜底设置
     "nlu_enabled": True,
@@ -138,6 +155,11 @@ def _normalize_chain(raw: Any, allowed: tuple, fallback: List[str]) -> List[str]
         "doubaoime": "doubao_ime",
         "doubao_say": "doubao_web",
         "doubaosay": "doubao_web",
+        "r1_speech": "local",
+        "r1-speech": "local",
+        "local_speech": "local",
+        "local_asr": "local",
+        "local_tts": "local",
     }
     out: List[str] = []
     for tok in split_tokens(raw):
@@ -165,9 +187,18 @@ def _coerce_config(raw: Dict[str, Any]) -> Dict[str, Any]:
         elif k == "ack_texts":
             lst = split_tokens(v)
             cfg[k] = lst if lst else list(DEFAULT_CONFIG["ack_texts"])
-        elif k in ("sf_base_url", "ai_base_url", "ai_backup_base_url"):
+        elif k in ("sf_base_url", "ai_base_url", "ai_backup_base_url", "local_speech_url"):
             u = str(v or "").strip()
-            cfg[k] = u if (not u or u.startswith(("http://", "https://"))) else ""
+            cfg[k] = u.rstrip("/") if (not u or u.startswith(("http://", "https://"))) else ""
+        elif k == "local_asr_engine":
+            m = str(v or "auto").strip().lower()
+            cfg[k] = m if m in ("auto", "paraformer", "qwen3", "quality") else "auto"
+        elif k == "local_tts_engine":
+            m = str(v or "auto").strip().lower()
+            cfg[k] = m if m in ("auto", "melo", "suxin", "moss") else "auto"
+        elif k == "local_tts_format":
+            m = str(v or "mp3").strip().lower()
+            cfg[k] = m if m in ("mp3", "wav") else "mp3"
         elif isinstance(DEFAULT_CONFIG[k], bool):
             if isinstance(v, bool):
                 cfg[k] = v
@@ -194,6 +225,7 @@ def _coerce_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     cfg["xf_iat_pace_s"] = max(0.0, min(0.04, float(cfg["xf_iat_pace_s"])))
     cfg["doubao_web_tts_speed"] = max(-1.0, min(1.0, float(cfg["doubao_web_tts_speed"])))
     cfg["doubao_web_tts_pitch"] = max(-1.0, min(1.0, float(cfg["doubao_web_tts_pitch"])))
+    cfg["local_timeout_s"] = max(2.0, min(60.0, float(cfg["local_timeout_s"])))
     # 豆包网页 TTS 服务端已拒绝 mp3（710020702），统一规范为 aac
     cfg["doubao_web_tts_format"] = "aac"
     if not cfg["ai_prompt"]:
