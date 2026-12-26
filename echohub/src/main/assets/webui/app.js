@@ -5998,11 +5998,12 @@
     box.appendChild(cNight);
 
     send('light.night.state', {}, function (ok, st) {
-      if (ok && st && st.night) {
-        nlSw.input.checked = !!st.night.enabled;
-        if (st.night.part) nlPart.value = st.night.part;
-        if (st.night.color) nlCol.value = st.night.color;
-        if (st.night.brightness !== undefined) nlBri.value = String(st.night.brightness);
+      var ns = st && (st.night || st);
+      if (ok && ns && ns.enabled !== undefined) {
+        nlSw.input.checked = !!ns.enabled;
+        if (ns.part) nlPart.value = ns.part;
+        if (ns.color) nlCol.value = ns.color;
+        if (ns.brightness !== undefined) nlBri.value = String(ns.brightness);
       }
     });
   }

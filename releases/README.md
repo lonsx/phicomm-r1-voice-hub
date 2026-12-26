@@ -7,11 +7,18 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v73.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.73`（`hubCode=73`） | `7,321,619 B` | `80bbe7361d5d1abc6c9abdb147a33775` |
-| `Unisound_MOD_v34.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v34` | `31,522,395 B` | `5f12e22e14a20670cc78257242a42d42` |
+| `EchoService_MOD_v80.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.80`（`hubCode=80`） | `7,351,883 B` | `54052ffca095d1f6dd8b8fb25f56c65b` |
+| `Unisound_MOD_v43.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v43` | `31,546,443 B` | `2b892bebf60f49eb2641288866f891bc` |
 | `R1Console_1.5.12.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.12`（`appCode=12`） | `642,838 B` | `ef91cd5ca51c2ac124a7926373131ba5` |
 
-## 更新内容摘要（截至 `v1.3.73` / `v34` / `v1.5.12`）
+## 更新内容摘要（截至 `v1.3.80` / `v43` / `v1.5.12`）
+
+- **纯夜灯/氛围灯彻底解耦、大模型控灯续期、实时 FFT 音乐律动与 MOSS 分句突破 16s（`v1.3.80` / `v43`）**：
+  - **纯夜灯语音开启竞态修复**：[VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 在 `lightLamp(light, true)` 正确置位 `factoryLoadingLightOn` 并于关闭 `LIGHT_ID_LOADING(203)` 后等待 `280ms`；[LightAgent.java](../echohub/src/main/java/com/r1/hub/ops/LightAgent.java) 先同步 `device` 再写灯色，并增加 `{400, 1200, 2400, 3800}ms` 静默补写（覆盖 `203` 在 `lights_effects.conf` 中的 `3300ms` 内核渐灭窗口）。
+  - **氛围灯与夜灯完全解耦**：`syncHardwareState(boolean restoreNight)` 区分来源，所有普通氛围灯操作（`power`/`effect`/`brightness`/`speed`/`musicOnly`/播放态变化）绝不重发或点亮夜灯；静态 `mono/solid` 氛围灯新增 `+3800ms` 兜底补写；修复 WebUI [app.js](../echohub/src/main/assets/webui/app.js) 读取 `light.night.state` 的多一层解包问题。
+  - **大模型控灯完整展示 10s**：[LightAgent.java](../echohub/src/main/java/com/r1/hub/ops/LightAgent.java) 新增 `renewDemo(durationMs)` 无缝续期（不闪烁重启）与首帧日志重置；[VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 流式首部提前触发 `light.demo` 时先给 `20s`，TTS 播完后发 `renew: true, durationMs: 10000`；[nlu_engine.py](../docker/r1-gateway/gateway/nlu_engine.py)、[config_store.py](../docker/r1-gateway/gateway/config_store.py)、[webui_html.py](../docker/r1-gateway/gateway/webui_html.py) 对齐 `light.demo` 与默认系统提示词。
+  - **实时 FFT 音乐律动**：[LightAgent.java](../echohub/src/main/java/com/r1/hub/ops/LightAgent.java) 将 `pulse`/`spectrum` 升级为 15 珠独立动画（`85ms` 级帧率），通过反射挂载 `Visualizer(0)` 实时响应低/中/高频 FFT 能量，无信号时自动回退为双拍心跳 + 环形追光。
+  - **MOSS 方案 A（突破 16s 上限 + 分句流式）**：[engines.py](../docker/r1-speech/engines.py) 改为外层 `split_for_stream(max_chars=28)` 分句 + 逐句独立帧预算 `[48, 180]` + `sample_mode="fixed"`（直调 `synthesize_single_chunk()` 免写 `/tmp`），并实现 `stream_synthesize()` 逐句输出 PCM；网关 `local_timeout_s` 上限放宽至 `180s`（实测 137 字长文 `28.68s` WAV / `RTF=1.51`）。
 
 - **AirPlay/DLNA 服务启停修复、室内温湿度 HA NLU 与 `R1Console 1.5.12`（`v1.3.73`）**：
   - [DevAgent.java](../echohub/src/main/java/com/r1/hub/ops/DevAgent.java)：`setCast()` 改为优先调用 `startServer` / `stopServer`，修复 AirPlay/DLNA 打开后误调播放 `start()/stop()` 返回虚假成功的问题（实测监听 `5002` 并广播 `_raop._tcp.local.`）。

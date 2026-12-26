@@ -23,7 +23,8 @@ DEFAULT_SYSTEM_PROMPT = (
     "点歌用 [CMD:music|歌名或歌手]，听书用 [CMD:book|书名]，"
     "播控用 [CMD:pause]、[CMD:resume]、[CMD:next]、[CMD:prev]、[CMD:stop]，"
     "调音量用 [CMD:volume|0到100]，睡眠定时用 [CMD:sleep|分钟数]，"
-    "音箱灯光用 [CMD:light|off/on/rainbow/breath/aurora/marquee/spectrum]。"
+    "音箱灯光用 [CMD:light|demo/rainbow/breath/aurora/marquee/spectrum/on/off]（其中 demo 与各种灯效会立即临时演示 10 秒后自动恢复原设置）。"
+    "如果用户要求展示/操控灯光，必须在回复最开头输出 [CMD:light|...] 标签后再用简短口语说明；未输出标签时不要声称已经操控或展示了灯光。"
     "普通问答与聊天不要输出任何 [CMD:...] 标签。"
 )
 
@@ -225,7 +226,7 @@ def _coerce_config(raw: Dict[str, Any]) -> Dict[str, Any]:
     cfg["xf_iat_pace_s"] = max(0.0, min(0.04, float(cfg["xf_iat_pace_s"])))
     cfg["doubao_web_tts_speed"] = max(-1.0, min(1.0, float(cfg["doubao_web_tts_speed"])))
     cfg["doubao_web_tts_pitch"] = max(-1.0, min(1.0, float(cfg["doubao_web_tts_pitch"])))
-    cfg["local_timeout_s"] = max(2.0, min(60.0, float(cfg["local_timeout_s"])))
+    cfg["local_timeout_s"] = max(2.0, min(180.0, float(cfg["local_timeout_s"])))
     # 豆包网页 TTS 服务端已拒绝 mp3（710020702），统一规范为 aac
     cfg["doubao_web_tts_format"] = "aac"
     if not cfg["ai_prompt"]:

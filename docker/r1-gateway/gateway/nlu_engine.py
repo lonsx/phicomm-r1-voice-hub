@@ -474,8 +474,11 @@ def _match_light(t: str) -> Optional[Dict[str, Any]]:
     if "慢一点" in t or "减速" in t:
         return _res("LIGHT", "light", action="light.speed", text="已调慢灯效速度", args={"value": 20})
 
+    want_demo = any(k in t for k in (
+        "展示", "演示", "给我看", "看看", "亮一下", "闪一下", "灯光秀", "操控灯光"
+    ))
     eff, eff_name = None, ""
-    if "彩虹" in t:
+    if "彩虹" in t or "七彩" in t:
         eff, eff_name = "rainbow", "彩虹流光"
     elif "呼吸" in t:
         eff, eff_name = "breath", "呼吸灯"
@@ -486,12 +489,21 @@ def _match_light(t: str) -> Optional[Dict[str, Any]]:
     elif "律动" in t:
         eff, eff_name = "spectrum", "音乐律动"
     if eff:
+        if want_demo:
+            return _res("LIGHT", "light", action="light.demo", text=f"好的，这就为你展示{eff_name}",
+                        args={"effect": eff, "durationMs": 10000})
         return _res("LIGHT", "light", action="light.effect", text=f"好的，已切换为{eff_name}", args={"effect": eff})
 
     for k, hx in COLOR_HEX.items():
         if k in t:
+            if want_demo:
+                return _res("LIGHT", "light", action="light.demo", text=f"好的，这就为你展示{k}色灯光",
+                            args={"effect": "solid", "color": hx, "durationMs": 10000})
             return _res("LIGHT", "light", action="light.effect", text=f"好的，氛围灯已切换为{k}色",
                         args={"effect": "solid", "color": hx})
+    if want_demo:
+        return _res("LIGHT", "light", action="light.demo", text="好的，这就为你展示一段彩虹灯光",
+                    args={"effect": "rainbow", "durationMs": 10000})
     if any(k in t for k in ("开灯", "打开", "开启")):
         return _res("LIGHT", "light", action="light.power", text="好的，已开启氛围灯", args={"on": True})
     return None
@@ -738,10 +750,12 @@ def parse_llm_command(reply: str, raw_question: str = "") -> Dict[str, Any]:
             parsed = _res("SLEEP_TIMER", "sleep_timer", action="sleep.timer.set",
                           text=spoken, args={"minutes": mins})
     elif cmd == "light":
-        if arg in ("off", "on"):
-            parsed = _res("LIGHT", "light", action="light.power", text=spoken, args={"on": arg == "on"})
+        if arg.lower() in ("off", "on"):
+            parsed = _res("LIGHT", "light", action="light.power", text=spoken, args={"on": arg.lower() == "on"})
         else:
-            parsed = _res("LIGHT", "light", action="light.effect", text=spoken, args={"effect": arg or "rainbow"})
+            eff = "rainbow" if (not arg or arg.lower() == "demo") else arg.lower()
+            parsed = _res("LIGHT", "light", action="light.demo", text=spoken,
+                          args={"effect": eff, "durationMs": 10000})
     elif cmd == "fav":
         if arg == "play":
             parsed = _hub_op("fav.play", None, spoken)

@@ -558,7 +558,7 @@ async def _tts_stream_impl(request: Request, default_format: str):
     """流式合成：chunked 分块音频流（mp3/wav/pcm）或 SSE（Accept: text/event-stream / format=sse）。
 
     响应头：X-TTS-Engine / X-TTS-Voice / X-Sample-Rate / X-Channels / X-Bits / X-Format / X-Stream。
-    说明：melo 分句流式、suxin 原生流式；moss / edge 无原生块流式 → 首块=整段合成完。
+    说明：melo/moss 分句流式、suxin 原生流式；edge 无原生块流式 → 首块=整段合成完。
     """
     t0 = time.monotonic()
     p = await _read_tts_params(request)

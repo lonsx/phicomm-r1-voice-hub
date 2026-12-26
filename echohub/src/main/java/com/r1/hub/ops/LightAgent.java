@@ -64,10 +64,20 @@ public final class LightAgent {
     private static Timer demoTimer;
     private static final java.util.concurrent.atomic.AtomicInteger demoGen =
             new java.util.concurrent.atomic.AtomicInteger(0);
+    private static Timer nightAssertTimer;
+    private static final java.util.concurrent.atomic.AtomicInteger nightAssertGen =
+            new java.util.concurrent.atomic.AtomicInteger(0);
     private static volatile PlaybackProbe playbackProbe = DEFAULT_PROBE;
 
     private static Timer timer;
     private static final AtomicBoolean running = new AtomicBoolean(false);
+    private static volatile Object beatVisualizer = null;
+    private static volatile float beatLevel = 0f;
+    private static volatile float beatLow = 0f;
+    private static volatile float beatMid = 0f;
+    private static volatile float beatHigh = 0f;
+    private static volatile long lastFftMs = 0L;
+    private static volatile boolean beatHasSignal = false;
     private static final Object WATCH_LOCK = new Object();
     private static Thread watchThread = null;
     private static int frame = 0;
@@ -143,7 +153,7 @@ public final class LightAgent {
                 BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
             }
             playbackActive = probePlayback();
-            syncHardwareState();
+            syncHardwareState(true);
             ensureWatcherIfNeeded();
         } catch (Throwable t) {
             L.w("恢复灯光配置失败: " + t.getMessage());
@@ -163,6 +173,66 @@ public final class LightAgent {
         return demoActive ? demoBrightness : brightness;
     }
 
+    private static void cancelNightAssert() {
+        nightAssertGen.incrementAndGet();
+        if (nightAssertTimer != null) {
+            try { nightAssertTimer.cancel(); } catch (Throwable ignore) { }
+            nightAssertTimer = null;
+        }
+    }
+
+    /**
+     * 夜灯点亮后的延迟补写：原厂 LIGHT_ID_LOADING(203) 在 /system/etc/lights_effects.conf 中是
+     * 3300ms 周期的内核 color_group 呼吸动画（关闭时另附 200ms 渐灭动画）。实测刚说完“打开夜灯”后
+     * 1.3s 内写入 led_color 仍会被尚未结束的 203 内核动画覆盖成黑灯，必须覆盖完整 3.3s+0.2s 窗口。
+     */
+    private static void scheduleNightAssert() {
+        cancelNightAssert();
+        if (!nightEnabled || !hasLed()) return;
+        final int myGen = nightAssertGen.get();
+        final Timer t = new Timer("hub-night-assert", true);
+        nightAssertTimer = t;
+        int[] delays = {400, 1200, 2400, 3800};
+        for (int i = 0; i < delays.length; i++) {
+            final boolean last = (i == delays.length - 1);
+            final int dMs = delays[i];
+            t.schedule(new TimerTask() {
+                @Override
+                public void run() {
+                    synchronized (LightAgent.class) {
+                        if (nightAssertGen.get() != myGen || !nightEnabled || demoActive) {
+                            if (last && nightAssertTimer == t) nightAssertTimer = null;
+                            return;
+                        }
+                        applyNightHardware(true);
+                        if (last) {
+                            L.i("夜灯延迟补写完成: +" + dMs + "ms");
+                            if (nightAssertTimer == t) nightAssertTimer = null;
+                        }
+                    }
+                }
+            }, delays[i]);
+        }
+    }
+
+    /** 静态氛围灯（mono/solid）在播放恢复时也可能遇上 203 的 3.3s 内核动画尾巴，补写一次兜底 */
+    private static void scheduleStaticAmbientAssert(final int rgb) {
+        if (!hasLed()) return;
+        final int myGen = animGen.get();
+        final Timer t = new Timer("hub-amb-assert", true);
+        t.schedule(new TimerTask() {
+            @Override
+            public void run() {
+                synchronized (LightAgent.class) {
+                    if (animGen.get() != myGen || nightEnabled || demoActive) return;
+                    if (!shouldEmitHardwareLight()) return;
+                    if (!"mono".equals(effect) && !"solid".equals(effect)) return;
+                    setLedColor(rgb);
+                }
+            }
+        }, 3800L);
+    }
+
     private static void cancelDemo() {
         demoGen.incrementAndGet();
         demoActive = false;
@@ -176,6 +246,31 @@ public final class LightAgent {
      * 临时灯光演示（不影响已保存的 musicOnly / light.enabled / light.effect 配置）。
      * 到时自动恢复进入演示前的真实硬件灯态；若期间有手动调灯操作则立即取消恢复定时器。
      */
+    public static synchronized boolean renewDemo(int durationMs) {
+        if (!demoActive) return false;
+        int dur = Math.max(1000, Math.min(30000, durationMs <= 0 ? 10000 : durationMs));
+        final int myGen = demoGen.incrementAndGet();
+        if (demoTimer != null) {
+            try { demoTimer.cancel(); } catch (Throwable ignore) { }
+            demoTimer = null;
+        }
+        demoTimer = new Timer("hub-light-demo", true);
+        demoTimer.schedule(new TimerTask() {
+            @Override
+            public void run() {
+                synchronized (LightAgent.class) {
+                    if (demoGen.get() != myGen) return;
+                    demoActive = false;
+                    demoTimer = null;
+                    playbackActive = probePlayback();
+                    syncHardwareState(true);
+                }
+            }
+        }, dur);
+        L.i("临时灯光演示续期: effect=" + demoEffect + " duration=" + dur + "ms");
+        return true;
+    }
+
     public static synchronized boolean demo(String name, String colorHex, int durationMs) {
         String eff = (name == null || name.trim().isEmpty()) ? "rainbow" : name.trim().toLowerCase();
         if ("demo".equals(eff) || "on".equals(eff)) eff = "rainbow";
@@ -189,6 +284,7 @@ public final class LightAgent {
         if (brightness > useBri) useBri = brightness;
 
         cancelDemo();
+        cancelNightAssert();
         if (!hasLed()) {
             BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_EFFECT, effectCode(eff), null);
             L.w("LedLight 不存在，临时演示 " + eff + " 仅发总线");
@@ -200,7 +296,7 @@ public final class LightAgent {
         demoColor = useColor;
         demoBrightness = Math.max(20, Math.min(100, useBri));
         demoActive = true;
-        syncHardwareState();
+        syncHardwareState(false);
 
         demoTimer = new Timer("hub-light-demo", true);
         demoTimer.schedule(new TimerTask() {
@@ -211,7 +307,7 @@ public final class LightAgent {
                     demoActive = false;
                     demoTimer = null;
                     playbackActive = probePlayback();
-                    syncHardwareState();
+                    syncHardwareState(true);
                 }
             }
         }, dur);
@@ -279,7 +375,11 @@ public final class LightAgent {
         }
     }
 
-    private static synchronized void syncHardwareState() {
+    private static void syncHardwareState() {
+        syncHardwareState(false);
+    }
+
+    private static synchronized void syncHardwareState(boolean restoreNight) {
         stopAnimation();
         if (demoActive) {
             if (!hasLed()) return;
@@ -292,9 +392,12 @@ public final class LightAgent {
             return;
         }
         if (nightEnabled) {
-            if (hasLed()) {
+            // 氛围灯与夜灯完全解耦：普通氛围灯操作（power/effect/brightness/speed/musicOnly/播放状态变化）
+            // 传入 restoreNight=false，绝不重发或点亮夜灯；仅启动恢复、夜灯开关、演示结束时传 restoreNight=true。
+            if (restoreNight && hasLed()) {
                 BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
                 applyNightHardware();
+                scheduleNightAssert();
             }
             return;
         }
@@ -308,7 +411,9 @@ public final class LightAgent {
         if (!hasLed()) return;
         BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
         if ("mono".equals(effect) || "solid".equals(effect)) {
-            setLedColor(scaledColor(color, brightness));
+            int outRgb = scaledColor(color, brightness);
+            setLedColor(outRgb);
+            scheduleStaticAmbientAssert(outRgb);
         } else {
             startAnimation(effect);
         }
@@ -323,17 +428,19 @@ public final class LightAgent {
     public static boolean power(boolean on) {
         cancelDemo();
         if (!on) {
-            stopAnimation();
-            boolean led = ledOff();
-            BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
+            if (!nightEnabled) {
+                stopAnimation();
+                boolean led = ledOff();
+                BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
+                if (!led) {
+                    L.w("关灯：LedLight 不可用，仅发总线 LIGHT_POWER=0");
+                }
+            }
             effect = "off";
             powered = false;
             if (brightness > 0) lastBrightness = brightness;
             brightness = 0;
             persistKey("light.enabled", Boolean.FALSE);
-            if (!led) {
-                L.w("关灯：LedLight 不可用，仅发总线 LIGHT_POWER=0");
-            }
             return true;
         }
 
@@ -348,7 +455,7 @@ public final class LightAgent {
         if (hasLed()) {
             BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
             playbackActive = probePlayback();
-            syncHardwareState();
+            syncHardwareState(false);
             ensureWatcherIfNeeded();
             return true;
         }
@@ -587,7 +694,7 @@ public final class LightAgent {
             persistKey("light.effect", effect);
             persistKey("light.color", String.format("#%06X", color & 0xFFFFFF));
             playbackActive = probePlayback();
-            syncHardwareState();
+            syncHardwareState(false);
             ensureWatcherIfNeeded();
             return true;
         }
@@ -619,12 +726,113 @@ public final class LightAgent {
         return 0;
     }
 
+    private static void startBeatVisualizer() {
+        stopBeatVisualizer();
+        try {
+            Class<?> visCls = Class.forName("android.media.audiofx.Visualizer");
+            Class<?> listenerCls = Class.forName("android.media.audiofx.Visualizer$OnDataCaptureListener");
+            final Object vis = visCls.getConstructor(int.class).newInstance(Integer.valueOf(0));
+            try {
+                int[] range = (int[]) visCls.getMethod("getCaptureSizeRange").invoke(null);
+                int capSize = (range != null && range.length > 0) ? range[0] : 128;
+                if (capSize < 128 && range != null && range.length > 1) capSize = Math.min(256, range[1]);
+                visCls.getMethod("setCaptureSize", int.class).invoke(vis, Integer.valueOf(capSize));
+            } catch (Throwable ignore) { }
+            try {
+                visCls.getMethod("setScalingMode", int.class).invoke(vis, Integer.valueOf(scaleMode > 0 ? 1 : 0));
+            } catch (Throwable ignore) { }
+            int rate = 10000;
+            try {
+                Integer maxR = (Integer) visCls.getMethod("getMaxCaptureRate").invoke(null);
+                if (maxR != null && maxR.intValue() > 0) {
+                    rate = Math.max(4000, Math.min(12000, maxR.intValue() / 2));
+                }
+            } catch (Throwable ignore) { }
+            Object proxy = java.lang.reflect.Proxy.newProxyInstance(
+                    listenerCls.getClassLoader(),
+                    new Class<?>[]{listenerCls},
+                    new java.lang.reflect.InvocationHandler() {
+                        @Override
+                        public Object invoke(Object p, java.lang.reflect.Method m, Object[] args) {
+                            if ("onFftDataCapture".equals(m.getName()) && args != null && args.length >= 2 && args[1] instanceof byte[]) {
+                                onBeatFft((byte[]) args[1]);
+                            }
+                            return null;
+                        }
+                    });
+            visCls.getMethod("setDataCaptureListener", listenerCls, int.class, boolean.class, boolean.class)
+                    .invoke(vis, proxy, Integer.valueOf(rate), Boolean.FALSE, Boolean.TRUE);
+            visCls.getMethod("setEnabled", boolean.class).invoke(vis, Boolean.TRUE);
+            beatVisualizer = vis;
+            L.i("律动 FFT Visualizer 已启用 rate=" + rate + "mHz scale=" + scaleMode);
+        } catch (Throwable t) {
+            beatVisualizer = null;
+            L.w("律动 FFT Visualizer 不可用，回退动态律动波: " + t.getClass().getSimpleName() + ": " + t.getMessage());
+        }
+    }
+
+    private static void stopBeatVisualizer() {
+        Object vis = beatVisualizer;
+        beatVisualizer = null;
+        beatHasSignal = false;
+        beatLevel = 0f;
+        beatLow = 0f;
+        beatMid = 0f;
+        beatHigh = 0f;
+        lastFftMs = 0L;
+        if (vis == null) return;
+        try {
+            vis.getClass().getMethod("setEnabled", boolean.class).invoke(vis, Boolean.FALSE);
+        } catch (Throwable ignore) { }
+        try {
+            vis.getClass().getMethod("release").invoke(vis);
+        } catch (Throwable ignore) { }
+    }
+
+    private static void onBeatFft(byte[] fft) {
+        if (fft == null || fft.length < 16) return;
+        int bins = fft.length / 2;
+        double sumLow = 0, sumMid = 0, sumHigh = 0;
+        int cLow = 0, cMid = 0, cHigh = 0;
+        for (int k = 1; k < bins; k++) {
+            int re = fft[2 * k];
+            int im = fft[2 * k + 1];
+            double mag = Math.sqrt(re * re + im * im);
+            if (k < bins / 6) {
+                sumLow += mag; cLow++;
+            } else if (k < bins / 2) {
+                sumMid += mag; cMid++;
+            } else {
+                sumHigh += mag; cHigh++;
+            }
+        }
+        float rawLow = cLow > 0 ? (float) Math.min(1.0, (sumLow / cLow) / 42.0) : 0f;
+        float rawMid = cMid > 0 ? (float) Math.min(1.0, (sumMid / cMid) / 28.0) : 0f;
+        float rawHigh = cHigh > 0 ? (float) Math.min(1.0, (sumHigh / cHigh) / 20.0) : 0f;
+        float rawAll = Math.min(1.0f, rawLow * 0.55f + rawMid * 0.30f + rawHigh * 0.15f);
+        // 快升慢落包络，节拍更跟手不闪烁
+        beatLow = rawLow > beatLow ? (beatLow * 0.30f + rawLow * 0.70f) : (beatLow * 0.72f + rawLow * 0.28f);
+        beatMid = rawMid > beatMid ? (beatMid * 0.30f + rawMid * 0.70f) : (beatMid * 0.72f + rawMid * 0.28f);
+        beatHigh = rawHigh > beatHigh ? (beatHigh * 0.30f + rawHigh * 0.70f) : (beatHigh * 0.72f + rawHigh * 0.28f);
+        beatLevel = rawAll > beatLevel ? (beatLevel * 0.28f + rawAll * 0.72f) : (beatLevel * 0.74f + rawAll * 0.26f);
+        if (rawAll > 0.04f) {
+            beatHasSignal = true;
+            lastFftMs = System.currentTimeMillis();
+        }
+    }
+
     private static void startAnimation(final String name) {
         if (!running.compareAndSet(false, true)) return;
         final int gen = animGen.get();     // 记下本代编号
+        frame = 0;
+        final boolean isBeat = "pulse".equals(name) || "spectrum".equals(name);
+        if (isBeat) {
+            startBeatVisualizer();
+        }
         int sp = Math.min(100, Math.max(1, speed));
         int period;
-        if ("rainbow".equals(name) || "aurora".equals(name) || "marquee".equals(name) || "rotate".equals(name)) {
+        if ("rainbow".equals(name) || "aurora".equals(name) || "marquee".equals(name)
+                || "rotate".equals(name) || isBeat) {
             period = Math.max(55, 255 - sp * 2);
             if (demoActive && period > 90) period = 90;
         } else {
@@ -679,17 +887,55 @@ public final class LightAgent {
                         int bl = (c & 0xFF) * b / 255;
                         rawRgb = (r << 16) | (g << 8) | bl;
                     } else if ("pulse".equals(name) || "spectrum".equals(name)) {
-                        // 律动/频谱：按当前音量映射色相与亮度
+                        // 音乐律动/频谱：有实时 FFT 能量时真跟节奏跳动；无信号/不支持时走动态 15 珠双拍律动波（绝不静止）
+                        boolean liveFft = beatHasSignal && (System.currentTimeMillis() - lastFftMs < 900L);
                         int vol = Volume.get();
                         if (vol < 0) vol = 50;
-                        int b = 60 + (vol * 195 / 100);
-                        int baseC = "spectrum".equals(name)
-                                ? hsv(((frame * 15) + vol * 2) % 360, 240, 255)
-                                : (useColor & 0xFFFFFF);
-                        int r = ((baseC >> 16) & 0xFF) * b / 255;
-                        int g = ((baseC >> 8) & 0xFF) * b / 255;
-                        int bl = (baseC & 0xFF) * b / 255;
-                        rawRgb = (r << 16) | (g << 8) | bl;
+                        float volBoost = 0.55f + 0.45f * (Math.min(100, Math.max(10, vol)) / 100f);
+                        float[] hsvTmp = rgbToHsv(useColor);
+                        float baseHue = hsvTmp[0];
+                        float baseSat = Math.max(0.75f, hsvTmp[1]);
+                        if (liveFft) {
+                            float low = beatLow;
+                            float mid = beatMid;
+                            float high = beatHigh;
+                            float energy = Math.min(1.0f, beatLevel * 1.15f);
+                            for (int i = 0; i < 15; i++) {
+                                float phase = (float) Math.abs(Math.sin((frame * 0.25) + (i * Math.PI / 7.5)));
+                                float band = (i % 3 == 0) ? low : ((i % 3 == 1) ? mid : high);
+                                float ledLvl = Math.min(1.0f, Math.max(0.12f,
+                                        (band * 0.72f + energy * 0.28f) * (0.65f + 0.35f * phase) * volBoost));
+                                int hue;
+                                if ("spectrum".equals(name)) {
+                                    hue = ((int) (i * 24 + frame * 10 + energy * 90f)) % 360;
+                                } else {
+                                    // 围绕用户选定色相随低频/节拍轻微漂移，视觉层次鲜明
+                                    hue = ((int) (baseHue + (i - 7) * 4 + low * 45f + frame * 3) + 360) % 360;
+                                }
+                                int rgb = hsv(hue, "spectrum".equals(name) ? 245 : (int) (baseSat * 255),
+                                        (int) Math.round(ledLvl * 255f));
+                                setLedMaskColor(1L << i, scaledColor(rgb, useBri), quiet);
+                            }
+                        } else {
+                            // 兜底动态 15 珠律动波（双拍心跳 + 环形追光）
+                            double t = frame * 0.34;
+                            double beat = Math.pow(Math.max(0.0, Math.sin(t)), 2.0) * 0.75
+                                    + Math.pow(Math.max(0.0, Math.sin(t * 2.0 + 0.6)), 4.0) * 0.45;
+                            double env = Math.min(1.0, 0.18 + beat * 0.82) * volBoost;
+                            int crest = frame % 15;
+                            for (int i = 0; i < 15; i++) {
+                                int d = Math.min((i - crest + 15) % 15, (crest - i + 15) % 15);
+                                double spot = Math.max(0.0, 1.0 - d / 5.0);
+                                float ledLvl = (float) Math.min(1.0, Math.max(0.10, env * (0.38 + 0.62 * spot)));
+                                int hue = "spectrum".equals(name)
+                                        ? (frame * 14 + i * 24) % 360
+                                        : ((int) (baseHue + (spot * 36.0) + (frame * 4) - 18.0) + 360) % 360;
+                                int rgb = hsv(hue, "spectrum".equals(name) ? 245 : (int) (baseSat * 255),
+                                        (int) Math.round(ledLvl * 255f));
+                                setLedMaskColor(1L << i, scaledColor(rgb, useBri), quiet);
+                            }
+                        }
+                        return;
                     } else {
                         rawRgb = useColor;
                     }
@@ -705,10 +951,30 @@ public final class LightAgent {
     private static void stopAnimation() {
         running.set(false);
         animGen.incrementAndGet();   // 让已排队的帧作废
+        stopBeatVisualizer();
         if (timer != null) {
             timer.cancel();
             timer = null;
         }
+    }
+
+    /** RGB → HSV (h: 0..360, s: 0..1, v: 0..1) */
+    private static float[] rgbToHsv(int rgb) {
+        float r = ((rgb >> 16) & 0xFF) / 255f;
+        float g = ((rgb >> 8) & 0xFF) / 255f;
+        float b = (rgb & 0xFF) / 255f;
+        float max = Math.max(r, Math.max(g, b));
+        float min = Math.min(r, Math.min(g, b));
+        float d = max - min;
+        float h = 0f;
+        if (d > 1e-5f) {
+            if (max == r) h = 60f * (((g - b) / d) % 6f);
+            else if (max == g) h = 60f * (((b - r) / d) + 2f);
+            else h = 60f * (((r - g) / d) + 4f);
+            if (h < 0f) h += 360f;
+        }
+        float s = max <= 1e-5f ? 0f : (d / max);
+        return new float[]{h, s, max};
     }
 
     /** HSV → RGB（HV 都 0-360/0-255） */
@@ -775,16 +1041,22 @@ public final class LightAgent {
     }
 
     private static void applyNightHardware() {
+        applyNightHardware(false);
+    }
+
+    private static void applyNightHardware(boolean quiet) {
         if (!hasLed()) return;
         int scaled = scaledColor(nightColor, nightBrightness);
         boolean wantTop = "both".equals(nightPart) || "top".equals(nightPart);
         boolean wantBot = "both".equals(nightPart) || "bottom".equals(nightPart);
-        setLedMaskColor(MASK_TOP, wantTop ? scaled : 0);
-        setLedMaskColor(MASK_ALL, wantBot ? scaled : 0);
+        setLedMaskColor(MASK_TOP, wantTop ? scaled : 0, quiet);
+        setLedMaskColor(MASK_ALL, wantBot ? scaled : 0, quiet);
     }
 
     public static synchronized JSONObject applyNightConfig(Boolean on, String part, String colorHex, Integer bri) {
         cancelDemo();
+        cancelNightAssert();
+        boolean wasEnabled = nightEnabled;
         if (part != null && part.trim().length() > 0) {
             String np = part.trim().toLowerCase();
             if ("top".equals(np)) nightPart = "top";
@@ -808,19 +1080,29 @@ public final class LightAgent {
             persistKey("light.night.enabled", Boolean.valueOf(nightEnabled));
         }
         if (nightEnabled) {
+            // ★ 先同步给 device 侧并让其关闭顶部唤醒灯与 LIGHT_ID_LOADING(203)，
+            //   否则 203 关闭会向 multi_leds0/color 提交约 200ms 的渐灭动画抹黑底部夜灯；
+            //   随后立即写入并通过 scheduleNightAssert(+400/+900ms) 静默补写兜底。
+            try {
+                ConfigAgent.syncToDeviceNow();
+            } catch (Throwable ignore) { }
+            if (!wasEnabled && hasLed()) {
+                try { Thread.sleep(80L); } catch (InterruptedException ignore) { }
+            }
             stopAnimation();
             BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
             applyNightHardware();
+            scheduleNightAssert();
         } else {
             if (hasLed()) {
                 BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
                 setLedMaskColor(MASK_TOP, 0);
             }
-            syncHardwareState();
+            syncHardwareState(false);
+            try {
+                ConfigAgent.syncToDeviceNow();
+            } catch (Throwable ignore) { }
         }
-        try {
-            ConfigAgent.syncToDeviceNow();
-        } catch (Throwable ignore) { }
         return stateSnapshot();
     }
 
@@ -894,9 +1176,17 @@ public final class LightAgent {
         r.register("light.demo", new OpRouter.Handler() {
             @Override
             public JSONObject handle(String op, JSONObject args) {
+                int dur = args.optInt("durationMs", 10000);
+                if (args.optBoolean("renew", false) && demoActive) {
+                    renewDemo(dur);
+                    JSONObject d = stateSnapshot();
+                    J.put(d, "demoEffect", demoEffect);
+                    J.put(d, "durationMs", Math.max(1000, Math.min(30000, dur <= 0 ? 10000 : dur)));
+                    J.put(d, "renewed", Boolean.TRUE);
+                    return J.ok("", d);
+                }
                 String e = args.optString("effect", "rainbow");
                 String c = args.optString("color", null);
-                int dur = args.optInt("durationMs", 10000);
                 boolean ok = demo(e, c, dur);
                 JSONObject d = stateSnapshot();
                 J.put(d, "demoEffect", demoEffect);

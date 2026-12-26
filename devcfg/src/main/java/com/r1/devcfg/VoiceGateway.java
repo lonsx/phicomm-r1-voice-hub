@@ -371,9 +371,10 @@ final class VoiceGateway {
             touched = true;
         }
         if (values.has("night_light_enabled")) {
+            boolean prevNight = nightLightEnabled;
             nightLightEnabled = asBool(values.opt("night_light_enabled"));
             edPutBool(ed, "night_light_enabled", nightLightEnabled);
-            if (nightLightEnabled) {
+            if (nightLightEnabled && (!prevNight || factoryLoadingLightOn)) {
                 suppressAllWakeupAndLoadingLights(lastCtx != null ? lastCtx : ctx, lastLight);
             }
             touched = true;
@@ -2552,6 +2553,9 @@ final class VoiceGateway {
                                               IntentRouter.Decision dec, boolean speakOk, boolean doRestoreWakeup) {
         JSONObject args = dec.args;
         String okReply = dec.reply.isEmpty() ? "灯光已调整" : dec.reply;
+        boolean prevNight = nightLightEnabled;
+        boolean wantNightOn = false;
+        boolean suppressLoadingFirst = false;
         if ("light.power".equals(dec.action) && args != null && !args.optBoolean("on", true) && nightLightEnabled) {
             try {
                 JSONObject copy = new JSONObject(args.toString());
@@ -2568,19 +2572,43 @@ final class VoiceGateway {
             } else if (args.has("on")) {
                 nightLightEnabled = args.optBoolean("on", nightLightEnabled);
             }
+            wantNightOn = nightLightEnabled;
+            suppressLoadingFirst = wantNightOn;
+        } else if ("light.demo".equals(dec.action) || "light.effect".equals(dec.action)
+                || ("light.power".equals(dec.action) && (args == null || args.optBoolean("on", true)))) {
+            suppressLoadingFirst = true;
         }
-        runHubOp(appCtx, ctx, light, dec.action, args, okReply,
+        if (suppressLoadingFirst) {
+            // LIGHT_ID_LOADING(203) 与底部氛围灯/夜灯共用 multi_leds0，必须在写灯色前先关闭 203；
+            // liblight.so light_close(203) 会在内核提交约 200ms 渐灭动画，这里等足 280ms。
+            boolean hadLoading = factoryLoadingLightOn;
+            suppressAllWakeupAndLoadingLights(ctx, light);
+            if (hadLoading) {
+                try { Thread.sleep(280L); } catch (InterruptedException ignore) { }
+            }
+        }
+        boolean ok = runHubOpWithResult(appCtx, ctx, light, dec.action, args, okReply,
                 "氛围灯控制失败，请检查音箱服务", speakOk, doRestoreWakeup);
+        if (!ok && ("light.night.set".equals(dec.action)
+                || ("light.power".equals(dec.action) && args != null && args.optBoolean("clearNight", false)))) {
+            nightLightEnabled = prevNight;
+        }
     }
 
     private static void runHubOp(Object appCtx, Object ctx, Object light,
                                  String op, JSONObject args, String okReply, String failReply) {
-        runHubOp(appCtx, ctx, light, op, args, okReply, failReply, true, true);
+        runHubOpWithResult(appCtx, ctx, light, op, args, okReply, failReply, true, true);
     }
 
     private static void runHubOp(Object appCtx, Object ctx, Object light,
                                  String op, JSONObject args, String okReply, String failReply,
                                  boolean speakOk, boolean doRestoreWakeup) {
+        runHubOpWithResult(appCtx, ctx, light, op, args, okReply, failReply, speakOk, doRestoreWakeup);
+    }
+
+    private static boolean runHubOpWithResult(Object appCtx, Object ctx, Object light,
+                                              String op, JSONObject args, String okReply, String failReply,
+                                              boolean speakOk, boolean doRestoreWakeup) {
         JSONObject r = callHubOp(op, args);
         boolean ok = r != null && r.optBoolean("ok", false);
         JSONObject data = r == null ? null : r.optJSONObject("data");
@@ -2599,6 +2627,7 @@ final class VoiceGateway {
         if (doRestoreWakeup) {
             restoreWakeup(ctx, light);
         }
+        return ok;
     }
 
     private static void handleFavCurrent(Object appCtx, Object ctx, Object light, IntentRouter.Decision dec) {
@@ -3134,9 +3163,11 @@ final class VoiceGateway {
             }
             parsed = new IntentRouter.LlmCommandResult(null, answer);
         }
+        boolean renewEarlyDemo = false;
         if (parsed.command != null) {
             if (earlyLightFired.get() && parsed.command.route == IntentRouter.Route.LIGHT) {
                 L.i("[gw] 灯光指令已在流式首部提前触发，跳过重复执行");
+                renewEarlyDemo = "light.demo".equals(parsed.command.action);
             } else {
                 L.i("[gw] AI 语义指令回流: route=" + parsed.command.route + " action=" + parsed.command.action);
                 IntentRouter.Decision cmd = parsed.command;
@@ -3150,6 +3181,14 @@ final class VoiceGateway {
 
         if (!playedAny && !parsed.cleanReply.isEmpty() && SPEECH_GEN.get() == gen) {
             playTtsSync(appCtx, parsed.cleanReply);
+        }
+        if (renewEarlyDemo && SPEECH_GEN.get() == gen) {
+            try {
+                JSONObject rArgs = new JSONObject();
+                rArgs.put("renew", true);
+                rArgs.put("durationMs", 10000);
+                callHubOp("light.demo", rArgs);
+            } catch (Throwable ignore) { }
         }
 
         lastChatAtMs = monotonicMs();
@@ -3242,10 +3281,22 @@ final class VoiceGateway {
         if (lcr.command == null || lcr.command.route != IntentRouter.Route.LIGHT) return;
         if (!earlyLightFired.compareAndSet(false, true)) return;
         L.i("[gw] 流式首部提前执行灯光指令: action=" + lcr.command.action);
+        final IntentRouter.Decision earlyDec;
+        if ("light.demo".equals(lcr.command.action)) {
+            JSONObject copyArgs = new JSONObject();
+            try {
+                if (lcr.command.args != null) copyArgs = new JSONObject(lcr.command.args.toString());
+                copyArgs.put("durationMs", 20000);
+            } catch (Throwable ignore) { }
+            earlyDec = new IntentRouter.Decision(lcr.command.route, lcr.command.action,
+                    lcr.command.query, lcr.command.reply, copyArgs, lcr.command.continueChat);
+        } else {
+            earlyDec = lcr.command;
+        }
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
-                dispatchLightDecision(appCtx, ctx, light, lcr.command, false, false);
+                dispatchLightDecision(appCtx, ctx, light, earlyDec, false, false);
             }
         }, "R1-EarlyLight");
         t.setDaemon(true);
@@ -4618,9 +4669,12 @@ final class VoiceGateway {
         asrRecordStopMs = 0L;
         inFollowUpTurn = false;
         factoryUtteranceHandled = false;
+        final boolean needOffLamp = !nightLightEnabled || factoryLoadingLightOn;
         factoryLoadingLightOn = false;
         final Object resolvedLight = resolveLight(light, ctx);
-        lightLamp(resolvedLight, false);
+        if (needOffLamp) {
+            lightLamp(resolvedLight, false);
+        }
         if (musicPausedByWakeup) {
             final long wakeEpochSnapshot = wakeupHubPauseEpoch;
             musicPausedByWakeup = false;
@@ -4646,7 +4700,9 @@ final class VoiceGateway {
             @Override
             public void run() {
                 enterWakeupSafe(ctx);
-                lightLamp(resolvedLight, false);
+                if (needOffLamp) {
+                    lightLamp(resolvedLight, false);
+                }
             }
         }, 0L);
         PlaybackWakeupSync.triggerSoon(400L);
@@ -4856,9 +4912,11 @@ final class VoiceGateway {
         light = resolveLight(light, lastCtx);
         if (light == null) return;
         if (on) {
+            factoryLoadingLightOn = true;
             try { Ref.call(light, "onRecognizeStart"); } catch (Throwable ignore) { }
             return;
         }
+        factoryLoadingLightOn = false;
         // PhicommLightListener 未覆写 onRecognizeStop（继承 SimpleLightListener 空实现），
         // 仅在 onInterrupt / onTTSEnd 里调用 turnOffLoadingLight() 关闭顶部闪烁呼吸灯。
         try { Ref.call(light, "onInterrupt"); } catch (Throwable ignore) { }

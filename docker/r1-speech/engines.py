@@ -593,13 +593,8 @@ class MossTtsEngine(BaseEngine):
         self.loaded = False
         _trim_heap()
 
-    def synthesize(self, text: str, voice: str = "") -> bytes:
-        if not self.loaded:
-            self.load()
-        import soundfile as sf
-
+    def _resolve_voice(self, voice: str):
         voice = (voice or "").strip()
-        prompt_audio = None
         if voice.startswith("clone:"):
             cname = voice.split(":", 1)[1].strip()
             if not VOICE_NAME_RE.match(cname):
@@ -607,34 +602,17 @@ class MossTtsEngine(BaseEngine):
             prompt_audio = os.path.join(VOICES_DIR, cname + ".wav")
             if not os.path.exists(prompt_audio):
                 raise FileNotFoundError(f"clone voice not found: {cname}")
-            use_voice = "Junhao"  # 占位（prompt_audio_path 优先）
-        else:
-            prompt_audio = None
-            use_voice = voice or MOSS_DEFAULT_VOICE
+            return "Junhao", prompt_audio  # 占位（prompt_audio_path 优先）
+        return (voice or MOSS_DEFAULT_VOICE), None
 
-        # 帧数预算：12.5 帧/秒（0.08s/帧），中文约 0.26s/字，上下限 [48, 200]。
-        n = len(text or "")
+    @staticmethod
+    def _chunk_frame_budget(seg: str) -> int:
+        # 帧数预算：12.5 帧/秒（0.08s/帧），中文约 0.26s/字，单句上限 [48, 180]（≈14.4s/句）
+        n = len(seg or "")
         est_seconds = max(0.8, n * 0.26 + 0.6)
-        frames = int(min(200, max(48, est_seconds * 12.5 * 1.35 + 24)))
-        with _INFER_LOCK:
-            os.makedirs("/tmp/moss_tts_out", exist_ok=True)
-            r = self._rt.synthesize(
-                text=text,
-                voice=use_voice,
-                prompt_audio_path=prompt_audio,
-                streaming=False,
-                do_sample=False,
-                sample_mode="greedy",
-                enable_wetext=False,
-                max_new_frames=frames,
-                output_audio_path="/tmp/moss_tts_out/last.wav",
-            )
-            w = np.asarray(r["waveform"], dtype="float32")
-            sr = int(r["sample_rate"])
-        if w.ndim > 1:
-            w = w.mean(axis=1)
-        buf = io.BytesIO()
-        sf.write(buf, w, sr, format="WAV", subtype="PCM_16")
+        return int(min(180, max(48, est_seconds * 12.5 * 1.35 + 24)))
+
+    def _finish_use(self) -> None:
         self.touch()
         # v0.4.0：常驻模式（keep_loaded）→ 保留 runtime 以免每次重载 5–7s；
         # 但 MOSS 连续合成存在内存增长风险，RSS 超阈值（默认 6.5G）或配置关闭时仍立刻释放。
@@ -643,7 +621,75 @@ class MossTtsEngine(BaseEngine):
             _trim_heap()
         else:
             self._release_after_use()
+
+    def _iter_chunk_waveforms(self, text: str, voice: str = ""):
+        """方案 A：外层按标点分句（≤28 字）+ 逐句独立帧预算 + sample_mode='fixed'。
+
+        彻底解除整段 16s（200 帧）限制，同时避免单句不吐 EOS 时打满超大帧预算卡死 CPU；
+        直接调 synthesize_single_chunk 省去 /tmp/moss_tts_out/last.wav 磁盘 I/O。
+        """
+        if not self.loaded:
+            self.load()
+        use_voice, prompt_audio = self._resolve_voice(voice)
+        try:
+            with _INFER_LOCK:
+                prepared = self._rt.prepare_synthesis_text(
+                    text=text,
+                    voice=use_voice,
+                    enable_wetext=False,
+                    enable_normalize_tts_text=True,
+                )
+                prepared_text = str(prepared["text"] or "").strip() or (text or "").strip()
+                prompt_audio_codes = self._rt.resolve_prompt_audio_codes(
+                    voice=use_voice, prompt_audio_path=prompt_audio
+                )
+                sr = int(self._rt.codec_meta["codec_config"]["sample_rate"])
+            segs = [s for s in split_for_stream(prepared_text, max_chars=28) if s.strip()]
+            if not segs:
+                segs = [prepared_text]
+            pause_samples = int(round(sr * 0.18))
+            for idx, seg in enumerate(segs):
+                frames = self._chunk_frame_budget(seg)
+                with _INFER_LOCK:
+                    gd = self._rt.manifest["generation_defaults"]
+                    gd["max_new_frames"] = frames
+                    gd["sample_mode"] = "fixed"
+                    gd["do_sample"] = True
+                    r = self._rt.synthesize_single_chunk(
+                        text=seg,
+                        prompt_audio_codes=prompt_audio_codes,
+                        streaming=False,
+                    )
+                    w = np.asarray(r["waveform"], dtype="float32")
+                if w.ndim > 1:
+                    w = w.mean(axis=1)
+                yield w, sr, (pause_samples if idx < len(segs) - 1 else 0)
+        finally:
+            self._finish_use()
+
+    def synthesize(self, text: str, voice: str = "") -> bytes:
+        import soundfile as sf
+
+        parts: List[np.ndarray] = []
+        sr = 24000
+        for w, cur_sr, pause_samples in self._iter_chunk_waveforms(text, voice):
+            sr = cur_sr
+            if w.size > 0:
+                parts.append(w)
+            if pause_samples > 0:
+                parts.append(np.zeros((pause_samples,), dtype="float32"))
+        full_w = np.concatenate(parts) if parts else np.zeros((0,), dtype="float32")
+        buf = io.BytesIO()
+        sf.write(buf, full_w, sr, format="WAV", subtype="PCM_16")
         return buf.getvalue()
+
+    def stream_synthesize(self, text: str, voice: str = ""):
+        """逐句流式输出 PCM（每句独立帧预算，解除 16s 上限）。"""
+        for w, sr, pause_samples in self._iter_chunk_waveforms(text, voice):
+            if w.size > 0:
+                yield f32_to_s16le(w), sr
+            if pause_samples > 0:
+                yield bytes(pause_samples * 2), sr
 
 
 # ==========================================================================

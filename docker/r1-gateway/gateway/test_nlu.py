@@ -103,6 +103,21 @@ class NluRuleTest(unittest.TestCase):
         meta_blocked = nlu_engine.parse_llm_command("[CMD:stop]暂停播放的意思是停止。", "暂停播放是什么意思")
         self.assertIsNone(meta_blocked["command"])
 
+        ld = nlu_engine.parse_llm_command("[CMD:light|rainbow]好嘞，给您展示彩虹灯光。", "展示一段彩虹灯光")
+        self.assertEqual("LIGHT", ld["command"]["route"])
+        self.assertEqual("light.demo", ld["command"]["action"])
+        self.assertEqual("rainbow", ld["command"]["args"]["effect"])
+        self.assertEqual(10000, ld["command"]["args"]["durationMs"])
+
+        ld2 = nlu_engine.decide("给我展示一下七彩灯光")
+        self.assertEqual("light.demo", ld2["action"])
+        self.assertEqual("rainbow", ld2["args"]["effect"])
+        self.assertEqual(10000, ld2["args"]["durationMs"])
+
+        ld3 = nlu_engine.decide("给我看灯光秀")
+        self.assertEqual("light.demo", ld3["action"])
+        self.assertEqual("rainbow", ld3["args"]["effect"])
+
 
 if __name__ == "__main__":
     unittest.main()

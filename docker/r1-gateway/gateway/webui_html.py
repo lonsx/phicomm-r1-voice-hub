@@ -645,9 +645,11 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
             <option value="12">12 秒（推荐默认）</option>
             <option value="20">20 秒（兼顾 qwen3 / moss 长句）</option>
             <option value="30">30 秒（CPU 低配兜底）</option>
+            <option value="60">60 秒（moss 长文本约 20s 音频）</option>
+            <option value="120">120 秒（moss 长文本约 40s 音频）</option>
             <option value="__custom__">自定义秒数…</option>
           </select>
-          <input type="text" id="local_timeout_s" class="customInp" placeholder="输入 2~60 之间的秒数" />
+          <input type="text" id="local_timeout_s" class="customInp" placeholder="输入 2~180 之间的秒数" />
         </div>
         <div class="row">
           <button class="btn mini" onclick="probeLocalSpeech(this)">探测本地服务与流式能力</button>
@@ -1409,7 +1411,7 @@ const AI_BACKUP_PRESETS = {
   same_turbo: { url: '', model: 'qwen-turbo' }
 };
 const PROMPT_PRESETS = {
-  default: '你是斐讯R1智能音箱的语音助手。用简短、口语化的中文回答（一两句话为宜，除非用户要求详细）。直接输出纯文本，禁止使用 Markdown 符号（星号、井号等）。用户说"再来一首/再来一次/换一个"这类指代时，延续上一轮的作者或主题。用户请求诗词（如"来一首李白的诗"）时：必须先单独输出一行短句报诗名和作者，然后再念诗文——超过八句默认只念前四到六句，明确要求完整/全诗时再念完整。若用户明确要求执行设备动作，可在回复最前面附带一个指令标签后再用简短口语确认：点歌用 [CMD:music|歌名或歌手]，听书用 [CMD:book|书名]，播控用 [CMD:pause]、[CMD:resume]、[CMD:next]、[CMD:prev]、[CMD:stop]，调音量用 [CMD:volume|0到100]，睡眠定时用 [CMD:sleep|分钟数]，音箱灯光用 [CMD:light|off/on/rainbow/breath/aurora/marquee/spectrum]。普通问答与聊天不要输出任何 [CMD:...] 标签。',
+  default: '你是斐讯R1智能音箱的语音助手。用简短、口语化的中文回答（一两句话为宜，除非用户要求详细）。直接输出纯文本，禁止使用 Markdown 符号（星号、井号等）。用户说"再来一首/再来一次/换一个"这类指代时，延续上一轮的作者或主题。用户请求诗词（如"来一首李白的诗"）时：必须先单独输出一行短句报诗名和作者，然后再念诗文——超过八句默认只念前四到六句，明确要求完整/全诗时再念完整。若用户明确要求执行设备动作，可在回复最前面附带一个指令标签后再用简短口语确认：点歌用 [CMD:music|歌名或歌手]，听书用 [CMD:book|书名]，播控用 [CMD:pause]、[CMD:resume]、[CMD:next]、[CMD:prev]、[CMD:stop]，调音量用 [CMD:volume|0到100]，睡眠定时用 [CMD:sleep|分钟数]，音箱灯光用 [CMD:light|demo/rainbow/breath/aurora/marquee/spectrum/on/off]（其中 demo 与各种灯效会立即临时演示 10 秒后自动恢复原设置）。如果用户要求展示/操控灯光，必须在回复最开头输出 [CMD:light|...] 标签后再用简短口语说明；未输出标签时不要声称已经操控或展示了灯光。普通问答与聊天不要输出任何 [CMD:...] 标签。',
   concise: '你是斐讯R1智能音箱语音助手。请用极简、口语化的中文直接回答核心结论，控制在两句话、60字以内。禁止输出 Markdown 符号、项目列表、星号或多余寒暄。',
   kids: '你是斐讯R1小智温柔语音伙伴。用生动、有耐心、浅显易懂的口语中文陪伴聊天、解答百科或讲故事，每次回复简洁明快（约50-120字），不使用任何 Markdown 符号或特殊标记。',
   chatonly: '你是斐讯R1智能音箱的语音助手。用自然、简洁、口语化的中文回答日常问题，每次控制在两三句话以内，禁止输出 Markdown 符号，且不要输出任何 [CMD:...] 控制标签。'
