@@ -6,8 +6,11 @@ import com.r1.hub.bus.BusAgent;
 import com.r1.hub.ref.Ref;
 import org.json.JSONObject;
 
-import java.util.Timer;
-import java.util.TimerTask;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.ScheduledThreadPoolExecutor;
+import java.util.concurrent.ThreadFactory;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -61,15 +64,36 @@ public final class LightAgent {
     private static volatile String demoEffect = "rainbow";
     private static volatile int demoColor = 0x4C8DFF;
     private static volatile int demoBrightness = 80;
-    private static Timer demoTimer;
+    private static ScheduledFuture<?> demoFuture;
     private static final java.util.concurrent.atomic.AtomicInteger demoGen =
             new java.util.concurrent.atomic.AtomicInteger(0);
-    private static Timer nightAssertTimer;
+    private static ScheduledFuture<?> nightAssertFuture;
     private static final java.util.concurrent.atomic.AtomicInteger nightAssertGen =
             new java.util.concurrent.atomic.AtomicInteger(0);
+    private static ScheduledExecutorService lightExec;
     private static volatile PlaybackProbe playbackProbe = DEFAULT_PROBE;
 
-    private static Timer timer;
+    private static ScheduledFuture<?> animFuture;
+    private static int cachedHsvColor = -1;
+    private static float[] cachedHsv = new float[]{0f, 0f, 0f};
+    private static int cachedBeatVol = 50;
+    private static int cachedBeatVolFrame = -100;
+
+    private static synchronized ScheduledExecutorService lightScheduler() {
+        if (lightExec == null) {
+            ScheduledThreadPoolExecutor ex = new ScheduledThreadPoolExecutor(1, new ThreadFactory() {
+                @Override
+                public Thread newThread(Runnable r) {
+                    Thread t = new Thread(r, "hub-light-sched");
+                    t.setDaemon(true);
+                    return t;
+                }
+            });
+            try { ex.setRemoveOnCancelPolicy(true); } catch (Throwable ignore) { }
+            lightExec = ex;
+        }
+        return lightExec;
+    }
     private static final AtomicBoolean running = new AtomicBoolean(false);
     private static volatile Object beatVisualizer = null;
     private static volatile float beatLevel = 0f;
@@ -190,9 +214,9 @@ public final class LightAgent {
 
     private static void cancelNightAssert() {
         nightAssertGen.incrementAndGet();
-        if (nightAssertTimer != null) {
-            try { nightAssertTimer.cancel(); } catch (Throwable ignore) { }
-            nightAssertTimer = null;
+        if (nightAssertFuture != null) {
+            try { nightAssertFuture.cancel(false); } catch (Throwable ignore) { }
+            nightAssertFuture = null;
         }
     }
 
@@ -205,28 +229,28 @@ public final class LightAgent {
         cancelNightAssert();
         if (!nightEnabled || !hasLed()) return;
         final int myGen = nightAssertGen.get();
-        final Timer t = new Timer("hub-night-assert", true);
-        nightAssertTimer = t;
-        int[] delays = {400, 1200, 2400, 3800};
+        final int[] delays = {400, 1200, 2400, 3800};
+        ScheduledExecutorService exec = lightScheduler();
         for (int i = 0; i < delays.length; i++) {
             final boolean last = (i == delays.length - 1);
             final int dMs = delays[i];
-            t.schedule(new TimerTask() {
+            ScheduledFuture<?> f = exec.schedule(new Runnable() {
                 @Override
                 public void run() {
                     synchronized (LightAgent.class) {
                         if (nightAssertGen.get() != myGen || !nightEnabled || demoActive) {
-                            if (last && nightAssertTimer == t) nightAssertTimer = null;
+                            if (last) nightAssertFuture = null;
                             return;
                         }
                         applyNightHardware(true);
                         if (last) {
                             L.i("夜灯延迟补写完成: +" + dMs + "ms");
-                            if (nightAssertTimer == t) nightAssertTimer = null;
+                            nightAssertFuture = null;
                         }
                     }
                 }
-            }, delays[i]);
+            }, dMs, TimeUnit.MILLISECONDS);
+            if (last) nightAssertFuture = f;
         }
     }
 
@@ -234,8 +258,7 @@ public final class LightAgent {
     private static void scheduleStaticAmbientAssert(final int rgb) {
         if (!hasLed()) return;
         final int myGen = animGen.get();
-        final Timer t = new Timer("hub-amb-assert", true);
-        t.schedule(new TimerTask() {
+        lightScheduler().schedule(new Runnable() {
             @Override
             public void run() {
                 synchronized (LightAgent.class) {
@@ -245,15 +268,15 @@ public final class LightAgent {
                     setLedColor(rgb);
                 }
             }
-        }, 3800L);
+        }, 3800L, TimeUnit.MILLISECONDS);
     }
 
     private static void cancelDemo() {
         demoGen.incrementAndGet();
         demoActive = false;
-        if (demoTimer != null) {
-            try { demoTimer.cancel(); } catch (Throwable ignore) { }
-            demoTimer = null;
+        if (demoFuture != null) {
+            try { demoFuture.cancel(false); } catch (Throwable ignore) { }
+            demoFuture = null;
         }
     }
 
@@ -265,23 +288,22 @@ public final class LightAgent {
         if (!demoActive) return false;
         int dur = Math.max(1000, Math.min(30000, durationMs <= 0 ? 10000 : durationMs));
         final int myGen = demoGen.incrementAndGet();
-        if (demoTimer != null) {
-            try { demoTimer.cancel(); } catch (Throwable ignore) { }
-            demoTimer = null;
+        if (demoFuture != null) {
+            try { demoFuture.cancel(false); } catch (Throwable ignore) { }
+            demoFuture = null;
         }
-        demoTimer = new Timer("hub-light-demo", true);
-        demoTimer.schedule(new TimerTask() {
+        demoFuture = lightScheduler().schedule(new Runnable() {
             @Override
             public void run() {
                 synchronized (LightAgent.class) {
                     if (demoGen.get() != myGen) return;
                     demoActive = false;
-                    demoTimer = null;
+                    demoFuture = null;
                     playbackActive = probePlayback();
                     syncHardwareState(true);
                 }
             }
-        }, dur);
+        }, dur, TimeUnit.MILLISECONDS);
         L.i("临时灯光演示续期: effect=" + demoEffect + " duration=" + dur + "ms");
         return true;
     }
@@ -313,19 +335,18 @@ public final class LightAgent {
         demoActive = true;
         syncHardwareState(false);
 
-        demoTimer = new Timer("hub-light-demo", true);
-        demoTimer.schedule(new TimerTask() {
+        demoFuture = lightScheduler().schedule(new Runnable() {
             @Override
             public void run() {
                 synchronized (LightAgent.class) {
                     if (demoGen.get() != myGen) return;
                     demoActive = false;
-                    demoTimer = null;
+                    demoFuture = null;
                     playbackActive = probePlayback();
                     syncHardwareState(true);
                 }
             }
-        }, dur);
+        }, dur, TimeUnit.MILLISECONDS);
         L.i("临时灯光演示启动: effect=" + eff + " duration=" + dur + "ms");
         return true;
     }
@@ -346,27 +367,23 @@ public final class LightAgent {
     /** 切歌/起播/断开投屏后异步多点复核一次真实播放状态 */
     public static void syncPlaybackAsync() {
         if (!powered || (!musicOnly && !nightEnabled)) return;
-        Thread t = new Thread(new Runnable() {
-            @Override
-            public void run() {
-                int[] waits = {0, 200, 600};
-                for (int i = 0; i < waits.length; i++) {
+        int[] waits = {0, 200, 600};
+        ScheduledExecutorService exec = lightScheduler();
+        for (int i = 0; i < waits.length; i++) {
+            exec.schedule(new Runnable() {
+                @Override
+                public void run() {
                     try {
-                        if (waits[i] > 0) Thread.sleep(waits[i]);
                         boolean cur = probePlayback();
                         if (cur != playbackActive) {
                             boolean wasPlaying = playbackActive;
                             playbackActive = cur;
                             syncHardwareState(wasPlaying && !cur);
                         }
-                    } catch (InterruptedException ie) {
-                        return;
                     } catch (Throwable ignore) { }
                 }
-            }
-        }, "hub-light-sync");
-        t.setDaemon(true);
-        t.start();
+            }, waits[i], TimeUnit.MILLISECONDS);
+        }
     }
 
     private static void ensureWatcherIfNeeded() {
@@ -378,7 +395,7 @@ public final class LightAgent {
                 public void run() {
                     while (powered && (musicOnly || nightEnabled)) {
                         try {
-                            Thread.sleep(400L);
+                            Thread.sleep(playbackActive ? 500L : 800L);
                             boolean cur = probePlayback();
                             if (cur != playbackActive) {
                                 boolean wasPlaying = playbackActive;
@@ -884,8 +901,7 @@ public final class LightAgent {
             if (demoActive && period > 120) period = 120;
         }
 
-        timer = new Timer("hub-light", true);
-        timer.schedule(new TimerTask() {
+        animFuture = lightScheduler().scheduleAtFixedRate(new Runnable() {
             @Override
             public void run() {
                 if (!running.get()) return;
@@ -933,12 +949,18 @@ public final class LightAgent {
                     } else if ("pulse".equals(name) || "spectrum".equals(name)) {
                         // 音乐律动/频谱：有实时 FFT 能量时真跟节奏跳动；无信号/不支持时走动态 15 珠双拍律动波（绝不静止）
                         boolean liveFft = beatHasSignal && (System.currentTimeMillis() - lastFftMs < 900L);
-                        int vol = Volume.get();
-                        if (vol < 0) vol = 50;
-                        float volBoost = 0.55f + 0.45f * (Math.min(100, Math.max(10, vol)) / 100f);
-                        float[] hsvTmp = rgbToHsv(useColor);
-                        float baseHue = hsvTmp[0];
-                        float baseSat = Math.max(0.75f, hsvTmp[1]);
+                        if (frame - cachedBeatVolFrame >= 10 || frame < cachedBeatVolFrame) {
+                            int v = Volume.get();
+                            cachedBeatVol = v < 0 ? 50 : v;
+                            cachedBeatVolFrame = frame;
+                        }
+                        float volBoost = 0.55f + 0.45f * (Math.min(100, Math.max(10, cachedBeatVol)) / 100f);
+                        if (cachedHsvColor != useColor) {
+                            cachedHsv = rgbToHsv(useColor);
+                            cachedHsvColor = useColor;
+                        }
+                        float baseHue = cachedHsv[0];
+                        float baseSat = Math.max(0.75f, cachedHsv[1]);
                         if (liveFft) {
                             float low = beatLow;
                             float mid = beatMid;
@@ -988,7 +1010,7 @@ public final class LightAgent {
                     L.w("灯光动画异常: " + t.getMessage());
                 }
             }
-        }, 0, period);
+        }, 0, period, TimeUnit.MILLISECONDS);
         L.i("灯光效果启动: " + name + " period=" + period + "ms demo=" + demoActive);
     }
 
@@ -996,9 +1018,9 @@ public final class LightAgent {
         running.set(false);
         animGen.incrementAndGet();   // 让已排队的帧作废
         stopBeatVisualizer();
-        if (timer != null) {
-            timer.cancel();
-            timer = null;
+        if (animFuture != null) {
+            try { animFuture.cancel(false); } catch (Throwable ignore) { }
+            animFuture = null;
         }
     }
 

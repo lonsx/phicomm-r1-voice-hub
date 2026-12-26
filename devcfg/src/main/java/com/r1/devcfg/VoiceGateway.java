@@ -71,12 +71,29 @@ final class VoiceGateway {
         } catch (Throwable ignore) { }
     }
 
-    private static final ExecutorService EXEC = Executors.newSingleThreadExecutor();
+    private static ExecutorService newIdlePool(int maxThreads, long keepAliveSec, final String prefix) {
+        java.util.concurrent.ThreadPoolExecutor ex = new java.util.concurrent.ThreadPoolExecutor(
+                maxThreads, maxThreads, keepAliveSec, TimeUnit.SECONDS,
+                new LinkedBlockingQueue<Runnable>(),
+                new java.util.concurrent.ThreadFactory() {
+                    private final AtomicInteger seq = new AtomicInteger(0);
+                    @Override
+                    public Thread newThread(Runnable r) {
+                        Thread t = new Thread(r, maxThreads == 1 ? prefix : (prefix + "-" + seq.incrementAndGet()));
+                        t.setDaemon(true);
+                        return t;
+                    }
+                });
+        ex.allowCoreThreadTimeOut(true);
+        return ex;
+    }
+
+    private static final ExecutorService EXEC = newIdlePool(1, 60L, "gw-exec");
     /** 快通道执行器：专门运行免唤醒控制与打断指令，不被慢 LLM/TTS 会话阻塞 */
-    private static final ExecutorService CTL_EXEC = Executors.newSingleThreadExecutor();
-    private static final ExecutorService ACK_EXEC = Executors.newSingleThreadExecutor();
-    private static final ExecutorService TTS_PREP_EXEC = Executors.newFixedThreadPool(2);
-    private static final ExecutorService ABORT_EXEC = Executors.newSingleThreadExecutor();
+    private static final ExecutorService CTL_EXEC = newIdlePool(1, 60L, "gw-ctl");
+    private static final ExecutorService ACK_EXEC = newIdlePool(1, 45L, "gw-ack");
+    private static final ExecutorService TTS_PREP_EXEC = newIdlePool(2, 45L, "gw-tts-prep");
+    private static final ExecutorService ABORT_EXEC = newIdlePool(1, 45L, "gw-abort");
     private static final java.util.Set<HttpURLConnection> ACTIVE_CONNS =
             Collections.newSetFromMap(new java.util.concurrent.ConcurrentHashMap<HttpURLConnection, Boolean>());
     private static final Object LOCAL_TTS_WAIT_LOCK = new Object();

@@ -6,14 +6,20 @@ import android.content.Intent;
 import com.r1.hub.Hub;
 import com.r1.hub.J;
 import com.r1.hub.L;
+import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.lang.reflect.Field;
+import java.lang.reflect.Method;
 import java.net.DatagramPacket;
 import java.net.DatagramSocket;
 import java.net.InetAddress;
 import java.text.SimpleDateFormat;
 import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.TimeZone;
 
 /**
@@ -36,6 +42,17 @@ import java.util.TimeZone;
 public final class SysAgent {
 
     private static final String ACTION_START_TALK = "com.unisound.intent.action.START_TALK";
+
+    /**
+     * 严格白名单：仅允许管理已确认停服/无依赖的原厂冗余系统包。
+     * 绝对不接受任意包名，防止误禁关键服务（player/device/netctl/launcher/systemtool 等）。
+     */
+    private static final String[][] BLOAT_ALLOWLIST = new String[][]{
+            {"com.phicomm.speaker.otaservice", "原厂 OTA 升级", "已停服，约占 8.1 MB 独占内存"},
+            {"com.phicomm.speaker.bugreport", "原厂日志上报", "已停服，约占 7.0 MB 独占内存"},
+            {"com.phicomm.speaker.airskill", "原厂云技能桥接", "已停服（无绑定服务），约占 6.2 MB 独占内存"},
+            {"com.phicomm.speaker.productiontest", "产线测试 App", "出厂产测遗留，约占 2.8 MB 独占内存"},
+    };
 
     private SysAgent() { }
 
@@ -234,6 +251,21 @@ public final class SysAgent {
                     return J.err("", "E_NOT_APPLIED", "adbd 重启未成功（权限不足或服务无响应）", d);
                 }
                 return J.ok("", d);
+            }
+        });
+
+        /* ---------- 原厂冗余系统服务管理（白名单，uid=1000 可逆禁用/恢复）---------- */
+        r.register("sys.bloat.list", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                return listBloatServices();
+            }
+        });
+
+        r.register("sys.bloat.set", new OpRouter.Handler() {
+            @Override
+            public JSONObject handle(String op, JSONObject args) {
+                return setBloatServiceState(args);
             }
         });
 
@@ -628,5 +660,228 @@ public final class SysAgent {
             }
         }
         L.w("所有 reboot 方式均失败");
+    }
+
+    private static boolean isAllowedBloat(String pkg) {
+        if (pkg == null) return false;
+        for (int i = 0; i < BLOAT_ALLOWLIST.length; i++) {
+            if (BLOAT_ALLOWLIST[i][0].equals(pkg)) return true;
+        }
+        return false;
+    }
+
+    private static final int PM_STATE_DEFAULT = 0;
+    private static final int PM_STATE_ENABLED = 1;
+    private static final int PM_STATE_DISABLED = 2;
+    private static final int FLAG_PERSISTENT = 0x00000008;
+
+    private static JSONObject listBloatServices() {
+        Object ctx = Hub.ctx();
+        if (ctx == null) {
+            return J.err("", "E_NO_CTX", "Hub 没有 Context");
+        }
+        Object pm;
+        try {
+            pm = ctx.getClass().getMethod("getPackageManager").invoke(ctx);
+        } catch (Throwable t) {
+            return J.err("", "E_NO_PM", "获取 PackageManager 失败：" + t.getMessage());
+        }
+        Object am = null;
+        Method mGetMemInfo = null;
+        Map<String, Integer> runningPids = new HashMap<String, Integer>();
+        try {
+            am = ctx.getClass().getMethod("getSystemService", String.class).invoke(ctx, "activity");
+            if (am != null) {
+                Object procsObj = am.getClass().getMethod("getRunningAppProcesses").invoke(am);
+                if (procsObj instanceof List) {
+                    List<?> procs = (List<?>) procsObj;
+                    for (int i = 0; i < procs.size(); i++) {
+                        Object p = procs.get(i);
+                        if (p == null) continue;
+                        try {
+                            String pn = String.valueOf(p.getClass().getField("processName").get(p));
+                            int pidVal = p.getClass().getField("pid").getInt(p);
+                            runningPids.put(pn, Integer.valueOf(pidVal));
+                        } catch (Throwable ignore) { }
+                    }
+                }
+                mGetMemInfo = am.getClass().getMethod("getProcessMemoryInfo", int[].class);
+            }
+        } catch (Throwable ignore) { }
+
+        Method mGetAppInfo = null;
+        Method mGetEnabled = null;
+        try {
+            mGetAppInfo = pm.getClass().getMethod("getApplicationInfo", String.class, int.class);
+            mGetEnabled = pm.getClass().getMethod("getApplicationEnabledSetting", String.class);
+        } catch (Throwable ignore) { }
+
+        JSONArray items = new JSONArray();
+        int runningCount = 0;
+        int disabledCount = 0;
+        int totalPssKb = 0;
+
+        for (int i = 0; i < BLOAT_ALLOWLIST.length; i++) {
+            String pkg = BLOAT_ALLOWLIST[i][0];
+            String label = BLOAT_ALLOWLIST[i][1];
+            String desc = BLOAT_ALLOWLIST[i][2];
+            boolean installed = false;
+            boolean enabled = false;
+            boolean persistent = false;
+            boolean running = false;
+            int pid = 0;
+            int pssKb = 0;
+
+            try {
+                if (mGetAppInfo != null) {
+                    Object ai = mGetAppInfo.invoke(pm, pkg, Integer.valueOf(0));
+                    if (ai != null) {
+                        installed = true;
+                        Field fFlags = ai.getClass().getField("flags");
+                        persistent = (fFlags.getInt(ai) & FLAG_PERSISTENT) != 0;
+                    }
+                }
+                if (installed && mGetEnabled != null) {
+                    int state = ((Number) mGetEnabled.invoke(pm, pkg)).intValue();
+                    enabled = (state == PM_STATE_DEFAULT || state == PM_STATE_ENABLED);
+                    if (!enabled) disabledCount++;
+                }
+            } catch (Throwable t) {
+                if (String.valueOf(t.getCause()).contains("NameNotFound")
+                        || String.valueOf(t).contains("NameNotFound")) {
+                    installed = false;
+                } else {
+                    L.w("读取包状态失败 " + pkg + ": " + t.getMessage());
+                }
+            }
+
+            Integer pObj = runningPids.get(pkg);
+            if (pObj != null) {
+                running = true;
+                runningCount++;
+                pid = pObj.intValue();
+                if (am != null && mGetMemInfo != null) {
+                    try {
+                        Object[] mis = (Object[]) mGetMemInfo.invoke(am, new Object[]{new int[]{pid}});
+                        if (mis != null && mis.length > 0 && mis[0] != null) {
+                            Object pss = mis[0].getClass().getMethod("getTotalPss").invoke(mis[0]);
+                            if (pss instanceof Number) {
+                                pssKb = ((Number) pss).intValue();
+                                totalPssKb += pssKb;
+                            }
+                        }
+                    } catch (Throwable ignore) { }
+                }
+            }
+
+            JSONObject it = J.obj();
+            J.put(it, "pkg", pkg);
+            J.put(it, "label", label);
+            J.put(it, "desc", desc);
+            J.put(it, "installed", Boolean.valueOf(installed));
+            J.put(it, "enabled", Boolean.valueOf(enabled));
+            J.put(it, "persistent", Boolean.valueOf(persistent));
+            J.put(it, "running", Boolean.valueOf(running));
+            J.put(it, "pid", Integer.valueOf(pid));
+            J.put(it, "pssKb", Integer.valueOf(pssKb));
+            items.put(it);
+        }
+
+        JSONObject d = J.obj();
+        J.put(d, "items", items);
+        J.put(d, "runningCount", Integer.valueOf(runningCount));
+        J.put(d, "disabledCount", Integer.valueOf(disabledCount));
+        J.put(d, "runningPssKb", Integer.valueOf(totalPssKb));
+        return J.ok("", d);
+    }
+
+    private static JSONObject setBloatServiceState(JSONObject args) {
+        Object ctx = Hub.ctx();
+        if (ctx == null) {
+            return J.err("", "E_NO_CTX", "Hub 没有 Context");
+        }
+        Object pm;
+        try {
+            pm = ctx.getClass().getMethod("getPackageManager").invoke(ctx);
+        } catch (Throwable t) {
+            return J.err("", "E_NO_PM", "获取 PackageManager 失败：" + t.getMessage());
+        }
+
+        boolean enable = args.optBoolean("enabled", false);
+        boolean doAll = args.optBoolean("all", false);
+        String singlePkg = args.optString("pkg", "").trim();
+
+        if (!doAll && !isAllowedBloat(singlePkg)) {
+            return J.err("", "E_BAD_ARG", "仅允许操作白名单中的 4 个原厂冗余服务");
+        }
+
+        int targetState = enable ? PM_STATE_DEFAULT : PM_STATE_DISABLED;
+        Object am = null;
+        Method mForceStop = null;
+        try {
+            am = ctx.getClass().getMethod("getSystemService", String.class).invoke(ctx, "activity");
+            if (am != null) {
+                mForceStop = am.getClass().getMethod("forceStopPackage", String.class);
+            }
+        } catch (Throwable ignore) { }
+
+        Method mGetAppInfo = null;
+        Method mSetEnabled = null;
+        try {
+            mGetAppInfo = pm.getClass().getMethod("getApplicationInfo", String.class, int.class);
+            mSetEnabled = pm.getClass().getMethod("setApplicationEnabledSetting", String.class, int.class, int.class);
+        } catch (Throwable t) {
+            return J.err("", "E_NO_PM", "PackageManager 方法不可用：" + t.getMessage());
+        }
+
+        int okCount = 0;
+        int failCount = 0;
+        String lastErr = "";
+        for (int i = 0; i < BLOAT_ALLOWLIST.length; i++) {
+            String pkg = BLOAT_ALLOWLIST[i][0];
+            if (!doAll && !pkg.equals(singlePkg)) continue;
+            try {
+                mGetAppInfo.invoke(pm, pkg, Integer.valueOf(0));
+                mSetEnabled.invoke(pm, pkg, Integer.valueOf(targetState), Integer.valueOf(0));
+                if (!enable && am != null && mForceStop != null) {
+                    try { mForceStop.invoke(am, pkg); } catch (Throwable ignore) { }
+                }
+                okCount++;
+                L.i("原厂服务状态变更: " + pkg + " enabled=" + enable);
+            } catch (Throwable t) {
+                if (String.valueOf(t.getCause()).contains("NameNotFound")
+                        || String.valueOf(t).contains("NameNotFound")) {
+                    continue;
+                }
+                failCount++;
+                Throwable cause = t.getCause() != null ? t.getCause() : t;
+                lastErr = String.valueOf(cause.getMessage());
+                L.w("原厂服务状态变更失败 " + pkg + ": " + lastErr);
+            }
+        }
+
+        JSONObject snap = listBloatServices();
+        JSONObject data = snap.optJSONObject("data");
+        if (data == null) data = J.obj();
+        J.put(data, "changed", Integer.valueOf(okCount));
+        J.put(data, "failed", Integer.valueOf(failCount));
+        boolean hasNonPersistentRunning = false;
+        JSONArray arr = data.optJSONArray("items");
+        if (arr != null) {
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject it = arr.optJSONObject(i);
+                if (it != null && !it.optBoolean("enabled", true)
+                        && it.optBoolean("running", false)
+                        && !it.optBoolean("persistent", false)) {
+                    hasNonPersistentRunning = true;
+                    break;
+                }
+            }
+        }
+        J.put(data, "needReboot", Boolean.valueOf(!enable && hasNonPersistentRunning));
+        if (okCount == 0 && failCount > 0) {
+            return J.err("", "E_NOT_APPLIED", "设置失败：" + lastErr, data);
+        }
+        return J.ok("", data);
     }
 }

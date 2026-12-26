@@ -6951,6 +6951,107 @@
     };
     box.appendChild(cRestart);
 
+    /* ===== 原厂冗余服务管理（白名单，可一键恢复）===== */
+    var cBloat = el('div', 'card');
+    cBloat.id = 'bloatCard';
+    var bloatHd = el('div', 'hd', '原厂冗余服务管理（释放内存）');
+    var bBloatRefresh = el('button', 'btn ghost mini', '刷新');
+    bBloatRefresh.style.marginLeft = 'auto';
+    bloatHd.appendChild(bBloatRefresh);
+    cBloat.appendChild(bloatHd);
+    var bloatSummary = el('div', 'hint', '正在读取原厂停服/产测服务状态…');
+    cBloat.appendChild(bloatSummary);
+    var bloatList = el('div', 'actList');
+    cBloat.appendChild(bloatList);
+    var bloatRow = el('div', 'row');
+    bloatRow.style.marginTop = '8px';
+    var bBloatOffAll = el('button', 'btn danger', '一键禁用全部');
+    var bBloatOnAll = el('button', 'btn ghost', '一键恢复全部');
+    bloatRow.appendChild(bBloatOffAll);
+    bloatRow.appendChild(bBloatOnAll);
+    cBloat.appendChild(bloatRow);
+    box.appendChild(cBloat);
+
+    function renderBloat(d) {
+      bloatList.innerHTML = '';
+      var items = (d && d.items) || [];
+      var runPssMb = ((d && d.runningPssKb) || 0) / 1024;
+      var disCnt = (d && d.disabledCount) || 0;
+      var runCnt = (d && d.runningCount) || 0;
+      var sumTxt = '仅包含 4 个已停服/产测系统包，随时可一键恢复。当前已禁用 ' + disCnt + '/' + items.length
+        + '，残留进程 ' + runCnt + ' 个（约 ' + runPssMb.toFixed(1) + ' MB 独占 PSS）。';
+      var hasPersistentShell = false;
+      for (var pi = 0; pi < items.length; pi++) {
+        if (!items[pi].enabled && items[pi].running && items[pi].persistent) {
+          hasPersistentShell = true;
+          break;
+        }
+      }
+      if (hasPersistentShell) {
+        sumTxt += ' 注：Android 5.1 开机仍会为 PERSISTENT 系统包拉起空进程壳（约 2.7 MB/个），但服务与广播已停用，无需再次重启。';
+      }
+      bloatSummary.textContent = sumTxt;
+
+      for (var bi = 0; bi < items.length; bi++) {
+        (function (it) {
+          var badge = !it.installed ? '未安装' : (!it.enabled ? (it.running ? (it.persistent ? '已禁用(空壳常驻)' : '已禁用(运行中)') : '已禁用') : (it.running ? '运行中' : '已启用'));
+          var sub = it.desc + ' · ' + badge;
+          if (it.running && it.pssKb > 0) {
+            sub += ' · 实占 ' + (it.pssKb / 1024).toFixed(1) + ' MB';
+          }
+          var btn = el('button', 'btn mini ' + (it.enabled ? 'danger' : 'ghost'), it.enabled ? '禁用' : '恢复');
+          btn.disabled = !it.installed;
+          btn.onclick = function () {
+            var nextEn = !it.enabled;
+            if (!nextEn && !confirm('确认禁用「' + it.label + '」（' + it.pkg + '）？随时可点「恢复」。')) return;
+            btn.disabled = true;
+            send('sys.bloat.set', { pkg: it.pkg, enabled: nextEn }, function (ok, d2, err) {
+              if (!ok) {
+                btn.disabled = false;
+                toast('操作失败：' + errText(err, 'sys.bloat.set'));
+                return;
+              }
+              renderBloat(d2);
+              toast(nextEn ? ('已恢复 ' + it.label) : ('已禁用 ' + it.label + (it.persistent ? '（组件已停用，仅留空壳）' : '')));
+            });
+          };
+          bloatList.appendChild(mkActionRow(it.enabled ? '●' : '○', it.label, sub, btn));
+        })(items[bi]);
+      }
+    }
+
+    function loadBloat() {
+      send('sys.bloat.list', {}, function (ok, d, err) {
+        if (!ok) {
+          bloatSummary.textContent = '读取失败：' + errText(err, 'sys.bloat.list');
+          return;
+        }
+        renderBloat(d);
+      });
+    }
+
+    bBloatRefresh.onclick = loadBloat;
+    bBloatOffAll.onclick = function () {
+      if (!confirm('确认一键禁用全部 4 个原厂冗余服务？禁用后可随时一键恢复；约释放 15 MB 独占内存（PERSISTENT 包在 Android 5.1 下仅留约 2.7 MB 空壳）。')) return;
+      bBloatOffAll.disabled = true;
+      send('sys.bloat.set', { all: true, enabled: false }, function (ok, d, err) {
+        bBloatOffAll.disabled = false;
+        if (!ok) { toast('批量禁用失败：' + errText(err, 'sys.bloat.set')); return; }
+        renderBloat(d);
+        toast('已禁用全部冗余服务（PERSISTENT 包仅留空壳，组件已停用）');
+      });
+    };
+    bBloatOnAll.onclick = function () {
+      bBloatOnAll.disabled = true;
+      send('sys.bloat.set', { all: true, enabled: true }, function (ok, d, err) {
+        bBloatOnAll.disabled = false;
+        if (!ok) { toast('批量恢复失败：' + errText(err, 'sys.bloat.set')); return; }
+        renderBloat(d);
+        toast('已恢复全部原厂服务');
+      });
+    };
+    loadBloat();
+
     /* ===== 简易 Web ADB 命令行窗口（走 device.shell）===== */
     var cAdb = el('div', 'card');
     cAdb.id = 'adbCard';

@@ -34,7 +34,8 @@ import java.util.concurrent.TimeUnit;
  */
 final class PlaybackWakeupSync {
 
-    private static final long POLL_INTERVAL_MS = 2000L;
+    private static final long POLL_ACTIVE_MS = 2500L;
+    private static final long POLL_IDLE_MS = 5000L;
     private static final long MIN_APPLY_INTERVAL_MS = 1200L;
 
     // EchoService Constant.java 中的 PlayState 数值定义
@@ -61,6 +62,13 @@ final class PlaybackWakeupSync {
     private static volatile long lastApplyMs = 0L;
     private static volatile ScheduledExecutorService scheduler;
     private static volatile ScheduledFuture<?> pendingTrigger;
+    private static volatile Handler mainHandler;
+    private static volatile boolean refInit = false;
+    private static volatile Method mStatusGetInstance;
+    private static volatile Method mStatusGetDeviceStatus;
+    private static volatile Method mUpGetWakeupWord;
+    private static volatile Method mUpGetEffectWakeupword;
+    private static volatile List<String> cachedMusicWords;
     private static final Object SYNC_LOCK = new Object();
 
     private PlaybackWakeupSync() { }
@@ -77,17 +85,25 @@ final class PlaybackWakeupSync {
                 return t;
             }
         });
-        scheduler.scheduleWithFixedDelay(new Runnable() {
+        scheduleNextPoll(1200L);
+        L.i("[wake-sync] 播放期免唤醒词同步器已启动（自适应 2.5s/5s）");
+    }
+
+    private static void scheduleNextPoll(long delayMs) {
+        final ScheduledExecutorService exec = scheduler;
+        if (exec == null || !started) return;
+        exec.schedule(new Runnable() {
             @Override
             public void run() {
                 try {
                     syncOnce();
                 } catch (Throwable t) {
                     L.w("[wake-sync] 轮询异常: " + t.getMessage());
+                } finally {
+                    scheduleNextPoll(lastPlaybackActive ? POLL_ACTIVE_MS : POLL_IDLE_MS);
                 }
             }
-        }, 1200L, POLL_INTERVAL_MS, TimeUnit.MILLISECONDS);
-        L.i("[wake-sync] 播放期免唤醒词同步器已启动");
+        }, delayMs, TimeUnit.MILLISECONDS);
     }
 
     static void triggerSoon(long delayMs) {
@@ -201,9 +217,33 @@ final class PlaybackWakeupSync {
             }
         };
         try {
-            new Handler(Looper.getMainLooper()).post(task);
+            Handler h = mainHandler;
+            if (h == null) {
+                h = new Handler(Looper.getMainLooper());
+                mainHandler = h;
+            }
+            h.post(task);
         } catch (Throwable t) {
             task.run();
+        }
+    }
+
+    private static void ensureReflectionReady() {
+        if (refInit) return;
+        synchronized (SYNC_LOCK) {
+            if (refInit) return;
+            try {
+                Class<?> cls = Class.forName("com.phicomm.speaker.device.custom.status.PhicommDeviceStatusProcessor");
+                mStatusGetInstance = cls.getMethod("getInstance");
+                mStatusGetDeviceStatus = cls.getMethod("getDeviceStatus");
+            } catch (Throwable ignore) { }
+            try {
+                Class<?> upCls = Class.forName("com.unisound.vui.util.UserPerferenceUtil");
+                Class<?> ctxCls = Class.forName("android.content.Context");
+                mUpGetWakeupWord = upCls.getMethod("getWakeupWord", ctxCls);
+                mUpGetEffectWakeupword = upCls.getMethod("getEffectWakeupword", ctxCls);
+            } catch (Throwable ignore) { }
+            refInit = true;
         }
     }
 
@@ -215,11 +255,14 @@ final class PlaybackWakeupSync {
     }
 
     private static boolean isExternalAudioMode() {
+        ensureReflectionReady();
+        Method gi = mStatusGetInstance;
+        Method gs = mStatusGetDeviceStatus;
+        if (gi == null || gs == null) return false;
         try {
-            Class<?> cls = Class.forName("com.phicomm.speaker.device.custom.status.PhicommDeviceStatusProcessor");
-            Object inst = cls.getMethod("getInstance").invoke(null);
+            Object inst = gi.invoke(null);
             if (inst != null) {
-                Object st = cls.getMethod("getDeviceStatus").invoke(inst);
+                Object st = gs.invoke(inst);
                 if (st instanceof Number && ((Number) st).intValue() == 3) {
                     return true;
                 }
@@ -231,24 +274,27 @@ final class PlaybackWakeupSync {
     @SuppressWarnings("unchecked")
     private static List<String> resolveMainWakeupWords(Object appCtx) {
         if (appCtx != null) {
-            try {
-                Class<?> upCls = Class.forName("com.unisound.vui.util.UserPerferenceUtil");
-                Class<?> ctxCls = Class.forName("android.content.Context");
-                Object raw = upCls.getMethod("getWakeupWord", ctxCls).invoke(null, appCtx);
-                if (raw instanceof List) {
-                    return (List<String>) raw;
-                }
-            } catch (Throwable ignore) { }
+            ensureReflectionReady();
+            Method m = mUpGetWakeupWord;
+            if (m != null) {
+                try {
+                    Object raw = m.invoke(null, appCtx);
+                    if (raw instanceof List) {
+                        return (List<String>) raw;
+                    }
+                } catch (Throwable ignore) { }
+            }
         }
         return DEFAULT_MAIN_WAKEUP_WORDS;
     }
 
     @SuppressWarnings("unchecked")
     private static List<String> resolveFactoryMusicWords(Object appCtx) {
+        List<String> cached = cachedMusicWords;
+        if (cached != null && !cached.isEmpty()) return cached;
         if (appCtx != null) {
             try {
                 Class<?> upCls = Class.forName("com.unisound.vui.util.UserPerferenceUtil");
-                Class<?> ctxCls = Class.forName("android.content.Context");
                 Method[] ms = upCls.getMethods();
                 for (int i = 0; i < ms.length; i++) {
                     Method m = ms[i];
@@ -256,7 +302,9 @@ final class PlaybackWakeupSync {
                             && m.getParameterTypes().length == 1) {
                         Object raw = m.invoke(null, appCtx);
                         if (raw instanceof List && !((List<?>) raw).isEmpty()) {
-                            return (List<String>) raw;
+                            List<String> resList = new ArrayList<String>((List<String>) raw);
+                            cachedMusicWords = resList;
+                            return resList;
                         }
                     }
                 }
@@ -268,22 +316,26 @@ final class PlaybackWakeupSync {
                     if (id != 0) {
                         String[] arr = (String[]) res.getClass().getMethod("getStringArray", int.class).invoke(res, Integer.valueOf(id));
                         if (arr != null && arr.length > 0) {
-                            return Arrays.asList(arr);
+                            List<String> resList = Arrays.asList(arr);
+                            cachedMusicWords = resList;
+                            return resList;
                         }
                     }
                 }
             } catch (Throwable ignore) { }
         }
+        cachedMusicWords = FALLBACK_MUSIC_WAKEUP_WORDS;
         return FALLBACK_MUSIC_WAKEUP_WORDS;
     }
 
     @SuppressWarnings("unchecked")
     private static List<String> resolveEffectiveWakeupWords(Object appCtx) {
         if (appCtx == null) return null;
+        ensureReflectionReady();
+        Method m = mUpGetEffectWakeupword;
+        if (m == null) return null;
         try {
-            Class<?> upCls = Class.forName("com.unisound.vui.util.UserPerferenceUtil");
-            Class<?> ctxCls = Class.forName("android.content.Context");
-            Object raw = upCls.getMethod("getEffectWakeupword", ctxCls).invoke(null, appCtx);
+            Object raw = m.invoke(null, appCtx);
             if (raw instanceof List) {
                 return (List<String>) raw;
             }
