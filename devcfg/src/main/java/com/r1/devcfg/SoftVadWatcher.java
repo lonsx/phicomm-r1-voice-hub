@@ -242,7 +242,7 @@ final class SoftVadWatcher {
                     }
                 }
 
-                Thread.sleep(40L);
+                Thread.sleep(20L);
             }
         } catch (InterruptedException ignore) {
         } catch (Throwable t) {

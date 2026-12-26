@@ -160,9 +160,24 @@ public final class LightAgent {
         }
     }
 
-    /** 当前硬件底部 15 颗灯是否应该点亮（临时演示优先，否则纯夜灯让位，否则遵循 musicOnly） */
+    /** 正在播放音乐且氛围灯已开启：优先级高于夜灯（播音乐切氛围灯，停音乐回夜灯） */
+    private static boolean isMusicAmbientActive() {
+        return powered && !"off".equals(effect) && brightness > 0 && playbackActive;
+    }
+
+    /** 当前硬件底部 15 颗灯是否应该点亮（临时演示 > 播放中的音乐氛围灯 > 夜灯 > 待机常亮氛围灯） */
     public static boolean shouldEmitHardwareLight() {
-        return demoActive || (!nightEnabled && powered && !"off".equals(effect) && brightness > 0 && (!musicOnly || playbackActive));
+        return demoActive
+                || isMusicAmbientActive()
+                || (!nightEnabled && powered && !"off".equals(effect) && brightness > 0 && !musicOnly);
+    }
+
+    private static String effectiveMode() {
+        if (demoActive) return "demo";
+        if (isMusicAmbientActive()) return "ambient";
+        if (nightEnabled) return "night";
+        if (shouldEmitHardwareLight()) return "ambient";
+        return "off";
     }
 
     private static int activeColor() {
@@ -224,7 +239,7 @@ public final class LightAgent {
             @Override
             public void run() {
                 synchronized (LightAgent.class) {
-                    if (animGen.get() != myGen || nightEnabled || demoActive) return;
+                    if (animGen.get() != myGen || demoActive) return;
                     if (!shouldEmitHardwareLight()) return;
                     if (!"mono".equals(effect) && !"solid".equals(effect)) return;
                     setLedColor(rgb);
@@ -315,17 +330,22 @@ public final class LightAgent {
         return true;
     }
 
+    private static boolean needPlaybackWatcher() {
+        return powered && hasLed() && (musicOnly || nightEnabled);
+    }
+
     /** 由 PCtl 播放控制操作主动推送状态提示，零延迟同步灯效 */
     public static void onPlaybackStateHint(boolean playing) {
+        boolean wasPlaying = playbackActive;
         playbackActive = playing;
-        if (powered && musicOnly) {
-            syncHardwareState();
+        if (powered && (musicOnly || nightEnabled)) {
+            syncHardwareState(wasPlaying && !playing);
         }
     }
 
     /** 切歌/起播/断开投屏后异步多点复核一次真实播放状态 */
     public static void syncPlaybackAsync() {
-        if (!powered || !musicOnly) return;
+        if (!powered || (!musicOnly && !nightEnabled)) return;
         Thread t = new Thread(new Runnable() {
             @Override
             public void run() {
@@ -335,8 +355,9 @@ public final class LightAgent {
                         if (waits[i] > 0) Thread.sleep(waits[i]);
                         boolean cur = probePlayback();
                         if (cur != playbackActive) {
+                            boolean wasPlaying = playbackActive;
                             playbackActive = cur;
-                            syncHardwareState();
+                            syncHardwareState(wasPlaying && !cur);
                         }
                     } catch (InterruptedException ie) {
                         return;
@@ -349,19 +370,20 @@ public final class LightAgent {
     }
 
     private static void ensureWatcherIfNeeded() {
-        if (!powered || !musicOnly || !hasLed()) return;
+        if (!needPlaybackWatcher()) return;
         synchronized (WATCH_LOCK) {
             if (watchThread != null && watchThread.isAlive()) return;
             Thread t = new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    while (powered && musicOnly) {
+                    while (powered && (musicOnly || nightEnabled)) {
                         try {
                             Thread.sleep(400L);
                             boolean cur = probePlayback();
                             if (cur != playbackActive) {
+                                boolean wasPlaying = playbackActive;
                                 playbackActive = cur;
-                                syncHardwareState();
+                                syncHardwareState(wasPlaying && !cur);
                             }
                         } catch (InterruptedException ie) {
                             return;
@@ -391,9 +413,26 @@ public final class LightAgent {
             }
             return;
         }
+        if (isMusicAmbientActive()) {
+            // 播放中的音乐氛围灯优先于夜灯：取消夜灯延迟补写，熄灭顶部夜灯珠，切入氛围灯效
+            cancelNightAssert();
+            if (!hasLed()) return;
+            BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
+            if (nightEnabled) {
+                setLedMaskColor(MASK_TOP, 0, true);
+            }
+            if ("mono".equals(effect) || "solid".equals(effect)) {
+                int outRgb = scaledColor(color, brightness);
+                setLedColor(outRgb);
+                scheduleStaticAmbientAssert(outRgb);
+            } else {
+                startAnimation(effect);
+            }
+            return;
+        }
         if (nightEnabled) {
-            // 氛围灯与夜灯完全解耦：普通氛围灯操作（power/effect/brightness/speed/musicOnly/播放状态变化）
-            // 传入 restoreNight=false，绝不重发或点亮夜灯；仅启动恢复、夜灯开关、演示结束时传 restoreNight=true。
+            // 无音乐播放时夜灯优先；仅在启动恢复、夜灯开关、音乐停止、演示结束时传 restoreNight=true，
+            // 普通氛围灯操作传 restoreNight=false，避免未播音乐打开氛围灯时误点亮夜灯。
             if (restoreNight && hasLed()) {
                 BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
                 applyNightHardware();
@@ -428,7 +467,17 @@ public final class LightAgent {
     public static boolean power(boolean on) {
         cancelDemo();
         if (!on) {
-            if (!nightEnabled) {
+            boolean wasMusicAmbient = isMusicAmbientActive();
+            effect = "off";
+            powered = false;
+            if (brightness > 0) lastBrightness = brightness;
+            brightness = 0;
+            persistKey("light.enabled", Boolean.FALSE);
+            if (nightEnabled) {
+                if (wasMusicAmbient) {
+                    syncHardwareState(true);
+                }
+            } else {
                 stopAnimation();
                 boolean led = ledOff();
                 BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
@@ -436,11 +485,6 @@ public final class LightAgent {
                     L.w("关灯：LedLight 不可用，仅发总线 LIGHT_POWER=0");
                 }
             }
-            effect = "off";
-            powered = false;
-            if (brightness > 0) lastBrightness = brightness;
-            brightness = 0;
-            persistKey("light.enabled", Boolean.FALSE);
             return true;
         }
 
@@ -1020,6 +1064,7 @@ public final class LightAgent {
         J.put(d, "musicOnly", musicOnly);
         J.put(d, "musicPlaying", playing);
         J.put(d, "lit", shouldEmitHardwareLight());
+        J.put(d, "effectiveMode", effectiveMode());
         J.put(d, "demo", Boolean.valueOf(demoActive));
         J.put(d, "color", String.format("#%06X", color & 0xFFFFFF));
         J.put(d, "brightness", brightness);
@@ -1080,19 +1125,25 @@ public final class LightAgent {
             persistKey("light.night.enabled", Boolean.valueOf(nightEnabled));
         }
         if (nightEnabled) {
-            // ★ 先同步给 device 侧并让其关闭顶部唤醒灯与 LIGHT_ID_LOADING(203)，
-            //   否则 203 关闭会向 multi_leds0/color 提交约 200ms 的渐灭动画抹黑底部夜灯；
-            //   随后立即写入并通过 scheduleNightAssert(+400/+900ms) 静默补写兜底。
+            // ★ 先同步给 device 侧并让其关闭顶部唤醒灯与 LIGHT_ID_LOADING(203)
             try {
                 ConfigAgent.syncToDeviceNow();
             } catch (Throwable ignore) { }
-            if (!wasEnabled && hasLed()) {
-                try { Thread.sleep(80L); } catch (InterruptedException ignore) { }
+            playbackActive = probePlayback();
+            if (isMusicAmbientActive()) {
+                // 当前正播放音乐且氛围灯开启：保持氛围灯运行，待音乐停止后自动切回夜灯
+                ensureWatcherIfNeeded();
+                L.i("夜灯已启用，当前正在播放音乐，氛围灯优先；音乐停止后将自动切回夜灯");
+            } else {
+                if (!wasEnabled && hasLed()) {
+                    try { Thread.sleep(80L); } catch (InterruptedException ignore) { }
+                }
+                stopAnimation();
+                BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
+                applyNightHardware();
+                scheduleNightAssert();
+                ensureWatcherIfNeeded();
             }
-            stopAnimation();
-            BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);
-            applyNightHardware();
-            scheduleNightAssert();
         } else {
             if (hasLed()) {
                 BusAgent.send(BusAgent.TYPE_PLAYER, BusAgent.LIGHT_POWER, 0, null);

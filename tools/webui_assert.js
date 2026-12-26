@@ -562,6 +562,8 @@ function boot(cfgOverrides, opts) {
     console: VERBOSE ? console : { log() { }, warn() { }, error() { } },
     setInterval: () => 0,
     clearInterval: () => { },
+    addEventListener: () => { },
+    removeEventListener: () => { },
     localStorage: {
       getItem: (k) => (Object.prototype.hasOwnProperty.call(lsStore, k) ? lsStore[k] : null),
       setItem: (k, v) => { lsStore[k] = String(v); }
@@ -1071,8 +1073,15 @@ function caseMoreFeaturesSheet() {
   ctx.sandbox.__flush();
   ok((ctx.backend.ops || []).indexOf('music.sources.get') >= 0, '调整音乐源请求 music.sources.get');
 
-  // 屏幕页含「语音喊话」卡片
+  // 屏幕页含「语音喊话」卡片与「最近对话记录」入口（点开二级页）
   ok(!!ctx.document.getElementById('speakCard'), '屏幕页包含语音喊话卡片');
+  ok(!!ctx.document.getElementById('dialogEntryCard'), '屏幕页包含最近对话记录入口卡片');
+  ok(!!ctx.document.getElementById('btnOpenDialogPage'), '屏幕页包含打开对话记录二级页按钮');
+  ctx.document.getElementById('btnOpenDialogPage').click();
+  ctx.sandbox.__flush();
+  ok(ctx.document.getElementById('sub').style.display === 'block', '点击对话记录按钮打开二级页');
+  ok(!!ctx.document.getElementById('dialogList'), '对话记录二级页包含列表容器');
+  ok((ctx.backend.ops || []).indexOf('dev.gateway.dialog') >= 0, '打开对话记录二级页自动拉取 dev.gateway.dialog');
 }
 
 function caseXiaofeiDeviceControls() {

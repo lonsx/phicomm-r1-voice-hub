@@ -302,6 +302,12 @@
   var qrCloseDelayTimer = null;
   var assistPollTimer = null;
   var assistRefreshFn = null;
+  var dialogPollTimer = null;
+  var dialogLoading = false;
+
+  function stopDialogPoll() {
+    if (dialogPollTimer) { clearInterval(dialogPollTimer); dialogPollTimer = null; }
+  }
 
   function stopAssistantPoll() {
     if (assistPollTimer) { clearInterval(assistPollTimer); assistPollTimer = null; }
@@ -319,6 +325,7 @@
     if (TABS.indexOf(name) < 0) return;
     closeQr();
     stopAssistantPoll();
+    stopDialogPoll();
     curTab = name;
     var i;
     for (i = 0; i < TABS.length; i++) {
@@ -333,6 +340,7 @@
     if (name === 'bt') refreshBt();
     if (name === 'dev') loadConfig();
     if (name === 'sound') refreshSound();
+    if (name === 'screen') refreshDialogCountOnly();
   }
 
   function bindTabs() {
@@ -2298,6 +2306,360 @@
       spCard.appendChild(el('div', 'hint', '优先走已启用的自建语音网关（Edge / 讯飞 TTS），未开启网关时尝试走原厂语音播报。'));
       scrPage.appendChild(spCard);
     }
+
+    // 最近对话记录入口（点击打开二级页面，保持屏幕页紧凑整洁）
+    if (scrPage && !$('dialogEntryCard')) {
+      var deCard = el('div', 'card');
+      deCard.id = 'dialogEntryCard';
+      var deMenu = el('div', 'menu');
+      var deRow = el('div', 'mrow');
+      deRow.id = 'btnOpenDialogPage';
+      var deMain = el('div', 'mmain');
+      deMain.appendChild(el('div', 'mt', '最近对话记录'));
+      deMain.appendChild(el('div', 'md', '文字版对话、点播歌曲卡片与 ASR/TTS 引擎延迟对比'));
+      deRow.appendChild(deMain);
+      var deCnt = el('span', 'hdTag dlgEntryCnt', '查看');
+      deCnt.id = 'dialogEntryCount';
+      deRow.appendChild(deCnt);
+      deRow.appendChild(el('span', 'mar', '›'));
+      deRow.onclick = function () { openSub('dialog'); };
+      deMenu.appendChild(deRow);
+      deCard.appendChild(deMenu);
+      scrPage.appendChild(deCard);
+    }
+  }
+
+  function playDialogTrack(track, btn) {
+    if (!track) return;
+    if (btn) btn.disabled = true;
+    var label = String(track.title || track.query || '歌曲');
+    function done(ok, err, fallbackOp) {
+      if (btn) btn.disabled = false;
+      if (ok) {
+        toast('已插队播放：' + label);
+      } else {
+        toast('播放失败：' + errText(err, fallbackOp || 'player.playlist'));
+      }
+    }
+    function tryDemandFallback() {
+      var q = String(track.query || track.title || '').trim();
+      if (!q) { done(false, '无可用播放链接或歌名', 'music.demand'); return; }
+      var op = (track.op === 'book.play') ? 'book.play' : 'music.demand';
+      var payload = op === 'book.play' ? { q: q } : { q: q, mode: 'play' };
+      send(op, payload, function (ok, d, err) {
+        done(ok, err, op);
+      });
+    }
+    if (track.url) {
+      var item = {
+        title: String(track.title || track.query || ''),
+        artist: String(track.artist || ''),
+        album: String(track.album || ''),
+        url: String(track.url)
+      };
+      if (track.id) item.id = String(track.id);
+      if (track.pic) item.pic = String(track.pic);
+      send('player.playlist', { urls: [item], index: 0 }, function (ok) {
+        if (ok) done(true);
+        else tryDemandFallback();
+      });
+      return;
+    }
+    tryDemandFallback();
+  }
+
+  function fmtTrackSource(track) {
+    if (!track) return '';
+    if (track.sourceName) return String(track.sourceName);
+    var s = String(track.source || '').toLowerCase();
+    var map = {
+      'navidrome': 'Navidrome',
+      'nd': 'Navidrome',
+      'netease': '网易云',
+      'qq': 'QQ音乐',
+      'kuwo': '酷我',
+      'ximalaya': '喜马拉雅',
+      'qingting': '蜻蜓FM'
+    };
+    if (map[s]) return map[s];
+    if (track.op === 'book.play') return '有声书';
+    if (track.op === 'radio.play') return '电台';
+    return s;
+  }
+
+  function pageDialog(body) {
+    var topCard = el('div', 'card');
+    var hd = el('div', 'hd dlgHd');
+    hd.appendChild(el('span', 'dlgHdTitle', '最近对话记录'));
+    var cnt = el('span', 'hdTag dlgCount', '0 轮');
+    cnt.id = 'dialogCount';
+    hd.appendChild(cnt);
+    var acts = el('div', 'dlgActs');
+    var btnRef = el('button', 'btn ghost dlgMiniBtn', '刷新');
+    btnRef.type = 'button';
+    btnRef.id = 'btnDialogRefresh';
+    btnRef.onclick = function () { refreshDialogList(true); };
+    var btnClr = el('button', 'btn ghost dlgMiniBtn', '清空');
+    btnClr.type = 'button';
+    btnClr.id = 'btnDialogClear';
+    btnClr.onclick = function () {
+      if (window.confirm && !window.confirm('确认清空最近对话记录？')) return;
+      send('dev.gateway.dialog', { action: 'dialogClear' }, function (ok, d, err) {
+        if (ok) {
+          renderDialogList([]);
+          updateDialogEntryCount(0);
+          toast('已清空对话记录');
+        } else {
+          toast('清空失败：' + errText(err, 'dialogClear'));
+        }
+      });
+    };
+    acts.appendChild(btnRef);
+    acts.appendChild(btnClr);
+    hd.appendChild(acts);
+    topCard.appendChild(hd);
+    topCard.appendChild(el('div', 'hint', '每 4 秒自动刷新（内存保留最近 30 轮）。延迟色阶：绿 <600ms · 橙 <1.5s · 红 ≥1.5s。'));
+    body.appendChild(topCard);
+
+    var listBox = el('div', 'dlgList dlgListSub');
+    listBox.id = 'dialogList';
+    body.appendChild(listBox);
+    renderDialogList([]);
+    startDialogPoll(listBox);
+  }
+
+  function updateDialogEntryCount(n) {
+    var ec = $('dialogEntryCount');
+    if (!ec) return;
+    ec.textContent = (n && n > 0) ? (n + ' 轮') : '查看';
+  }
+
+  function refreshDialogCountOnly() {
+    send('dev.gateway.dialog', { action: 'dialogList', limit: 30 }, function (ok, d) {
+      if (ok && d && d.items) updateDialogEntryCount(d.items.length);
+    });
+  }
+
+  function fmtLatency(ms) {
+    var n = parseInt(ms, 10);
+    if (isNaN(n) || n <= 0) return '';
+    if (n >= 1000) return (Math.round(n / 100) / 10) + 's';
+    return n + 'ms';
+  }
+
+  function latencyClass(ms) {
+    var n = parseInt(ms, 10);
+    if (isNaN(n) || n <= 0) return 'dlgBadge';
+    if (n < 600) return 'dlgBadge latFast';
+    if (n < 1500) return 'dlgBadge latMid';
+    return 'dlgBadge latSlow';
+  }
+
+  function fmtEngineName(raw) {
+    var s = String(raw || '').trim();
+    if (!s) return '未知';
+    var map = {
+      'unisound': '云知声',
+      'local': '原厂离线',
+      'edge': 'Edge直连',
+      'doubao': '豆包直连',
+      'xf': '讯飞直连',
+      'gw': '网关',
+      'gw:edge': '网关/Edge',
+      'gw:doubao': '网关/豆包',
+      'gw:doubao_ime': '网关/豆包输入法',
+      'gw:doubao_web': '网关/豆包网页',
+      'gw:doubao_free': '网关/豆包免费',
+      'gw:doubao_tts_web': '网关/豆包网页',
+      'gw:doubao_v3': '网关/豆包V3',
+      'gw:xf': '网关/讯飞',
+      'gw:sf': '网关/硅基',
+      'gw:siliconflow': '网关/硅基',
+      'gw:qwen': '网关/Qwen',
+      'gw:local': '网关/本地模型',
+      'gw:local_asr': '网关/本地ASR',
+      'gw:local_tts': '网关/本地TTS',
+      'gw:local_sensevoice': '网关/本地SV',
+      'gw:local_moss': '网关/本地MOSS',
+      'gw:kokoro': '网关/Kokoro',
+      'gw:sherpa': '网关/Sherpa'
+    };
+    if (map[s]) return map[s];
+    if (s.indexOf('gw:openai:') === 0) return '网关/' + s.substring(10);
+    if (s.indexOf('sf:') === 0) return '硅基/' + s.substring(3);
+    if (s.indexOf('gw:') === 0) return '网关/' + s.substring(3);
+    return s;
+  }
+
+  function fmtRouteName(raw) {
+    var s = String(raw || '').trim().toUpperCase();
+    if (!s) return '';
+    if (s.indexOf('GW:') === 0) s = s.substring(3);
+    var map = {
+      'AI': '大模型',
+      'GW_AI': '网关AI',
+      'REPLY': '对话',
+      'WEATHER': '天气',
+      'HOME_ASSISTANT': 'HA',
+      'MUSIC': '音乐',
+      'BOOK': '有声书',
+      'LIGHT': '灯光',
+      'ALARM_ADD': '闹钟',
+      'SLEEP_TIMER': '定时',
+      'LOCAL_ACTION': '本地',
+      'HUB_OP': '控制',
+      'FAV_CURRENT': '收藏',
+      'XIAOAI': '小爱'
+    };
+    return map[s] || s;
+  }
+
+  function fmtClock(ts) {
+    if (!ts) return '';
+    var d = new Date(ts);
+    if (isNaN(d.getTime())) return '';
+    return pad2(d.getHours()) + ':' + pad2(d.getMinutes()) + ':' + pad2(d.getSeconds());
+  }
+
+  function renderDialogList(items) {
+    var box = $('dialogList');
+    var cnt = $('dialogCount');
+    if (!box) return;
+    var list = items && items.length ? items : [];
+    if (cnt) cnt.textContent = list.length + ' 轮';
+    box.innerHTML = '';
+    if (!list.length) {
+      box.appendChild(el('div', 'dlgEmpty', '暂无对话记录，唤醒音箱说句话后会自动显示识别结果、回复内容及 ASR/TTS 引擎与延迟。'));
+      return;
+    }
+    for (var i = 0; i < list.length; i++) {
+      var it = list[i] || {};
+      var card = el('div', 'dlgTurn');
+
+      var meta = el('div', 'dlgMeta');
+      if (it.ts) meta.appendChild(el('span', 'dlgTime', fmtClock(it.ts)));
+      var rName = fmtRouteName(it.route);
+      if (rName) meta.appendChild(el('span', 'dlgRoute', rName));
+      if (it.totalMs > 0) {
+        var tot = el('span', 'dlgTotal', '总 ' + fmtLatency(it.totalMs));
+        meta.appendChild(tot);
+      }
+      card.appendChild(meta);
+
+      // 用户识别行（ASR）
+      var uRow = el('div', 'dlgRow dlgUser');
+      uRow.appendChild(el('span', 'dlgRole u', '我'));
+      var uBody = el('div', 'dlgBody');
+      uBody.appendChild(el('div', 'dlgText', it.asrText || '（空）'));
+      var uBadges = el('div', 'dlgBadges');
+      if (it.asrEngine) {
+        var ae = el('span', 'dlgBadge eng', 'ASR ' + fmtEngineName(it.asrEngine));
+        ae.title = String(it.asrEngine);
+        uBadges.appendChild(ae);
+      }
+      if (it.asrStream) uBadges.appendChild(el('span', 'dlgBadge stream', '流式'));
+      if (it.asrMs > 0) {
+        uBadges.appendChild(el('span', latencyClass(it.asrMs), fmtLatency(it.asrMs)));
+      }
+      if (uBadges.childNodes.length > 0) uBody.appendChild(uBadges);
+      uRow.appendChild(uBody);
+      card.appendChild(uRow);
+
+      // 音箱回复行（TTS）
+      var bRow = el('div', 'dlgRow dlgBot');
+      bRow.appendChild(el('span', 'dlgRole b', 'R1'));
+      var bBody = el('div', 'dlgBody');
+      var rTxt = String(it.replyText || '').trim();
+      bBody.appendChild(el('div', rTxt ? 'dlgText' : 'dlgText dim', rTxt || '（已执行操作，无文字播报）'));
+      var bBadges = el('div', 'dlgBadges');
+      if (it.ttsEngine) {
+        var te = el('span', 'dlgBadge eng', 'TTS ' + fmtEngineName(it.ttsEngine));
+        te.title = String(it.ttsEngine);
+        bBadges.appendChild(te);
+      }
+      if (it.ttsStream) bBadges.appendChild(el('span', 'dlgBadge stream', '流式'));
+      if (it.ttsMs > 0) {
+        bBadges.appendChild(el('span', latencyClass(it.ttsMs), fmtLatency(it.ttsMs)));
+      } else if (it.ttsEngine === 'local') {
+        bBadges.appendChild(el('span', 'dlgBadge latFast', '离线'));
+      }
+      if (it.llmMs > 0) {
+        var lm = el('span', 'dlgBadge llm', (it.llmModel ? (it.llmModel + ' ') : 'LLM ') + fmtLatency(it.llmMs));
+        bBadges.appendChild(lm);
+      }
+      if (bBadges.childNodes.length > 0) bBody.appendChild(bBadges);
+      bRow.appendChild(bBody);
+      card.appendChild(bRow);
+
+      // 点播歌曲卡片（点击立即插队推送到音箱播放）
+      if (it.track && (it.track.title || it.track.url || it.track.query)) {
+        (function (trk) {
+          var mc = el('div', 'dlgMusicCard');
+          var cov = el('div', 'dlgMusicCov');
+          if (trk.pic) {
+            var picImg = document.createElement('img');
+            picImg.src = String(trk.pic);
+            picImg.alt = '';
+            picImg.onerror = function () {
+              if (picImg.parentNode) picImg.parentNode.removeChild(picImg);
+              cov.textContent = '♪';
+            };
+            cov.appendChild(picImg);
+          } else {
+            cov.textContent = '♪';
+          }
+          mc.appendChild(cov);
+
+          var mi = el('div', 'dlgMusicInfo');
+          mi.appendChild(el('div', 'dlgMusicTitle', trk.title || trk.query || '点播音频'));
+          var subParts = [];
+          if (trk.artist) subParts.push(String(trk.artist));
+          var srcTxt = fmtTrackSource(trk);
+          if (srcTxt) subParts.push(srcTxt);
+          mi.appendChild(el('div', 'dlgMusicSub', subParts.length ? subParts.join(' · ') : '点播记录'));
+          mc.appendChild(mi);
+
+          var pb = el('button', 'btn dlgPlayBtn', '▶ 立即播');
+          pb.type = 'button';
+          pb.onclick = function () { playDialogTrack(trk, pb); };
+          mc.appendChild(pb);
+
+          card.appendChild(mc);
+        })(it.track);
+      }
+
+      box.appendChild(card);
+    }
+  }
+
+  function refreshDialogList(manual) {
+    if (dialogLoading) return;
+    dialogLoading = true;
+    var btn = $('btnDialogRefresh');
+    if (manual && btn) btn.disabled = true;
+    send('dev.gateway.dialog', { action: 'dialogList', limit: 30 }, function (ok, d, err) {
+      dialogLoading = false;
+      if (manual && btn) btn.disabled = false;
+      if (ok && d && d.items) {
+        renderDialogList(d.items);
+        updateDialogEntryCount(d.items.length);
+      } else if (manual) {
+        toast('刷新对话记录失败：' + errText(err, 'dialogList'));
+      }
+    });
+  }
+
+  function startDialogPoll(hostEl) {
+    stopDialogPoll();
+    refreshDialogList(false);
+    dialogPollTimer = setInterval(function () {
+      if (!$('sub') || $('sub').style.display === 'none') { stopDialogPoll(); return; }
+      if (hostEl && document.body && document.body.contains && !document.body.contains(hostEl)) {
+        stopDialogPoll();
+        return;
+      }
+      refreshDialogList(false);
+    }, 4000);
   }
 
   // ==================== 音效 ====================
@@ -2648,6 +3010,7 @@
     alarm: { title: '闹钟与定时', build: pageAlarm },
     light: { title: '灯光', build: pageLight },
     cast: { title: '投放服务', build: pageCast },
+    dialog: { title: '最近对话记录', build: pageDialog },
     maintain: { title: '设备维护', build: pageMaintain }
   };
 
@@ -2657,6 +3020,7 @@
     $('subTitle').textContent = p.title;
     closeQr();
     stopAssistantPoll();
+    stopDialogPoll();
     var body = $('subBody');
     body.innerHTML = '';
     p.build(body);
@@ -2667,6 +3031,7 @@
   function closeSub() {
     closeQr();
     stopAssistantPoll();
+    stopDialogPoll();
     $('sub').style.display = 'none';
     loadConfig();   // 二级页可能改过配置，回来时重新拉一次
   }

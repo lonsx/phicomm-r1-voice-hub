@@ -9,7 +9,7 @@ public final class WebResCss {
 
     /** \u5b8c\u6574\u5185\u5bb9 */
     public static String text() {
-        StringBuilder sb = new StringBuilder(38536);
+        StringBuilder sb = new StringBuilder(43043);
         sb.append(WebResCss0.TEXT);
         sb.append(WebResCss1.TEXT);
         sb.append(WebResCss2.TEXT);

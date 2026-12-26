@@ -75,13 +75,19 @@ final class GatewayAsrStreamClient {
         final String text;
         final String engine;
         final String status;
+        final long elapsedMs;
         final byte[] monoPcm;
         final String error;
 
         StreamingResult(String text, String engine, String status, byte[] monoPcm, String error) {
+            this(text, engine, status, 0L, monoPcm, error);
+        }
+
+        StreamingResult(String text, String engine, String status, long elapsedMs, byte[] monoPcm, String error) {
             this.text = text == null ? "" : text.trim();
             this.engine = engine == null ? "" : engine.trim();
             this.status = status == null ? "" : status.trim();
+            this.elapsedMs = Math.max(0L, elapsedMs);
             this.monoPcm = monoPcm;
             this.error = error == null ? "" : error;
         }
@@ -103,6 +109,7 @@ final class GatewayAsrStreamClient {
         private volatile String finalText = "";
         private volatile String finalEngine = "";
         private volatile String finalStatus = "";
+        private volatile long finalElapsedMs = 0L;
         private volatile String errorMsg = "";
         private final AtomicLong finalDurationMs = new AtomicLong(0L);
         private final ByteArrayOutputStream capturedMono = new ByteArrayOutputStream(65536);
@@ -153,6 +160,7 @@ final class GatewayAsrStreamClient {
                                         finalText = obj.optString("text", "");
                                         finalEngine = obj.optString("engine", "");
                                         finalStatus = obj.optString("status", "");
+                                        finalElapsedMs = obj.optLong("elapsed_ms", 0L);
                                         String e = obj.optString("error", "");
                                         if (!e.isEmpty()) errorMsg = e;
                                         break;
@@ -241,7 +249,7 @@ final class GatewayAsrStreamClient {
             synchronized (capturedMono) {
                 captured = capturedMono.toByteArray();
             }
-            return new StreamingResult(finalText, finalEngine, finalStatus, captured, errorMsg);
+            return new StreamingResult(finalText, finalEngine, finalStatus, finalElapsedMs, captured, errorMsg);
         }
 
         void abort() {

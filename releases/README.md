@@ -7,11 +7,18 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v80.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.80`（`hubCode=80`） | `7,351,883 B` | `54052ffca095d1f6dd8b8fb25f56c65b` |
-| `Unisound_MOD_v43.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v43` | `31,546,443 B` | `2b892bebf60f49eb2641288866f891bc` |
+| `EchoService_MOD_v81.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.81`（`hubCode=81`） | `7,401,287 B` | `53c225d4aa2dfcca23bc102499ded89b` |
+| `Unisound_MOD_v44.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v44` | `31,558,519 B` | `9d458631aa59b1bfd82294424c19ab11` |
 | `R1Console_1.5.12.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.12`（`appCode=12`） | `642,838 B` | `ef91cd5ca51c2ac124a7926373131ba5` |
 
-## 更新内容摘要（截至 `v1.3.80` / `v43` / `v1.5.12`）
+## 更新内容摘要（截至 `v1.3.81` / `v44` / `v1.5.12`）
+
+- **全链路低延迟流式优化、灯光优先级与对话记录二级页（`v1.3.81` / `v44`）**：
+  - **直连模式首句流式 TTS**：[VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 新增 `streamFirstClaimed`（`AtomicBoolean`）控制，保持 `gw_llm_route="device"` 时第 1 句走 `POST /tts_request` + `GET /tts_stream` 边合成边播，第 2 句起后台并行预合成消除句间停顿；`SseSentenceSplitter` 首句刷新阈值收紧至 `i >= 4`。
+  - **更快 Soft VAD 句尾判定**：[SoftVadWatcher.java](../devcfg/src/main/java/com/r1/devcfg/SoftVadWatcher.java) 轮询 `40ms` → `20ms`；[VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) `stopAsrSafe` 兜底等待 `350ms` → `180ms`；默认与实机 `asrBackSilMs` 可下调至 `550ms`（最低 `400ms`）。
+  - **灯光优先级调整**：[LightAgent.java](../echohub/src/main/java/com/r1/hub/ops/LightAgent.java) 确立 `demo > 播放中的音乐氛围灯 > 夜灯 > 待机常亮氛围灯` 优先级，并保留待机态解耦。
+  - **最近对话记录二级页与音乐卡片**：新增 [DialogLog.java](../devcfg/src/main/java/com/r1/devcfg/DialogLog.java)（30 轮环形缓冲，记录 ASR/TTS 引擎、流式标记、延迟、LLM 模型耗时与播放曲目），[DevCfgServer.java](../devcfg/src/main/java/com/r1/devcfg/DevCfgServer.java) 暴露 `dialogList`/`dialogClear`；WebUI 屏幕页改为入口卡片打开二级页并支持歌曲卡片一键插队播放（[app.js](../echohub/src/main/assets/webui/app.js)、[app.css](../echohub/src/main/assets/webui/app.css)）。
+  - **网关流式事件补齐**：[app.py](../docker/r1-gateway/gateway/app.py) 在 `/nlu_stream` 的 SSE `tts` 事件补齐 `"engine": primary_tts`。
 
 - **纯夜灯/氛围灯彻底解耦、大模型控灯续期、实时 FFT 音乐律动与 MOSS 分句突破 16s（`v1.3.80` / `v43`）**：
   - **纯夜灯语音开启竞态修复**：[VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 在 `lightLamp(light, true)` 正确置位 `factoryLoadingLightOn` 并于关闭 `LIGHT_ID_LOADING(203)` 后等待 `280ms`；[LightAgent.java](../echohub/src/main/java/com/r1/hub/ops/LightAgent.java) 先同步 `device` 再写灯色，并增加 `{400, 1200, 2400, 3800}ms` 静默补写（覆盖 `203` 在 `lights_effects.conf` 中的 `3300ms` 内核渐灭窗口）。

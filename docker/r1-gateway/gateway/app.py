@@ -1146,7 +1146,7 @@ async def nlu_stream(text: str, request: Request):
                     "q": pipe_q, "task": None, "ts": time.monotonic(),
                     "media_type": pipe_mtype, "engine": primary_tts,
                 }
-                yield await ev("tts", {"id": pipe_id})
+                yield await ev("tts", {"id": pipe_id, "engine": primary_tts})
 
             pipe_voice = primary_voice_for_tts(primary_tts, cfg)
             sent_q: Optional[asyncio.Queue] = None
