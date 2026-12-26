@@ -1715,6 +1715,9 @@ final class VoiceGateway {
         Thread fallbackConsumer = null;
         boolean startedOutput = false;
         StringBuilder fullReply = new StringBuilder();
+        final long nluStartAt = monotonicMs();
+        final java.util.concurrent.atomic.AtomicLong firstSentAt = new java.util.concurrent.atomic.AtomicLong(0L);
+        final java.util.concurrent.atomic.AtomicLong ttsFirstReadyAt = new java.util.concurrent.atomic.AtomicLong(0L);
         try {
             String u = base + "/nlu_stream?text=" + URLEncoder.encode(text, "UTF-8");
             conn = (HttpURLConnection) new URL(u).openConnection();
@@ -1773,8 +1776,14 @@ final class VoiceGateway {
                                             long[] prepMs = new long[]{0L};
                                             boolean ok = playStreamUrl(streamUrl, gen, prepMs);
                                             if (ok) {
+                                                long readyAt = monotonicMs();
+                                                ttsFirstReadyAt.compareAndSet(0L, readyAt);
+                                                long sentAt = firstSentAt.get();
+                                                // 若是 LLM 流式回复，剥离大模型首句生成耗时，只记录首句出来后的 TTS 准备耗时
+                                                long effMs = sentAt > 0L
+                                                        ? Math.max(1L, readyAt - sentAt)
+                                                        : (prepMs[0] > 0L ? prepMs[0] : Math.max(1L, readyAt - ttsReqAt));
                                                 String engTag = pipeEngine.isEmpty() ? "gw" : ("gw:" + pipeEngine);
-                                                long effMs = prepMs[0] > 0L ? prepMs[0] : Math.max(1L, monotonicMs() - ttsReqAt);
                                                 DialogLog.recordTts(engTag, true, effMs, 0, fullReply.toString());
                                             }
                                             streamPlayOk.set(ok);
@@ -1790,7 +1799,10 @@ final class VoiceGateway {
                                     anySentence = true;
                                     startedOutput = true;
                                     fullReply.append(s);
-                                    DialogLog.setRoute("GW_AI", "", 0L);
+                                    long nowS = monotonicMs();
+                                    long llmFirstMs = firstSentAt.compareAndSet(0L, nowS)
+                                            ? Math.max(1L, nowS - nluStartAt) : 0L;
+                                    DialogLog.setRoute("GW_AI", "", llmFirstMs);
                                     DialogLog.appendReplyText(s);
                                     if (!hasPipeTts) {
                                         if (fallbackConsumer == null) {

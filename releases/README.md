@@ -7,11 +7,17 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v82.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.82`（`hubCode=82`） | `7,421,559 B` | `998d02ed674f6aff4b6be4a81f5c4c99` |
-| `Unisound_MOD_v45.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v45` | `31,559,951 B` | `cffb134369beffb3fce849023470371a` |
+| `EchoService_MOD_v83.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.83`（`hubCode=83`） | `7,421,559 B` | `e7adc0315cc9dcb6b7f322ac63c61b3a` |
+| `Unisound_MOD_v46.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v46` | `31,560,811 B` | `deeaa77fc466b42e37f241a80b805efe` |
 | `R1Console_1.5.12.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.12`（`appCode=12`） | `642,838 B` | `ef91cd5ca51c2ac124a7926373131ba5` |
 
-## 更新内容摘要（截至 `v1.3.82` / `v45` / `v1.5.12`）
+## 更新内容摘要（截至 `v1.3.83` / `v46` / `v1.5.12`）
+
+- **真实延迟口径修正、`调高音量` NLU 规则与超时错误可读化（`v1.3.83` / `v46`）**：
+  - **ASR 停说后真实耗时 `after_stop_ms`**：[app.py](../docker/r1-gateway/gateway/app.py) 在 `WS /asr_stream` 记录收到 `stop` 时刻并返回 `after_stop_ms`（同时保留 `elapsed_ms`）；[GatewayAsrStreamClient.java](../devcfg/src/main/java/com/r1/devcfg/GatewayAsrStreamClient.java) 优先采用 `after_stop_ms`，消除此前把整段说话时间计入 `asrMs` 的虚高问题。
+  - **LLM / TTS 耗时拆分**：[VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 在 `GW_AI`（`/nlu_stream`）模式下于首个 `sentence` 到达时记录 `llmMs`，TTS 耗时改为从首句就绪后起算。
+  - **音量调节 NLU 规则补齐**：[nlu_engine.py](../docker/r1-gateway/gateway/nlu_engine.py) 与 [IntentRouter.java](../devcfg/src/main/java/com/r1/devcfg/IntentRouter.java) 双端 1:1 补齐 `调高音量 / 提高音量 / 音量调高 / 把音量调高 / 降低音量 / 声音高一点` 等句式，避免误走大模型。
+  - **探活错误不再空白**：[app.py](../docker/r1-gateway/gateway/app.py) 在 `/api/test/asr` 与 `/api/test/llm` 捕获异常消息为空时回退异常类名（如 `ReadTimeout`）。
 
 - **R1 资源占用优化与白名单冗余服务管理（`v1.3.82` / `v45`）**：
   - **后台轮询与线程栈回收**：[PlaybackWakeupSync.java](../devcfg/src/main/java/com/r1/devcfg/PlaybackWakeupSync.java) 改为 `2.5s`（播放）/ `5s`（待机）自适应轮询并缓存全部反射句柄与词表；[VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 将 6 个常驻工作线程改为 `allowCoreThreadTimeOut(true)` 守护线程池（空闲 `45–60s` 自动回收）。

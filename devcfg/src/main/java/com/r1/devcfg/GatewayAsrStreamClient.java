@@ -160,7 +160,8 @@ final class GatewayAsrStreamClient {
                                         finalText = obj.optString("text", "");
                                         finalEngine = obj.optString("engine", "");
                                         finalStatus = obj.optString("status", "");
-                                        finalElapsedMs = obj.optLong("elapsed_ms", 0L);
+                                        long afterStop = obj.optLong("after_stop_ms", -1L);
+                                        finalElapsedMs = afterStop >= 0L ? afterStop : obj.optLong("elapsed_ms", 0L);
                                         String e = obj.optString("error", "");
                                         if (!e.isEmpty()) errorMsg = e;
                                         break;

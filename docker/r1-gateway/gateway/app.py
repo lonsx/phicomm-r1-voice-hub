@@ -398,7 +398,8 @@ async def api_test_asr(request: Request):
         }
         return {"ok": True, "mode": "probe", "note": note_map[eng], "latency_ms": latency_ms}
     except Exception as e:
-        return JSONResponse({"ok": False, "error": str(e), "latency_ms": int((time.monotonic() - t0) * 1000)}, status_code=502)
+        err_msg = str(e).strip() or type(e).__name__
+        return JSONResponse({"ok": False, "error": err_msg, "latency_ms": int((time.monotonic() - t0) * 1000)}, status_code=502)
 
 
 def _tts_media_type(engine: str, cfg: Dict[str, Any]) -> str:
@@ -456,7 +457,8 @@ async def api_test_llm(request: Request):
         )
         return {"ok": True, "reply": reply, "latency_ms": int((time.monotonic() - t0) * 1000)}
     except Exception as e:
-        return JSONResponse({"ok": False, "error": str(e), "latency_ms": int((time.monotonic() - t0) * 1000)}, status_code=502)
+        err_msg = str(e).strip() or type(e).__name__
+        return JSONResponse({"ok": False, "error": err_msg, "latency_ms": int((time.monotonic() - t0) * 1000)}, status_code=502)
 
 
 @app.post("/api/test/nlu")
@@ -598,6 +600,7 @@ async def asr_stream(ws: WebSocket):
     """端到端实时流式 ASR：接收 16kHz/16bit/mono 裸 PCM 二进制帧，收到 {"event":"stop"} 后返回 final JSON。"""
     await ws.accept()
     t0 = time.monotonic()
+    t_stop: Optional[float] = None
     cfg = load_config()
     force_engine = ws.query_params.get("engine", "").strip().lower()
     pcm_queue: asyncio.Queue = asyncio.Queue()
@@ -608,7 +611,7 @@ async def asr_stream(ws: WebSocket):
     pipeline_task = asyncio.create_task(run_asr_stream_pipeline(pcm_queue, cfg, force_engine=force_engine))
 
     async def _pump_in() -> None:
-        nonlocal got_audio, total_bytes
+        nonlocal got_audio, total_bytes, t_stop
         try:
             while True:
                 msg = await ws.receive()
@@ -627,6 +630,7 @@ async def asr_stream(ws: WebSocket):
                         obj = json.loads(raw_text)
                         ev = str(obj.get("event") or "").strip().lower()
                         if ev in ("stop", "finish", "end", "eos"):
+                            t_stop = time.monotonic()
                             break
                     except Exception:
                         pass
@@ -635,6 +639,8 @@ async def asr_stream(ws: WebSocket):
         except Exception as e:
             log.info("asr_stream recv closed: %s", e)
         finally:
+            if t_stop is None:
+                t_stop = time.monotonic()
             pcm_queue.put_nowait(None)
 
     pump_task = asyncio.create_task(_pump_in())
@@ -650,14 +656,18 @@ async def asr_stream(ws: WebSocket):
             if not pump_task.done():
                 pump_task.cancel()
                 await asyncio.gather(pump_task, return_exceptions=True)
-        elapsed_ms = int((time.monotonic() - t0) * 1000)
+        now = time.monotonic()
+        elapsed_ms = int((now - t0) * 1000)
+        after_stop_ms = int((now - t_stop) * 1000) if t_stop is not None else elapsed_ms
+        if after_stop_ms < 0:
+            after_stop_ms = 0
         if not got_audio and status != "no_engine":
             status = "no_speech"
             text = ""
             eng = ""
         log.info(
-            "asr_stream done: status=%s engine=%s bytes=%d total=%dms text=%r",
-            status, eng, total_bytes, elapsed_ms, text[:32],
+            "asr_stream done: status=%s engine=%s bytes=%d after_stop=%dms total=%dms text=%r",
+            status, eng, total_bytes, after_stop_ms, elapsed_ms, text[:32],
         )
         try:
             await ws.send_text(json.dumps({
@@ -665,6 +675,7 @@ async def asr_stream(ws: WebSocket):
                 "text": text,
                 "engine": eng,
                 "status": status,
+                "after_stop_ms": after_stop_ms,
                 "elapsed_ms": elapsed_ms,
             }, ensure_ascii=False))
         except Exception:
