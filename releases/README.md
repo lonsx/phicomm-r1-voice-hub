@@ -7,13 +7,13 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v81.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.81`（`hubCode=81`） | `7,421,559 B` | `0ff8fef271f7d302d100b6b1b8ead045` |
-| `Unisound_MOD_v44.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v44` | `31,559,951 B` | `cffb134369beffb3fce849023470371a` |
+| `EchoService_MOD_v82.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.82`（`hubCode=82`） | `7,421,559 B` | `998d02ed674f6aff4b6be4a81f5c4c99` |
+| `Unisound_MOD_v45.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v45` | `31,559,951 B` | `cffb134369beffb3fce849023470371a` |
 | `R1Console_1.5.12.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.12`（`appCode=12`） | `642,838 B` | `ef91cd5ca51c2ac124a7926373131ba5` |
 
-## 更新内容摘要（截至 `v1.3.81` / `v44` / `v1.5.12`）
+## 更新内容摘要（截至 `v1.3.82` / `v45` / `v1.5.12`）
 
-- **R1 资源占用优化与白名单冗余服务管理（`v1.3.81` / `v44` 补充）**：
+- **R1 资源占用优化与白名单冗余服务管理（`v1.3.82` / `v45`）**：
   - **后台轮询与线程栈回收**：[PlaybackWakeupSync.java](../devcfg/src/main/java/com/r1/devcfg/PlaybackWakeupSync.java) 改为 `2.5s`（播放）/ `5s`（待机）自适应轮询并缓存全部反射句柄与词表；[VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 将 6 个常驻工作线程改为 `allowCoreThreadTimeOut(true)` 守护线程池（空闲 `45–60s` 自动回收）。
   - **灯效调度器合并与热路径缓存**：[LightAgent.java](../echohub/src/main/java/com/r1/hub/ops/LightAgent.java) 将 4 处 `new Timer(...)` 及 `hub-light-sync` 合并为单线程 `ScheduledExecutorService`（`hub-light-sched`），监测线程放宽为 `500ms/800ms`，律动热路径缓存 `rgbToHsv` 并将 `Volume.get()` 节流至每 10 帧一次。
   - **原厂冗余服务管理（可逆白名单）**：[SysAgent.java](../echohub/src/main/java/com/r1/hub/ops/SysAgent.java) 新增纯反射 `sys.bloat.list` / `sys.bloat.set`（严格限制 `otaservice`、`bugreport`、`airskill`、`productiontest` 4 个包），WebUI「设备维护」页新增开关与一键禁用/恢复卡片（[app.js](../echohub/src/main/assets/webui/app.js)），并正确区分 Android 5.1 `PERSISTENT` 空壳常驻态（实测重启后总独占 PSS 由 `23.1 MB` 降至 `8.1 MB`，省约 `15 MB`）。
