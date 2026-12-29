@@ -60,8 +60,8 @@ public final class HubServer implements WsSession.OpDispatcher {
         String bindHost = System.getProperty("r1.bind.host", "").trim();
         InetAddress bindAddr = bindHost.isEmpty() ? null : InetAddress.getByName(bindHost);
         server = new ServerSocket(port, 64, bindAddr);
-        rpcPool = new java.util.concurrent.ThreadPoolExecutor(
-                2, 4, 60L, java.util.concurrent.TimeUnit.SECONDS,
+        java.util.concurrent.ThreadPoolExecutor exec = new java.util.concurrent.ThreadPoolExecutor(
+                6, 6, 45L, java.util.concurrent.TimeUnit.SECONDS,
                 new java.util.concurrent.LinkedBlockingQueue<Runnable>(64),
                 new java.util.concurrent.ThreadFactory() {
                     private final AtomicInteger n = new AtomicInteger(0);
@@ -72,6 +72,8 @@ public final class HubServer implements WsSession.OpDispatcher {
                         return t;
                     }
                 });
+        exec.allowCoreThreadTimeOut(true);
+        rpcPool = exec;
         // 关掉 Nagle：播放控制是小包，延迟比吞吐重要
         running = true;
         L.i("Hub 监听 " + (bindAddr == null ? "0.0.0.0" : bindHost) + ":" + port

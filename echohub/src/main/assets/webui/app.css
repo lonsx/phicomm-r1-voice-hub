@@ -707,6 +707,14 @@ body { overflow-x: hidden; }
   -webkit-box-align: center; align-items: center;
   -webkit-box-pack: center; justify-content: center;
 }
+.dlgMask {
+  position: fixed; left: 0; top: 0; right: 0; bottom: 0;
+  background: rgba(0,0,0,.62); z-index: 95;
+  display: none;
+  -webkit-box-align: center; align-items: center;
+  -webkit-box-pack: center; justify-content: center;
+}
+.dlgMask.open { display: -webkit-box; display: flex; }
 .qrBox {
   background: #262B34; border-radius: 12px; padding: 18px 18px 14px;
   width: 268px; max-width: 86%; text-align: center;
@@ -773,9 +781,12 @@ body { overflow-x: hidden; }
 .sheetMask {
   position: fixed; left: 0; top: 0; right: 0; bottom: 0;
   background: rgba(0,0,0,.58); z-index: 85;
-  display: -webkit-box; display: flex;
+  display: none;
   -webkit-box-orient: vertical; flex-direction: column;
   -webkit-box-pack: end; justify-content: flex-end;
+}
+.sheetMask.open {
+  display: -webkit-box; display: flex;
 }
 .sheet {
   width: 100%; max-width: 480px; margin: 0 auto;

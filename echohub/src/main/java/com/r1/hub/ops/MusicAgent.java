@@ -723,6 +723,16 @@ public final class MusicAgent {
             } catch (Throwable t) {
                 L.w("searchGoMusic 失败: " + t.getMessage());
             }
+            if ("netease".equals(src) && out.length() == 0) {
+                try {
+                    JSONArray ne = searchNetease(query, limit);
+                    for (int i = 0; i < ne.length() && out.length() < limit; i++) {
+                        out.put(ne.opt(i));
+                    }
+                } catch (Throwable t) {
+                    L.w("netease 直搜兜底失败: " + t.getMessage());
+                }
+            }
             if (("all".equals(src) || src.length() == 0)
                     && ConfigAgent.getBool("music.local.enabled")
                     && ConfigAgent.getStr("music.local.url").length() > 0

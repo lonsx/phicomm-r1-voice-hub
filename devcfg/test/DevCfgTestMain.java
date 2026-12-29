@@ -411,6 +411,16 @@ public final class DevCfgTestMain {
 
         IntentRouter.Decision bookD = IntentRouter.decideAt("我想听鬼吹灯有声书", false, fixedNow);
         eq("有声书 → BOOK", "BOOK", bookD.route.name());
+        eq("播放晚安妈妈睡前故事 → BOOK", "BOOK",
+                IntentRouter.decideAt("播放晚安，妈妈睡前故事。", false, fixedNow).route.name());
+        eq("帮我放个童话故事 → BOOK", "BOOK",
+                IntentRouter.decideAt("帮我放个童话故事", false, fixedNow).route.name());
+        eq("讲个故事不走有声书 → FALLBACK", "FALLBACK",
+                IntentRouter.decideAt("讲个故事", false, fixedNow).route.name());
+        eq("我想听你讲故事不走有声书 → FALLBACK", "FALLBACK",
+                IntentRouter.decideAt("我想听你讲故事", false, fixedNow).route.name());
+        eq("播放故事里的事不误判有声书", Boolean.TRUE,
+                Boolean.valueOf(IntentRouter.decideAt("播放故事里的事", false, fixedNow).route != IntentRouter.Route.BOOK));
 
         IntentRouter.Decision ringLight = IntentRouter.decideAt("把氛围灯换成彩虹灯", true, fixedNow);
         eq("音箱氛围灯 → LIGHT/rainbow", "LIGHT:rainbow",

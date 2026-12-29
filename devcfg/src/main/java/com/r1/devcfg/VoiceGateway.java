@@ -2304,7 +2304,9 @@ final class VoiceGateway {
 
     /** 在线喜马拉雅语音直连：通过 EchoHub book.search -> book.play */
     private static boolean tryPlayOnlineBook(String text) {
-        String q = text.replaceAll("^(我想听|请播|播放|放|听|来一本|来一集|有声书|喜马拉雅|的|小说)+", "").trim();
+        String q = text == null ? "" : text.trim();
+        q = q.replaceAll("^(请|帮我|给我|我想听|想听|请播|播放|播一下|播|放一下|放|听一下|听|来一本|来一集|来一个|来一段|来个|查一下|搜一下|找一下|查|搜|找|有声书|喜马拉雅|的|小说)+", "").trim();
+        q = q.replaceAll("[。！？!?，,；;]+$", "").trim();
         if (q.isEmpty()) q = text;
         try {
             JSONObject args = new JSONObject();

@@ -834,6 +834,64 @@ class GatewayCoreTest(unittest.TestCase):
         ):
             self.assertIn(marker, html)
 
+    def test_ai_chat_stream_strips_cmd_with_comma_and_captures(self):
+        app_mod = importlib.import_module("app")
+
+        class _FakeResp:
+            status_code = 200
+            def __init__(self, lines):
+                self._it = iter(lines)
+            async def __aenter__(self):
+                return self
+            async def __aexit__(self, *a):
+                return False
+            async def aiter_lines(self):
+                for ln in self._it:
+                    yield ln
+
+        class _FakeClient:
+            def __init__(self, lines):
+                self._lines = lines
+            def stream(self, *a, **kw):
+                return _FakeResp(self._lines)
+
+        chunks = [
+            "[CMD:book|晚安，",
+            "妈妈睡前故事]",
+            "好的，开始播放《晚安，妈妈睡前故事》。",
+        ]
+        sse_lines = [
+            "data: " + json.dumps({"choices": [{"delta": {"content": c}}]}, ensure_ascii=False)
+            for c in chunks
+        ] + ["data: [DONE]"]
+
+        cfg = {
+            "ai_base_url": "https://api.example.com/v1",
+            "ai_api_key": "sk-test",
+            "ai_model": "gpt-test",
+            "ai_prompt": "test",
+            "chat_rounds": 2,
+            "ai_temperature": 0.7,
+            "ai_max_tokens": 128,
+            "ai_backup_enabled": False,
+        }
+
+        async def _run():
+            cmd_out = []
+            sents = []
+            with mock.patch.object(app_mod, "get_http_client", return_value=_FakeClient(sse_lines)):
+                async for s in app_mod._ai_chat_stream("播放晚安，妈妈睡前故事。", "test-cmd-comma", cfg, cmd_out=cmd_out):
+                    sents.append(s)
+            return sents, cmd_out
+
+        sents, cmd_out = asyncio.run(_run())
+        self.assertEqual([], sents)
+        self.assertEqual(1, len(cmd_out))
+        self.assertEqual("BOOK", cmd_out[0]["route"])
+        self.assertEqual("晚安，妈妈睡前故事", cmd_out[0]["query"])
+        self.assertEqual("好的，开始播放《晚安，妈妈睡前故事》。", cmd_out[0]["text"])
+        self.assertNotIn("]", cmd_out[0]["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

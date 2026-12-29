@@ -1054,7 +1054,8 @@ def _trim_hist(hist: List[Dict[str, str]], rounds: int) -> None:
         del hist[1:len(hist) - keep]
 
 
-async def _ai_chat_stream(text: str, conv_id: str, cfg: Dict[str, Any]):
+async def _ai_chat_stream(text: str, conv_id: str, cfg: Dict[str, Any],
+                          cmd_out: Optional[List[Dict[str, Any]]] = None):
     hist = _ai_hist(conv_id, cfg.get("ai_prompt") or "")
     rounds = int(cfg.get("chat_rounds", 5))
     msgs = list(hist if len(hist) <= 2 else hist[:1] + hist[-(rounds * 2):])
@@ -1091,6 +1092,7 @@ async def _ai_chat_stream(text: str, conv_id: str, cfg: Dict[str, Any]):
                     buf = ""
                     first_out = False
                     cmd_gate_open = False
+                    cmd_capturing = False
                     async for line in resp.aiter_lines():
                         if not line.startswith("data:"):
                             continue
@@ -1105,12 +1107,25 @@ async def _ai_chat_stream(text: str, conv_id: str, cfg: Dict[str, Any]):
                         if not delta:
                             continue
                         buf += delta
+                        if cmd_capturing:
+                            continue
                         if not first_out and not cmd_gate_open:
                             ls = buf.lstrip()
                             if ls.startswith("["):
                                 end_b = ls.find("]")
                                 if end_b >= 0:
                                     cmd_gate_open = True
+                                    # 在断句前完整解析并剥离前导 [CMD:...] 标签，防止内部逗号切开泄漏到 TTS
+                                    parsed_cmd = parse_llm_command(ls, text)
+                                    m_cmd = re.match(r"^\s*\[CMD:[^\]]*\]\s*", ls)
+                                    if m_cmd:
+                                        buf = ls[m_cmd.end():]
+                                        if parsed_cmd.get("command") and cmd_out is not None:
+                                            cmd_obj = dict(parsed_cmd["command"])
+                                            cmd_obj["source"] = "ai"
+                                            cmd_out.append(cmd_obj)
+                                            cmd_capturing = True
+                                            continue
                                 elif len(ls) < 96:
                                     continue
                                 else:
@@ -1126,8 +1141,16 @@ async def _ai_chat_stream(text: str, conv_id: str, cfg: Dict[str, Any]):
                                 first_out = True
                                 produced.append(s)
                                 yield s
+                    if cmd_capturing and cmd_out:
+                        clean_rest = re.sub(r"[*#`>\[\]]+", "", buf).strip()
+                        if clean_rest:
+                            cmd_out[-1]["text"] = clean_rest
+                        hist.append({"role": "user", "content": text})
+                        hist.append({"role": "assistant", "content": clean_rest or cmd_out[-1].get("text", "")})
+                        _trim_hist(hist, rounds)
+                        return
                     tail = re.sub(r"[*#`>]+", "", buf).strip()
-                    if tail and "[CMD:" not in tail:
+                    if tail and not tail.lstrip().startswith("[CMD:") and "[CMD:" not in tail:
                         produced.append(tail)
                         yield tail
             if produced:
@@ -1237,18 +1260,25 @@ async def nlu_stream(text: str, request: Request):
                     _TTS_STREAMS[pipe_id]["task"] = tts_task
 
             sentences = 0
+            cmd_out: List[Dict[str, Any]] = []
             try:
-                async for s in _ai_chat_stream(text, conv_id, cfg):
+                async for s in _ai_chat_stream(text, conv_id, cfg, cmd_out=cmd_out):
                     sentences += 1
                     yield await ev("sentence", {"text": s})
                     if sent_q is not None:
                         await sent_q.put(s)
             except Exception:
-                if sentences == 0:
+                if sentences == 0 and not cmd_out:
                     if tts_task is not None:
                         tts_task.cancel()
                     res = await _nlu_process(text, cfg, conv_id=conv_id, has_ha=has_ha, has_weather=has_weather)
                     yield await ev("result", res)
+                elif cmd_out:
+                    if tts_task is not None:
+                        tts_task.cancel()
+                    cmd_obj = cmd_out[0]
+                    cmd_obj["conversation_id"] = conv_id
+                    yield await ev("result", cmd_obj)
                 else:
                     yield await ev("done", {"source": "ai", "conversation_id": conv_id, "partial": True})
                 return
@@ -1259,6 +1289,18 @@ async def nlu_stream(text: str, request: Request):
                     except Exception:
                         if tts_task is not None:
                             tts_task.cancel()
+            if cmd_out and sentences == 0:
+                if tts_task is not None:
+                    tts_task.cancel()
+                if pipe_q is not None:
+                    try:
+                        pipe_q.put_nowait(None)
+                    except Exception:
+                        pass
+                cmd_obj = cmd_out[0]
+                cmd_obj["conversation_id"] = conv_id
+                yield await ev("result", cmd_obj)
+                return
             if sentences:
                 yield await ev("done", {"source": "ai", "conversation_id": conv_id})
                 return

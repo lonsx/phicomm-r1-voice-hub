@@ -171,7 +171,11 @@ final class IntentRouter {
                     + "原理|区别|含义|解释|介绍|科普|是不是|能不能|可不可以|有没有|有哪些|有什么|谁是|是谁|哪个|多少|多大|多高|多长|多远|"
                     + "吗$|呢$|么$");
     private static final Pattern P_BOOK_CMD = Pattern.compile(
-            "^听书.*|^(?:请|帮我|给我)?(?:我想听|想听|播放|播|放|听|来一本|来一集|查|搜|找).*(?:有声书|喜马拉雅)");
+            "^听书.*"
+                    + "|^(?:请|帮我|给我)?(?:我想听|想听|播放|播一下|播|放一下|放|听一下|听|来一本|来一集|来一个|来一段|来个|查一下|搜一下|找一下|查|搜|找).*(?:有声书|喜马拉雅)"
+                    + "|^(?:请|帮我|给我)?(?:我想听|想听|播放|播一下|播|放一下|放|听一下|听|来一本|来一集|来一个|来一段|来个|查一下|搜一下|找一下|查|搜|找).{0,24}(?:故事|评书|相声)(?:吧|啊|呀|哦)?$");
+    private static final Pattern P_BOOK_CREATE_EXCLUDE = Pattern.compile(
+            "你讲|给我讲|帮我讲|讲个|讲一个|讲一段|编个|编一个|编一段|写个|写一个|写一段");
     private static final Pattern P_PROG_ADD = Pattern.compile(
             "(?:收藏|加入|添加到)(?:这本|这个|当前)?(?:有声书|书|节目)|加入我的节目|收藏本节目");
     private static final Pattern P_PROG_REMOVE = Pattern.compile(
@@ -365,7 +369,7 @@ final class IntentRouter {
                     return hubOp("book.play", a, "正在为你续播" + tail);
                 }
             }
-            if (P_BOOK_CMD.matcher(t).find()) {
+            if (P_BOOK_CMD.matcher(t).find() && !P_BOOK_CREATE_EXCLUDE.matcher(t).find()) {
                 return new Decision(Route.BOOK, "", rawText.trim(), "正在为你查找喜马拉雅有声书", null, false);
             }
 

@@ -52,6 +52,26 @@ class NluRuleTest(unittest.TestCase):
         self.assertEqual("三体", bk["args"]["q"])
         self.assertTrue(bk["args"]["resume"])
 
+        for q in (
+            "播放晚安，妈妈睡前故事。",
+            "播放晚安妈妈睡前故事",
+            "帮我放个童话故事",
+            "听睡前故事",
+            "来一集儿童故事",
+            "播放单田芳评书",
+            "给我放个郭德纲相声",
+        ):
+            with self.subTest(story=q):
+                r = nlu_engine.decide(q)
+                self.assertIsNotNone(r)
+                self.assertEqual("BOOK", r["route"])
+        # 创作类/讲故事及含“故事”的歌名不得误路由至有声书
+        for q in ("讲个故事", "给我讲个睡前故事", "我想听你讲故事", "睡前故事是什么"):
+            with self.subTest(non_book=q):
+                self.assertIsNone(nlu_engine.decide(q))
+        ms = nlu_engine.decide("播放故事里的事")
+        self.assertTrue(ms is None or ms["route"] != "BOOK")
+
         prg = nlu_engine.decide("收藏这本有声书")
         self.assertEqual("prog.add", prg["action"])
 

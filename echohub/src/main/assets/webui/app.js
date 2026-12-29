@@ -258,7 +258,16 @@
     if (cb) pending[id] = cb;
     var req = { id: id, op: op };
     if (args) req.args = args;
-    ws.send(JSON.stringify(req));
+    try {
+      ws.send(JSON.stringify(req));
+    } catch (e) {
+      if (cb) {
+        delete pending[id];
+        try { cb(false, null, 'E_OFFLINE'); } catch (ignore) { }
+      }
+      scheduleReconnect('连接中断，重连中…');
+      return null;
+    }
     return id;
   }
 
@@ -278,7 +287,8 @@
     if (m.id && pending[m.id]) {
       var cb = pending[m.id];
       delete pending[m.id];
-      try { cb(!!m.ok, m.data, m.err || m.msg || '', m.msg || ''); } catch (e) { }
+      try { cb(!!m.ok, m.data, m.err || m.msg || '', m.msg || ''); }
+      catch (e) { try { if (window.console && console.error) console.error('WS cb error:', e); } catch (ignore) { } }
       return;
     }
     if (m.event) dispatchEvent(m.event, m.data);
@@ -766,9 +776,16 @@
             sub.id = 'tileSleepSub';
             btn.appendChild(sub);
           }
-          btn.onclick = function () {
+          btn.onclick = function (e) {
+            if (e && e.preventDefault) e.preventDefault();
+            if (e && e.stopPropagation) e.stopPropagation();
             closeMoreSheet();
-            it.fn();
+            try {
+              it.fn();
+            } catch (err) {
+              toast('打开失败：' + (err && err.message ? err.message : '未知错误'));
+              try { if (window.console && console.error) console.error('More tile error:', it.id, err); } catch (ignore) { }
+            }
           };
           grid.appendChild(btn);
         })(MORE_TILES[i]);
@@ -776,30 +793,43 @@
     }
     var mask = $('moreMask');
     if (mask) {
-      mask.onclick = function (e) { if (e.target === mask) closeMoreSheet(); };
+      mask.onclick = function (e) { if (e && e.target === mask) closeMoreSheet(); };
     }
     var closeBtn = $('btnMoreClose');
     if (closeBtn) {
-      closeBtn.onclick = closeMoreSheet;
+      closeBtn.onclick = function (e) {
+        if (e && e.stopPropagation) e.stopPropagation();
+        closeMoreSheet();
+      };
     }
     var dlgMask = $('dlgMask');
     if (dlgMask) {
-      dlgMask.onclick = function (e) { if (e.target === dlgMask) closeDlg(); };
+      dlgMask.onclick = function (e) { if (e && e.target === dlgMask) closeDlg(); };
     }
   }
 
   function openMoreSheet() {
-    refreshSleepBadge();
+    closeDlg();
     var m = $('moreMask');
-    if (m) m.style.display = '-webkit-box';
+    if (m) {
+      m.style.display = '';
+      m.className = 'sheetMask open';
+    }
+    if (ws && ws.readyState === 1) {
+      refreshSleepBadge();
+    }
   }
 
   function closeMoreSheet() {
     var m = $('moreMask');
-    if (m) m.style.display = 'none';
+    if (m) {
+      m.className = 'sheetMask';
+      m.style.display = 'none';
+    }
   }
 
   function openDlg(title, builder) {
+    closeMoreSheet();
     var mask = $('dlgMask');
     var box = $('dlgBox');
     if (!mask || !box) return;
@@ -808,16 +838,23 @@
     hd.appendChild(el('span', 'dlgTitle', title));
     var cb = el('button', 'sheetClose', '✕');
     cb.type = 'button';
-    cb.onclick = closeDlg;
+    cb.onclick = function (e) {
+      if (e && e.stopPropagation) e.stopPropagation();
+      closeDlg();
+    };
     hd.appendChild(cb);
     box.appendChild(hd);
     builder(box);
-    mask.style.display = '-webkit-box';
+    mask.style.display = '';
+    mask.className = 'dlgMask open';
   }
 
   function closeDlg() {
     var mask = $('dlgMask');
-    if (mask) mask.style.display = 'none';
+    if (mask) {
+      mask.className = 'dlgMask';
+      mask.style.display = 'none';
+    }
   }
 
   // ---- 1. 点播音乐 ----
@@ -868,6 +905,8 @@
   var searchState = { src: 'all', kw: '', list: [], books: [], fmCatId: 0, fmCats: [], fmList: [] };
 
   function openMusicSearch() {
+    closeMoreSheet();
+    closeDlg();
     var box = $('subBody');
     $('subTitle').textContent = '音乐搜索';
     box.innerHTML = '';
@@ -1416,6 +1455,8 @@
   var plSource = 'netease';
 
   function openPlaylistsPage() {
+    closeMoreSheet();
+    closeDlg();
     var box = $('subBody');
     $('subTitle').textContent = '我的歌单';
     box.innerHTML = '';
@@ -1562,6 +1603,8 @@
   var hotState = { src: 'netease', board: 'hot' };
 
   function openHotCharts() {
+    closeMoreSheet();
+    closeDlg();
     var box = $('subBody');
     $('subTitle').textContent = '热榜推荐';
     box.innerHTML = '';
@@ -1790,8 +1833,14 @@
   function openQuickLight() {
     openDlg('音乐氛围灯控制', function (box) {
       var wrap = el('div');
+      wrap.appendChild(el('div', 'empty', '正在读取氛围灯状态…'));
       box.appendChild(wrap);
-      send('light.state', {}, function (ok, st) {
+      send('light.state', {}, function (ok, st, err) {
+        wrap.innerHTML = '';
+        if (!ok) {
+          wrap.appendChild(el('div', 'empty', '读取氛围灯失败：' + errText(err, 'light.state')));
+          return;
+        }
         var on = !!(st && st.powered);
         var musicOnly = !(st && st.musicOnly === false);
         var musicPlaying = !!(st && st.musicPlaying);
@@ -1973,6 +2022,8 @@
   }
 
   function showFavorites() {
+    closeMoreSheet();
+    closeDlg();
     var box = $('subBody');
     $('subTitle').textContent = '收藏歌单';
     box.innerHTML = '';
@@ -3028,6 +3079,8 @@
   };
 
   function openSub(id) {
+    closeMoreSheet();
+    closeDlg();
     var p = subPages[id];
     if (!p) return;
     $('subTitle').textContent = p.title;

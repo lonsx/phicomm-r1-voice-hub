@@ -7,11 +7,17 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v84.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.84`（`hubCode=84`） | `7,424,203 B` | `dae5af2b3d3c9ea93e17a748e007d467` |
-| `Unisound_MOD_v47.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v47` | `31,568,999 B` | `23891b540e22204bb5e2127c9d76f02d` |
+| `EchoService_MOD_v85.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.85`（`hubCode=85`） | `7,429,175 B` | `65e6092c245bcddf5b54bdd95dc67333` |
+| `Unisound_MOD_v48.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v48` | `31,569,711 B` | `4a1c4696bb3e2f711d18c7f2d36bb62a` |
 | `R1Console_1.5.12.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.12`（`appCode=12`） | `642,838 B` | `ef91cd5ca51c2ac124a7926373131ba5` |
 
-## 更新内容摘要（截至 `v1.3.84` / `v47` / `v1.5.12`）
+## 更新内容摘要（截至 `v1.3.85` / `v48` / `v1.5.12`）
+
+- **故事/评书/相声有声书 NLU 规则、流式 `[CMD:...]` 泄漏修复与「更多功能」菜单可靠性优化（`v1.3.85` / `v48`）**：
+  - **故事/评书/相声默认走喜马拉雅有声书**：[nlu_engine.py](../docker/r1-gateway/gateway/nlu_engine.py) 与 [IntentRouter.java](../devcfg/src/main/java/com/r1/devcfg/IntentRouter.java) 双端 1:1 扩充 `P_BOOK_CMD` 覆盖 `故事 / 评书 / 相声` 播放意图，并排除 `讲个故事 / 编个故事` 等创作类及疑问句；[VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 的 `tryPlayOnlineBook()` 同步清理前导动词与句末标点。
+  - **修复网关流式 `[CMD:...]` 逗号截断泄漏**：[app.py](../docker/r1-gateway/gateway/app.py) 在断句前完整解析并剥离前导 `[CMD:...]` 标签，防止标签内逗号导致半截标签读给 TTS，并将有效指令通过 `result` 事件回流执行；[test_nlu.py](../docker/r1-gateway/gateway/test_nlu.py) 与 [test_gateway.py](../docker/r1-gateway/gateway/test_gateway.py) 补充回归用例（23/23 通过）。
+  - **音乐「更多功能」菜单防无响应修复**：[index.html](../echohub/src/main/assets/webui/index.html)、[app.css](../echohub/src/main/assets/webui/app.css)、[app.js](../echohub/src/main/assets/webui/app.js) 独立 `.dlgMask` 与 `.sheetMask.open` 类并互斥关闭、补齐异常捕获及加载态，`ws.send` 失败立即触发重连与 `pending` 清理。
+  - **Hub RPC 并发扩容与网易云直搜兜底**：[HubServer.java](../echohub/src/main/java/com/r1/hub/http/HubServer.java) `rpcPool` 改为 6 线程 + `allowCoreThreadTimeOut(true)`（空闲 45s 回收），防止慢搜索阻塞菜单/灯效请求；[MusicAgent.java](../echohub/src/main/java/com/r1/hub/ops/MusicAgent.java) 在聚合模式下网易云单源空结果时自动回退直连 `searchNetease()`。
 
 - **对话记录持久化、豆包原生扫码登录与三段真实延迟拆分（`v1.3.84` / `v47`）**：
   - **三段真实延迟拆分（修复 `ttsMs` 虚高为整段播报时长）**：[VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 为 `playStreamUrl()`、`playMp3Bytes()`、`tryPlayViaGatewayStream()` 增加 `onStart` 回调，改为在 `MediaPlayer.start()` 起播瞬间记录首声延迟，不再等待整段语音播完；同时拆分为 **ASR（拾音结束 → 识别出文字）**、**NLU/LLM（文本发出 → 决策/首句返回）**、**TTS 首声（首句文本发出 → 开始吐声）** 三段，WebUI [app.js](../echohub/src/main/assets/webui/app.js) 顶栏与徽标同步更新为 `首声总`、`NLU`/`LLM`、`首声` 及悬停说明。
