@@ -30,7 +30,14 @@ def _ensure_stubs_if_needed():
             elif mod == "httpx":
                 m.ConnectError = type("ConnectError", (Exception,), {})
                 m.ConnectTimeout = type("ConnectTimeout", (Exception,), {})
-                m.AsyncClient = object
+                class _DummyAsyncClient:
+                    def __init__(self, *a, **kw):
+                        pass
+                    async def __aenter__(self):
+                        return self
+                    async def __aexit__(self, *a):
+                        return False
+                m.AsyncClient = _DummyAsyncClient
                 m.Timeout = lambda *a, **kw: None
             elif mod == "websockets":
                 async def _dummy_ws(*a, **kw):
