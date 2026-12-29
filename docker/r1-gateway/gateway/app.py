@@ -38,6 +38,7 @@ from config_store import (
 from doubao_ext import build_extension_zip
 from doubao_free import (
     apply_pending_web_cookie,
+    cancel_web_qr_login,
     clear_pending_web_cookie,
     clear_web_session,
     close_doubao_http_client,
@@ -48,7 +49,9 @@ from doubao_free import (
     ime_creds_status,
     import_web_session,
     load_web_session,
+    poll_web_qr_login,
     stage_pending_web_cookie,
+    start_web_qr_login,
     web_session_status,
 )
 from nlu_engine import decide as nlu_decide, is_meta_question, parse_llm_command
@@ -495,6 +498,34 @@ async def api_doubao_ime_reset():
 @app.get("/api/doubao_web/status")
 async def api_doubao_web_status():
     return {"ok": True, **web_session_status()}
+
+
+@app.post("/api/doubao_web/qr/start")
+async def api_doubao_web_qr_start():
+    try:
+        res = await start_web_qr_login()
+        return {"ok": True, **res}
+    except Exception as e:
+        err_msg = str(e).strip() or type(e).__name__
+        return JSONResponse({"ok": False, "error": err_msg}, status_code=502)
+
+
+@app.get("/api/doubao_web/qr/poll")
+async def api_doubao_web_qr_poll(flow_id: str = ""):
+    if not (flow_id or "").strip():
+        return JSONResponse({"ok": False, "error": "缺少 flow_id"}, status_code=400)
+    try:
+        res = await poll_web_qr_login(flow_id)
+        return {"ok": True, **res}
+    except Exception as e:
+        err_msg = str(e).strip() or type(e).__name__
+        return JSONResponse({"ok": False, "error": err_msg}, status_code=502)
+
+
+@app.delete("/api/doubao_web/qr")
+async def api_doubao_web_qr_cancel(flow_id: str = ""):
+    cancel_web_qr_login(flow_id)
+    return {"ok": True}
 
 
 @app.get("/api/doubao_web/extension.zip")

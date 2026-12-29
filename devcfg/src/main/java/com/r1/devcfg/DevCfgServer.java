@@ -340,13 +340,13 @@ final class DevCfgServer {
             return;
         }
         if ("dialogList".equals(act)) {
-            int limit = r.optInt("limit", 20);
+            int limit = r.optInt("limit", 50);
             HttpResp.json(out, 200, J.ok("", DialogLog.listJson(limit)).toString(), false);
             return;
         }
         if ("dialogClear".equals(act)) {
             DialogLog.clearAll();
-            HttpResp.json(out, 200, J.ok("", DialogLog.listJson(20)).toString(), false);
+            HttpResp.json(out, 200, J.ok("", DialogLog.listJson(50)).toString(), false);
             return;
         }
         if ("route".equals(act)) {

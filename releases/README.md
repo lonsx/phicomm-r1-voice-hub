@@ -7,11 +7,16 @@
 
 | 文件名 | 目标设备/进程 | 版本 | 大小 | MD5 |
 | :--- | :--- | :--- | :--- | :--- |
-| `EchoService_MOD_v83.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.83`（`hubCode=83`） | `7,421,559 B` | `e7adc0315cc9dcb6b7f322ac63c61b3a` |
-| `Unisound_MOD_v46.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v46` | `31,560,811 B` | `deeaa77fc466b42e37f241a80b805efe` |
+| `EchoService_MOD_v84.apk` | 斐讯 R1（`com.phicomm.speaker.player`） | `v1.3.84`（`hubCode=84`） | `7,424,203 B` | `dae5af2b3d3c9ea93e17a748e007d467` |
+| `Unisound_MOD_v47.apk` | 斐讯 R1（`com.phicomm.speaker.device`） | `v47` | `31,568,999 B` | `23891b540e22204bb5e2127c9d76f02d` |
 | `R1Console_1.5.12.apk` | Android 手机 / WSA（`com.r1.app`） | `v1.5.12`（`appCode=12`） | `642,838 B` | `ef91cd5ca51c2ac124a7926373131ba5` |
 
-## 更新内容摘要（截至 `v1.3.83` / `v46` / `v1.5.12`）
+## 更新内容摘要（截至 `v1.3.84` / `v47` / `v1.5.12`）
+
+- **对话记录持久化、豆包原生扫码登录与三段真实延迟拆分（`v1.3.84` / `v47`）**：
+  - **三段真实延迟拆分（修复 `ttsMs` 虚高为整段播报时长）**：[VoiceGateway.java](../devcfg/src/main/java/com/r1/devcfg/VoiceGateway.java) 为 `playStreamUrl()`、`playMp3Bytes()`、`tryPlayViaGatewayStream()` 增加 `onStart` 回调，改为在 `MediaPlayer.start()` 起播瞬间记录首声延迟，不再等待整段语音播完；同时拆分为 **ASR（拾音结束 → 识别出文字）**、**NLU/LLM（文本发出 → 决策/首句返回）**、**TTS 首声（首句文本发出 → 开始吐声）** 三段，WebUI [app.js](../echohub/src/main/assets/webui/app.js) 顶栏与徽标同步更新为 `首声总`、`NLU`/`LLM`、`首声` 及悬停说明。
+  - **对话记录持久化保存**：[DialogLog.java](../devcfg/src/main/java/com/r1/devcfg/DialogLog.java) 新增本地原子持久化（`dialog_history.json.tmp` → `rename`，`1.5s` 防抖异步写入），设定三重上限（最近 `100` 轮、`14` 天、`256 KB`），[DevCfgBootstrap.java](../devcfg/src/main/java/com/r1/devcfg/DevCfgBootstrap.java) 启动加载，[DevCfgServer.java](../devcfg/src/main/java/com/r1/devcfg/DevCfgServer.java) 默认返回 `50` 条，WebUI 请求 `100` 条。
+  - **豆包网页版原生 Passport 扫码登录**：[doubao_free.py](../docker/r1-gateway/gateway/doubao_free.py)、[app.py](../docker/r1-gateway/gateway/app.py)、[webui_html.py](../docker/r1-gateway/gateway/webui_html.py) 新增扫码登录接口（`POST /api/doubao_web/qr/start`、`GET /api/doubao_web/qr/poll`、`DELETE /api/doubao_web/qr`），在网关 WebUI 将登录优先级调整为 **扫码登录（首选） → 扩展同步（备选） → 手动导入（兜底）**，[test_gateway.py](../docker/r1-gateway/gateway/test_gateway.py) 覆盖新路由与流程测试。
 
 - **真实延迟口径修正、`调高音量` NLU 规则与超时错误可读化（`v1.3.83` / `v46`）**：
   - **ASR 停说后真实耗时 `after_stop_ms`**：[app.py](../docker/r1-gateway/gateway/app.py) 在 `WS /asr_stream` 记录收到 `stop` 时刻并返回 `after_stop_ms`（同时保留 `elapsed_ms`）；[GatewayAsrStreamClient.java](../devcfg/src/main/java/com/r1/devcfg/GatewayAsrStreamClient.java) 优先采用 `after_stop_ms`，消除此前把整段说话时间计入 `asrMs` 的虚高问题。

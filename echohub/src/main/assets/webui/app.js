@@ -2418,7 +2418,7 @@
     acts.appendChild(btnClr);
     hd.appendChild(acts);
     topCard.appendChild(hd);
-    topCard.appendChild(el('div', 'hint', '每 4 秒自动刷新（内存保留最近 30 轮）。延迟色阶：绿 <600ms · 橙 <1.5s · 红 ≥1.5s。'));
+    topCard.appendChild(el('div', 'hint', '每 4 秒自动刷新（持久化保留最近 100 轮 / 14 天 / 256 KB）。延迟色阶：绿 <600ms · 橙 <1.5s · 红 ≥1.5s。'));
     body.appendChild(topCard);
 
     var listBox = el('div', 'dlgList dlgListSub');
@@ -2435,8 +2435,8 @@
   }
 
   function refreshDialogCountOnly() {
-    send('dev.gateway.dialog', { action: 'dialogList', limit: 30 }, function (ok, d) {
-      if (ok && d && d.items) updateDialogEntryCount(d.items.length);
+    send('dev.gateway.dialog', { action: 'dialogList', limit: 100 }, function (ok, d) {
+      if (ok && d && d.items) updateDialogEntryCount(d.total != null ? d.total : d.items.length);
     });
   }
 
@@ -2541,7 +2541,8 @@
       var rName = fmtRouteName(it.route);
       if (rName) meta.appendChild(el('span', 'dlgRoute', rName));
       if (it.totalMs > 0) {
-        var tot = el('span', 'dlgTotal', '总 ' + fmtLatency(it.totalMs));
+        var tot = el('span', 'dlgTotal', (it.ttsMs > 0 ? '首声总 ' : '总 ') + fmtLatency(it.totalMs));
+        tot.title = '从拾音结束到音箱首声起播总耗时（不含整段播报时长）';
         meta.appendChild(tot);
       }
       card.appendChild(meta);
@@ -2559,19 +2560,33 @@
       }
       if (it.asrStream) uBadges.appendChild(el('span', 'dlgBadge stream', '流式'));
       if (it.asrMs > 0) {
-        uBadges.appendChild(el('span', latencyClass(it.asrMs), fmtLatency(it.asrMs)));
+        var aLat = el('span', latencyClass(it.asrMs), fmtLatency(it.asrMs));
+        aLat.title = '拾音结束到识别出文字耗时';
+        uBadges.appendChild(aLat);
       }
       if (uBadges.childNodes.length > 0) uBody.appendChild(uBadges);
       uRow.appendChild(uBody);
       card.appendChild(uRow);
 
-      // 音箱回复行（TTS）
+      // 音箱回复行（NLU/LLM + TTS 首声）
       var bRow = el('div', 'dlgRow dlgBot');
       bRow.appendChild(el('span', 'dlgRole b', 'R1'));
       var bBody = el('div', 'dlgBody');
       var rTxt = String(it.replyText || '').trim();
       bBody.appendChild(el('div', rTxt ? 'dlgText' : 'dlgText dim', rTxt || '（已执行操作，无文字播报）'));
       var bBadges = el('div', 'dlgBadges');
+      if (it.llmMs > 0) {
+        var rtUp = String(it.route || '').toUpperCase();
+        var isAiRt = (rtUp === 'AI' || rtUp === 'GW_AI' || rtUp === 'GW:AI' || !!it.llmModel);
+        var lmTxt = isAiRt
+          ? ((it.llmModel ? (it.llmModel + ' ') : 'LLM ') + fmtLatency(it.llmMs))
+          : ('NLU ' + fmtLatency(it.llmMs));
+        var lm = el('span', 'dlgBadge llm', lmTxt);
+        lm.title = isAiRt
+          ? 'ASR 文字发给大模型到返回首句文字耗时'
+          : 'ASR 文字发给 NLU 到返回决策或操作耗时';
+        bBadges.appendChild(lm);
+      }
       if (it.ttsEngine) {
         var te = el('span', 'dlgBadge eng', 'TTS ' + fmtEngineName(it.ttsEngine));
         te.title = String(it.ttsEngine);
@@ -2579,13 +2594,11 @@
       }
       if (it.ttsStream) bBadges.appendChild(el('span', 'dlgBadge stream', '流式'));
       if (it.ttsMs > 0) {
-        bBadges.appendChild(el('span', latencyClass(it.ttsMs), fmtLatency(it.ttsMs)));
+        var tLat = el('span', latencyClass(it.ttsMs), (it.ttsStream ? '首声 ' : '') + fmtLatency(it.ttsMs));
+        tLat.title = '首句文本发给 TTS 引擎到开始吐声耗时（不含整段播报时长）';
+        bBadges.appendChild(tLat);
       } else if (it.ttsEngine === 'local') {
         bBadges.appendChild(el('span', 'dlgBadge latFast', '离线'));
-      }
-      if (it.llmMs > 0) {
-        var lm = el('span', 'dlgBadge llm', (it.llmModel ? (it.llmModel + ' ') : 'LLM ') + fmtLatency(it.llmMs));
-        bBadges.appendChild(lm);
       }
       if (bBadges.childNodes.length > 0) bBody.appendChild(bBadges);
       bRow.appendChild(bBody);
@@ -2637,12 +2650,12 @@
     dialogLoading = true;
     var btn = $('btnDialogRefresh');
     if (manual && btn) btn.disabled = true;
-    send('dev.gateway.dialog', { action: 'dialogList', limit: 30 }, function (ok, d, err) {
+    send('dev.gateway.dialog', { action: 'dialogList', limit: 100 }, function (ok, d, err) {
       dialogLoading = false;
       if (manual && btn) btn.disabled = false;
       if (ok && d && d.items) {
         renderDialogList(d.items);
-        updateDialogEntryCount(d.items.length);
+        updateDialogEntryCount(d.total != null ? d.total : d.items.length);
       } else if (manual) {
         toast('刷新对话记录失败：' + errText(err, 'dialogList'));
       }

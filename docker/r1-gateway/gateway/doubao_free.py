@@ -15,7 +15,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import hashlib
+import hmac
 import inspect
 import io
 import json
@@ -28,6 +30,7 @@ import threading
 import time
 import uuid
 import wave
+from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -1667,6 +1670,608 @@ async def import_web_session(raw_input: str, device_id: str = "", web_id: str = 
         "cookie_count": len(saved.get("cookies") or {}),
         "updated_at": saved.get("updated_at") or 0,
     }
+
+
+# ==================== 豆包桌面端 Passport 原生扫码登录 (复刻 omc-doubaowork-oauth) ====================
+
+QR_CLI_AID = "1072024"
+QR_CLI_APP_KEY = "2094abfcccefaeaffd24c622475fba10"
+QR_CLI_VERSION = os.environ.get("DOUBAO_QR_CLIENT_VERSION", "2.38.4").strip() or "2.38.4"
+QR_ACCOUNTS_HOST = "https://accounts.doubao.com"
+QR_DEVICE_REGISTER_HOST = "https://api-normal.doubao.com"
+QR_DEVICE_REGISTER_PATH = "/service/2/desktop/device_register/"
+QR_TTWID_REGISTER_PATH = "/ttwid/register/"
+QR_GET_PATH = "/passport/web/get_qrcode/"
+QR_CHECK_PATH = "/passport/web/check_qrconnect/"
+QR_ACCOUNT_INFO_PATH = "/passport/account/info/v2/"
+QR_LAUNCH_PATH = "/alice/user/launch"
+QR_FLOW_TIMEOUT_S = 300
+QR_REFRESH_MARGIN_S = 5
+QR_DONE_GRACE_S = 30
+QR_CLI_UA = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    f"(KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36 DoubaoCli/{QR_CLI_VERSION}"
+)
+
+_QR_FLOWS: Dict[str, Dict[str, Any]] = {}
+
+
+def compute_passport_aid_sign(aid: str, path: str, app_key: str, now_ts: Optional[float] = None) -> Tuple[str, str]:
+    """复刻字节 Passport x-tt-passport-aid-sign 签名（基于当日 UTC 12:00 时间戳）。"""
+    u = datetime.fromtimestamp(now_ts if now_ts is not None else time.time(), tz=timezone.utc)
+    noon = datetime(u.year, u.month, u.day, 12, 0, 0, tzinfo=timezone.utc)
+    ts = str(int(noon.timestamp()))
+    prk = hmac.new(ts.encode("utf-8"), app_key.encode("utf-8"), hashlib.sha256).digest()
+    okm = hmac.new(prk, b"\x01", hashlib.sha256).digest()
+    msg = f"aid={aid}&path={path}&ts={ts}".encode("utf-8")
+    sig = hmac.new(okm, msg, hashlib.sha256).hexdigest()
+    return ts, sig
+
+
+def _qr_base_query(device_id: str, install_id: str, ts: str) -> Dict[str, str]:
+    return {
+        "aid": QR_CLI_AID,
+        "ts": ts,
+        "next": WEB_ORIGIN,
+        "did": device_id,
+        "device_id": device_id,
+        "iid": install_id,
+        "version_code": QR_CLI_VERSION,
+        "passport_jssdk_version": "5.4.1",
+        "passport_jssdk_type": "lite",
+        "is_from_ttaccountsdk": "1",
+        "language": "zh",
+        "account_app_language": "zh-CN",
+        "device_platform": "desktop",
+        "os_type": "2",
+    }
+
+
+def _is_safe_doubao_url(raw: str) -> bool:
+    try:
+        u = urlparse((raw or "").strip())
+    except Exception:
+        return False
+    if u.scheme != "https":
+        return False
+    host = (u.hostname or "").lower()
+    return host == "doubao.com" or host.endswith(".doubao.com")
+
+
+def _merge_set_cookies(cookies: Dict[str, str], resp: httpx.Response) -> None:
+    """将 HTTP 响应的 Set-Cookie 合并进会话字典（跳过 Max-Age<=0 的删除项）。"""
+    for raw in resp.headers.get_list("set-cookie"):
+        parts = raw.split(";")
+        if not parts or "=" not in parts[0]:
+            continue
+        name, val = parts[0].split("=", 1)
+        name = name.strip()
+        val = val.strip()
+        if not name:
+            continue
+        deleted = False
+        for attr in parts[1:]:
+            at = attr.strip()
+            if "=" not in at:
+                continue
+            ak, av = at.split("=", 1)
+            if ak.strip().lower() == "max-age":
+                try:
+                    if int(av.strip()) <= 0:
+                        deleted = True
+                except ValueError:
+                    pass
+        if deleted or not val:
+            cookies.pop(name, None)
+        else:
+            cookies[name] = val
+
+
+def _prune_qr_flows_locked(now: float) -> None:
+    expired_ids = []
+    for fid, f in _QR_FLOWS.items():
+        done_at = float(f.get("done_at") or 0.0)
+        if (done_at > 0.0 and now - done_at > QR_DONE_GRACE_S) or (done_at == 0.0 and now >= float(f.get("flow_expire_at") or 0.0)):
+            expired_ids.append(fid)
+    for fid in expired_ids:
+        f = _QR_FLOWS.pop(fid, None)
+        if f:
+            f["cookies"] = {}
+            f["qr_token"] = ""
+            f["qr_data_url"] = ""
+
+
+def _finish_qr_flow_locked(flow: Dict[str, Any], status: str, message: str, now: float) -> None:
+    flow["status"] = status
+    flow["message"] = message
+    flow["done_at"] = now
+    flow["cookies"] = {}
+    flow["qr_token"] = ""
+    flow["qr_data_url"] = ""
+
+
+def _make_qr_client() -> httpx.AsyncClient:
+    return httpx.AsyncClient(
+        timeout=httpx.Timeout(12.0, connect=5.0),
+        follow_redirects=False,
+    )
+
+
+async def _qr_register_device(client: httpx.AsyncClient, cookies: Dict[str, str]) -> Tuple[str, str]:
+    endpoint = f"{QR_DEVICE_REGISTER_HOST}{QR_DEVICE_REGISTER_PATH}?aid={QR_CLI_AID}&device_platform=desktop&version_code={QR_CLI_VERSION}"
+    payload = {
+        "magic_tag": "ss_app_log",
+        "header": {
+            "aid": int(QR_CLI_AID),
+            "app_name": "doubao-cli",
+            "app_version": QR_CLI_VERSION,
+            "app_language": "zh",
+            "channel": "production",
+            "region": "CN",
+            "os": "Linux",
+            "os_version": "6.0",
+            "device_model": "x86_64",
+            "device_platform": "desktop",
+            "pc_uuid": str(uuid.uuid4()),
+            "tz_name": "Asia/Shanghai",
+        },
+        "_gen_time": int(time.time() * 1000),
+    }
+    resp = await client.post(endpoint, json=payload, headers={"User-Agent": QR_CLI_UA})
+    if resp.status_code < 200 or resp.status_code >= 300:
+        raise RuntimeError(f"豆包桌面设备注册失败: HTTP {resp.status_code}")
+    _merge_set_cookies(cookies, resp)
+    data = resp.json()
+    did = str(data.get("device_id_str") or data.get("device_id") or "").strip()
+    iid = str(data.get("install_id_str") or data.get("install_id") or "").strip()
+    if not did or did == "0":
+        raise RuntimeError("豆包桌面设备注册未返回有效 device_id")
+    return did, iid
+
+
+async def _qr_register_ttwid(client: httpx.AsyncClient, cookies: Dict[str, str]) -> None:
+    endpoint = f"{WEB_ORIGIN}{QR_TTWID_REGISTER_PATH}"
+    payload = {
+        "aid": int(WEB_AID),
+        "service": "www.doubao.com",
+        "union": True,
+        "unionHost": "",
+        "needFid": False,
+        "fid": "",
+        "migrate_priority": 0,
+    }
+    try:
+        resp = await client.post(
+            endpoint,
+            json=payload,
+            headers={
+                "User-Agent": WEB_USER_AGENT,
+                "Origin": WEB_ORIGIN,
+                "Referer": f"{WEB_ORIGIN}/",
+            },
+        )
+        _merge_set_cookies(cookies, resp)
+    except Exception as e:
+        log.debug("doubao qr ttwid register skipped: %s", e)
+
+
+async def _qr_fetch_qrcode(
+    client: httpx.AsyncClient, device_id: str, install_id: str, cookies: Dict[str, str]
+) -> Tuple[str, str, int]:
+    now = time.time()
+    ts, sig = compute_passport_aid_sign(QR_CLI_AID, QR_GET_PATH, QR_CLI_APP_KEY, now_ts=now)
+    q = _qr_base_query(device_id, install_id, ts)
+    endpoint = f"{QR_ACCOUNTS_HOST}{QR_GET_PATH}?{urlencode(q)}"
+    headers = {
+        "Accept": "application/json, text/javascript",
+        "X-Tt-Passport-Aid-Sign": sig,
+        "User-Agent": QR_CLI_UA,
+    }
+    if cookies:
+        headers["Cookie"] = cookie_header_from_dict(cookies)
+    resp = await client.get(endpoint, headers=headers)
+    _merge_set_cookies(cookies, resp)
+    if resp.status_code < 200 or resp.status_code >= 300:
+        raise RuntimeError(f"获取豆包二维码失败: HTTP {resp.status_code}")
+    body = resp.json()
+    d = body.get("data") if isinstance(body, dict) else None
+    if not isinstance(d, dict):
+        raise RuntimeError("豆包二维码接口返回格式异常")
+    token = str(d.get("token") or "").strip()
+    raw_qr = str(d.get("qrcode") or "").strip()
+    if not token or not raw_qr:
+        err_code = d.get("error_code")
+        desc = str(d.get("description") or body.get("message") or "未返回二维码").strip()
+        raise RuntimeError(f"获取豆包二维码失败 ({err_code}): {desc}")
+    if raw_qr.startswith("data:") and "," in raw_qr:
+        raw_qr = raw_qr.split(",", 1)[1].strip()
+    try:
+        png_bytes = base64.b64decode(raw_qr)
+    except Exception:
+        raise RuntimeError("豆包返回的二维码图片无法解码")
+    if not png_bytes:
+        raise RuntimeError("豆包返回的二维码图片为空")
+    qr_data_url = "data:image/png;base64," + base64.b64encode(png_bytes).decode("ascii")
+    exp = int(d.get("expire_time") or 0)
+    if exp <= 0:
+        exp = int(now) + 60
+    return qr_data_url, token, exp
+
+
+async def _qr_check_connect(
+    client: httpx.AsyncClient, device_id: str, install_id: str, token: str, cookies: Dict[str, str]
+) -> Dict[str, Any]:
+    now = time.time()
+    ts, sig = compute_passport_aid_sign(QR_CLI_AID, QR_CHECK_PATH, QR_CLI_APP_KEY, now_ts=now)
+    q = _qr_base_query(device_id, install_id, ts)
+    q["token"] = token
+    endpoint = f"{QR_ACCOUNTS_HOST}{QR_CHECK_PATH}?{urlencode(q)}"
+    headers = {
+        "Accept": "application/json, text/javascript",
+        "X-Tt-Passport-Aid-Sign": sig,
+        "User-Agent": QR_CLI_UA,
+    }
+    csrf = cookies.get("passport_csrf_token") or cookies.get("passport_csrf_token_default") or ""
+    if csrf:
+        headers["x-tt-passport-csrf-token"] = csrf
+    if cookies:
+        headers["Cookie"] = cookie_header_from_dict(cookies)
+    resp = await client.get(endpoint, headers=headers)
+    _merge_set_cookies(cookies, resp)
+    if resp.status_code < 200 or resp.status_code >= 300:
+        raise RuntimeError(f"HTTP {resp.status_code}")
+    body = resp.json()
+    d = body.get("data") if isinstance(body, dict) else {}
+    if not isinstance(d, dict):
+        d = {}
+    return {
+        "status": str(d.get("status") or "").strip().lower(),
+        "redirect_url": str(d.get("redirect_url") or "").strip(),
+        "error_code": int(d.get("error_code") or 0),
+        "description": str(d.get("description") or "").strip(),
+    }
+
+
+async def _qr_fetch_account_info(
+    client: httpx.AsyncClient, device_id: str, install_id: str, cookies: Dict[str, str]
+) -> Tuple[str, str]:
+    q = {
+        "aid": QR_CLI_AID,
+        "device_platform": "desktop",
+        "account_sdk_source": "web",
+        "sdk_version": "2.2.11-doubao.0",
+        "device_id": device_id,
+        "iid": install_id,
+        "version_code": QR_CLI_VERSION,
+    }
+    endpoint = f"{QR_ACCOUNTS_HOST}{QR_ACCOUNT_INFO_PATH}?{urlencode(q)}"
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": QR_CLI_UA,
+        "Cookie": cookie_header_from_dict(cookies),
+    }
+    resp = await client.get(endpoint, headers=headers)
+    _merge_set_cookies(cookies, resp)
+    if resp.status_code < 200 or resp.status_code >= 300:
+        raise RuntimeError(f"账号信息校验失败: HTTP {resp.status_code}")
+    body = resp.json()
+    d = body.get("data") if isinstance(body, dict) else {}
+    if not isinstance(d, dict):
+        raise RuntimeError("账号信息返回格式异常")
+    if d.get("is_visitor_account"):
+        raise RuntimeError("当前扫码结果为访客态，请使用正式豆包账号重试")
+    uid = str(d.get("user_id_str") or d.get("user_id") or "").strip()
+    if not uid or uid == "0":
+        desc = str(d.get("description") or body.get("message") or "未获取到账号 UID").strip()
+        raise RuntimeError(f"账号校验失败: {desc}")
+    nick = str(d.get("screen_name") or d.get("name") or uid).strip()
+    return uid, nick
+
+
+async def _qr_fetch_launch_web_id(
+    client: httpx.AsyncClient, device_id: str, cookies: Dict[str, str]
+) -> str:
+    q = {
+        "aid": WEB_AID,
+        "real_aid": WEB_AID,
+        "device_platform": "web",
+        "doubao_device_platform": "web",
+        "version_code": "20800",
+        "language": "zh",
+        "samantha_web": "1",
+        "use-olympus-account": "1",
+        "pkg_type": "release_version",
+        "web_platform": "browser",
+        "device_id": device_id,
+        "web_id": device_id,
+        "tea_uuid": device_id,
+        "tz_name": "Asia/Shanghai",
+    }
+    ttwid = cookies.get("ttwid", "")
+    if ttwid:
+        q["ttwid"] = ttwid
+    endpoint = f"{WEB_ORIGIN}{QR_LAUNCH_PATH}?{urlencode(q)}"
+    try:
+        resp = await client.post(
+            endpoint,
+            json={},
+            headers={
+                "Accept": "application/json",
+                "Agw-Js-Conv": "str",
+                "Origin": WEB_ORIGIN,
+                "Referer": f"{WEB_ORIGIN}/",
+                "User-Agent": WEB_USER_AGENT,
+                "Cookie": cookie_header_from_dict(cookies),
+            },
+        )
+        _merge_set_cookies(cookies, resp)
+        if 200 <= resp.status_code < 300:
+            body = resp.json()
+            cfg_obj = ((body.get("data") or {}).get("config") or {}) if isinstance(body, dict) else {}
+            wid = str(cfg_obj.get("web_id") or "").strip()
+            if wid:
+                return wid
+    except Exception as e:
+        log.debug("doubao qr launch web_id skipped: %s", e)
+    return device_id
+
+
+def _has_qr_session_cookie(cookies: Dict[str, str]) -> bool:
+    return any((cookies.get(k) or "").strip() for k in ("sessionid", "sessionid_ss", "sid_tt"))
+
+
+async def start_web_qr_login() -> Dict[str, Any]:
+    """发起豆包桌面端 Passport 原生扫码登录，返回二维码 Data URL 与 flow_id。"""
+    cookies: Dict[str, str] = {}
+    async with _make_qr_client() as client:
+        device_id, install_id = await _qr_register_device(client, cookies)
+        await _qr_register_ttwid(client, cookies)
+        qr_data_url, qr_token, qr_expire_at = await _qr_fetch_qrcode(client, device_id, install_id, cookies)
+
+    now = time.time()
+    flow_id = secrets.token_urlsafe(18)
+    flow_expire_at = int(now) + QR_FLOW_TIMEOUT_S
+    flow = {
+        "id": flow_id,
+        "device_id": device_id,
+        "install_id": install_id,
+        "cookies": cookies,
+        "qr_token": qr_token,
+        "qr_data_url": qr_data_url,
+        "qr_expire_at": qr_expire_at,
+        "qr_version": 1,
+        "flow_expire_at": flow_expire_at,
+        "status": "pending",
+        "message": "请使用手机豆包 App 扫码登录…",
+        "done_at": 0.0,
+    }
+    with _LOCK:
+        _prune_qr_flows_locked(now)
+        _QR_FLOWS[flow_id] = flow
+    return {
+        "flow_id": flow_id,
+        "status": "pending",
+        "message": flow["message"],
+        "qr_data_url": qr_data_url,
+        "qr_expire_at": qr_expire_at,
+        "qr_version": 1,
+        "flow_expire_at": flow_expire_at,
+    }
+
+
+async def poll_web_qr_login(flow_id: str) -> Dict[str, Any]:
+    """轮询扫码状态；二维码快过期时自动静默刷新；确认登录后自动校验并持久化会话。"""
+    fid = (flow_id or "").strip()
+    now = time.time()
+    with _LOCK:
+        _prune_qr_flows_locked(now)
+        flow = _QR_FLOWS.get(fid)
+        if not flow:
+            return {"status": "error", "message": "扫码会话已失效，请重新点击生成二维码"}
+        if float(flow.get("done_at") or 0.0) > 0.0:
+            return {
+                "status": flow["status"],
+                "message": flow["message"],
+                "session": web_session_status() if flow["status"] == "success" else None,
+            }
+        if now >= float(flow["flow_expire_at"]):
+            _finish_qr_flow_locked(flow, "error", "扫码登录超时，请重新生成二维码", now)
+            return {"status": "error", "message": flow["message"]}
+        device_id = str(flow["device_id"])
+        install_id = str(flow["install_id"])
+        qr_token = str(flow["qr_token"])
+        qr_expire_at = int(flow["qr_expire_at"])
+        cur_status = str(flow["status"])
+        cur_ver = int(flow["qr_version"])
+        flow_expire_at = int(flow["flow_expire_at"])
+        cookies = dict(flow["cookies"])
+
+    async with _make_qr_client() as client:
+        # 二维码快过期且尚未扫码时自动静默刷新，保持 5 分钟窗口内始终可扫
+        if cur_status != "scanned" and (not qr_token or (qr_expire_at > 0 and now >= qr_expire_at - QR_REFRESH_MARGIN_S)):
+            try:
+                new_url, new_tok, new_exp = await _qr_fetch_qrcode(client, device_id, install_id, cookies)
+            except Exception as e:
+                log.warning("doubao qr refresh failed: %s", e)
+                return {"status": "pending", "message": "正在刷新二维码…", "qr_expire_at": qr_expire_at, "qr_version": cur_ver}
+            with _LOCK:
+                if fid in _QR_FLOWS and float(_QR_FLOWS[fid].get("done_at") or 0.0) == 0.0:
+                    f = _QR_FLOWS[fid]
+                    f["cookies"] = cookies
+                    f["qr_token"] = new_tok
+                    f["qr_data_url"] = new_url
+                    f["qr_expire_at"] = new_exp
+                    f["qr_version"] = cur_ver + 1
+                    f["status"] = "pending"
+                    f["message"] = "二维码已自动刷新，请使用豆包 App 扫码…"
+            return {
+                "status": "pending",
+                "refreshed": True,
+                "message": "二维码已自动刷新，请使用豆包 App 扫码…",
+                "qr_data_url": new_url,
+                "qr_expire_at": new_exp,
+                "qr_version": cur_ver + 1,
+                "flow_expire_at": flow_expire_at,
+            }
+
+        try:
+            res = await _qr_check_connect(client, device_id, install_id, qr_token, cookies)
+        except Exception as e:
+            log.debug("doubao qr check transient error: %s", e)
+            return {
+                "status": cur_status,
+                "message": "网络波动，正在继续检测扫码状态…",
+                "qr_expire_at": qr_expire_at,
+                "qr_version": cur_ver,
+                "flow_expire_at": flow_expire_at,
+            }
+
+        st = res["status"]
+        err_code = res["error_code"]
+        desc = res["description"]
+
+        if st in ("", "new", "waiting"):
+            if err_code and err_code not in (0,) and desc:
+                with _LOCK:
+                    if fid in _QR_FLOWS:
+                        _finish_qr_flow_locked(_QR_FLOWS[fid], "error", f"豆包返回错误 ({err_code}): {desc}", time.time())
+                return {"status": "error", "message": f"豆包返回错误 ({err_code}): {desc}"}
+            with _LOCK:
+                if fid in _QR_FLOWS and float(_QR_FLOWS[fid].get("done_at") or 0.0) == 0.0:
+                    _QR_FLOWS[fid]["cookies"] = cookies
+                    _QR_FLOWS[fid]["status"] = "pending"
+                    _QR_FLOWS[fid]["message"] = "请使用手机豆包 App 扫码登录…"
+            return {
+                "status": "pending",
+                "message": "请使用手机豆包 App 扫码登录…",
+                "qr_expire_at": qr_expire_at,
+                "qr_version": cur_ver,
+                "flow_expire_at": flow_expire_at,
+            }
+
+        if st == "scanned":
+            with _LOCK:
+                if fid in _QR_FLOWS and float(_QR_FLOWS[fid].get("done_at") or 0.0) == 0.0:
+                    _QR_FLOWS[fid]["cookies"] = cookies
+                    _QR_FLOWS[fid]["status"] = "scanned"
+                    _QR_FLOWS[fid]["message"] = "已扫码，请在手机豆包 App 中确认登录…"
+            return {
+                "status": "scanned",
+                "message": "已扫码，请在手机豆包 App 中确认登录…",
+                "qr_expire_at": qr_expire_at,
+                "qr_version": cur_ver,
+                "flow_expire_at": flow_expire_at,
+            }
+
+        if st == "expired":
+            try:
+                new_url, new_tok, new_exp = await _qr_fetch_qrcode(client, device_id, install_id, cookies)
+            except Exception as e:
+                with _LOCK:
+                    if fid in _QR_FLOWS:
+                        _finish_qr_flow_locked(_QR_FLOWS[fid], "error", f"二维码刷新失败：{e}", time.time())
+                return {"status": "error", "message": f"二维码刷新失败：{e}"}
+            with _LOCK:
+                if fid in _QR_FLOWS and float(_QR_FLOWS[fid].get("done_at") or 0.0) == 0.0:
+                    f = _QR_FLOWS[fid]
+                    f["cookies"] = cookies
+                    f["qr_token"] = new_tok
+                    f["qr_data_url"] = new_url
+                    f["qr_expire_at"] = new_exp
+                    f["qr_version"] = cur_ver + 1
+                    f["status"] = "pending"
+                    f["message"] = "二维码已自动刷新，请使用豆包 App 扫码…"
+            return {
+                "status": "pending",
+                "refreshed": True,
+                "message": "二维码已自动刷新，请使用豆包 App 扫码…",
+                "qr_data_url": new_url,
+                "qr_expire_at": new_exp,
+                "qr_version": cur_ver + 1,
+                "flow_expire_at": flow_expire_at,
+            }
+
+        if st in ("refused", "canceled", "cancelled"):
+            with _LOCK:
+                if fid in _QR_FLOWS:
+                    _finish_qr_flow_locked(_QR_FLOWS[fid], "error", "已在手机端取消或拒绝登录", time.time())
+            return {"status": "error", "message": "已在手机端取消或拒绝登录"}
+
+        if st == "confirmed":
+            redirect_url = res["redirect_url"]
+            if not _has_qr_session_cookie(cookies) and _is_safe_doubao_url(redirect_url):
+                try:
+                    rr = await client.get(
+                        redirect_url,
+                        headers={
+                            "User-Agent": QR_CLI_UA,
+                            "Cookie": cookie_header_from_dict(cookies),
+                        },
+                    )
+                    _merge_set_cookies(cookies, rr)
+                except Exception as e:
+                    log.warning("doubao qr redirect follow failed: %s", e)
+
+            if not _has_qr_session_cookie(cookies):
+                msg = "扫码确认成功但未返回登录 Cookie，请改用浏览器扩展方式"
+                with _LOCK:
+                    if fid in _QR_FLOWS:
+                        _finish_qr_flow_locked(_QR_FLOWS[fid], "error", msg, time.time())
+                return {"status": "error", "message": msg}
+
+            try:
+                uid, nickname = await _qr_fetch_account_info(client, device_id, install_id, cookies)
+            except Exception as e:
+                msg = str(e) or "账号信息校验失败"
+                with _LOCK:
+                    if fid in _QR_FLOWS:
+                        _finish_qr_flow_locked(_QR_FLOWS[fid], "error", msg, time.time())
+                return {"status": "error", "message": msg}
+
+            web_id = await _qr_fetch_launch_web_id(client, device_id, cookies)
+            saved = save_web_session({
+                "cookies": cookies,
+                "device_id": device_id,
+                "web_id": web_id or device_id,
+                "nickname": nickname or uid,
+            })
+            status_obj = {
+                "logged": True,
+                "nickname": saved.get("nickname") or "",
+                "device_id": saved.get("device_id") or "",
+                "web_id": saved.get("web_id") or "",
+                "cookie_count": len(saved.get("cookies") or {}),
+                "updated_at": saved.get("updated_at") or 0,
+            }
+            with _LOCK:
+                if fid in _QR_FLOWS:
+                    _finish_qr_flow_locked(_QR_FLOWS[fid], "success", f"登录成功：{status_obj['nickname'] or '已绑定'}", time.time())
+            return {
+                "status": "success",
+                "message": f"登录成功：{status_obj['nickname'] or '已绑定'}",
+                "session": status_obj,
+            }
+
+        # 未知状态保持等待，避免误中断
+        return {
+            "status": "pending",
+            "message": "正在等待确认登录…",
+            "qr_expire_at": qr_expire_at,
+            "qr_version": cur_ver,
+            "flow_expire_at": flow_expire_at,
+        }
+
+
+def cancel_web_qr_login(flow_id: str) -> None:
+    fid = (flow_id or "").strip()
+    if not fid:
+        return
+    with _LOCK:
+        f = _QR_FLOWS.pop(fid, None)
+        if f:
+            f["cookies"] = {}
+            f["qr_token"] = ""
+            f["qr_data_url"] = ""
 
 
 def _handle_web_message(message: Any) -> Tuple[str, bool]:

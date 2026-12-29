@@ -325,6 +325,30 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
     background: var(--surface-hover); color: var(--muted); border: 1px solid var(--border);
     font-weight: 400; margin-left: auto;
   }
+  .modalTabs {
+    display: flex; gap: 6px; margin: 10px 0 12px; padding: 4px;
+    border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border);
+  }
+  .modalTab {
+    flex: 1; border: 0; background: transparent; color: var(--muted);
+    font-size: 12.5px; font-weight: 600; padding: 7px 10px; border-radius: 7px;
+    cursor: pointer; transition: background .15s, color .15s;
+  }
+  .modalTab.active {
+    background: var(--surface); color: var(--text);
+    box-shadow: 0 1px 3px rgba(0,0,0,.18);
+  }
+  .qrPanel {
+    display: flex; flex-direction: column; align-items: center; text-align: center;
+    padding: 16px 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border);
+  }
+  .qrFrame {
+    width: 216px; height: 216px; padding: 8px; border-radius: 12px;
+    background: #fff; border: 1px solid rgba(0,0,0,.08);
+    display: flex; align-items: center; justify-content: center;
+    color: #555; font-size: 12px; margin: 10px 0;
+  }
+  .qrFrame img { width: 200px; height: 200px; display: block; image-rendering: pixelated; }
   details.adv {
     margin-top: 10px; border-top: 1px solid var(--border-sub); padding-top: 8px;
   }
@@ -589,8 +613,8 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="guideBox">
           <b>使用个人豆包网页账号免费识别：</b>复刻自 <code>quanru/doubao-say</code>（<code>ws-samantha.doubao.com</code> 裸 PCM 流式识别）。<br>
-          · 点击下方 <b>「登录豆包账号」</b>，按指引安装一次网关预置的同步扩展并打开豆包官方登录页（扫码首选，手机号/抖音均可）；<br>
-          · 扩展会在后台自动回填 Cookie 至网关暂存区，<b>你点击「保存并生效」后</b>持久化保存在 <code>/data/doubao_web_session.json</code>（无需浏览器容器，ASR/TTS 共用）。
+          · <b>首选 · 扫码登录</b>：复用豆包桌面端 Passport 协议（<code>omc-doubaowork-oauth</code>），打开手机豆包 App 直接扫码，自动保存至 <code>/data/doubao_web_session.json</code>；<br>
+          · <b>备选 · 扩展同步</b>：安装一次网关内置扩展，打开豆包网页自动回填 Cookie；<b>兜底 · 手动导入</b>：粘贴 Cookie/JSON（ASR/TTS 共用）。
         </div>
         <div class="kv">
           <span>启用流式分块发送（开启=WSS 按块流水推送；关闭=单包整段发送）</span>
@@ -598,13 +622,14 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
         </div>
         <div class="hint" id="webStatusLine" style="margin-top:0;margin-bottom:6px;">正在查询登录状态…</div>
         <div class="row">
-          <button class="btn mini" onclick="openDoubaoLoginGuide()">登录豆包账号</button>
+          <button class="btn mini" onclick="openDoubaoLoginGuide('qr')">扫码登录豆包</button>
+          <button class="btn ghost mini" onclick="openDoubaoLoginGuide('ext')">扩展同步（备选）</button>
           <button class="btn ghost mini" onclick="testAsr('doubao_web', this)">测试网页账号 ASR</button>
           <button class="btn ghost mini" id="btnWebLogout" onclick="logoutWeb()" style="display:none;">退出登录</button>
           <span class="hint" id="out-asr-doubao_web" style="margin:0;"></span>
         </div>
-        <details class="adv">
-          <summary>备用方式：手动导入豆包 Cookie / asr_params.json</summary>
+        <details class="adv" id="webImportDetails">
+          <summary>兜底方式：手动导入豆包 Cookie / asr_params.json</summary>
           <div class="field" style="margin-top:8px;">
             <label>粘贴浏览器 Cookie 头字符串，或 doubao-say 导出的 JSON</label>
             <textarea id="webCookieInput" rows="2" placeholder='sessionid=...; ttwid=...  或 {"cookies":{...},"device_id":"...","web_id":"..."}'></textarea>
@@ -936,7 +961,8 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
           </div>
         </div>
         <div class="row">
-          <button class="btn mini" onclick="openDoubaoLoginGuide()">登录豆包账号</button>
+          <button class="btn mini" onclick="openDoubaoLoginGuide('qr')">扫码登录豆包</button>
+          <button class="btn ghost mini" onclick="openDoubaoLoginGuide('ext')">扩展同步（备选）</button>
           <button class="btn ghost mini" onclick="previewTts('doubao_web', this)">试听豆包网页 TTS</button>
           <button class="btn ghost mini" id="btnWebTtsLogout" onclick="logoutWeb()" style="display:none;">退出登录</button>
           <span class="hint" id="out-tts-doubao_web" style="margin:0;"></span>
@@ -1285,70 +1311,98 @@ GATEWAY_WEBUI_HTML = r"""<!DOCTYPE html>
   <div class="modalBg" id="doubaoLoginModal" onclick="if(event.target===this) closeDoubaoLoginGuide();">
     <div class="modalBox">
       <div class="modalHd">
-        <span>登录豆包账号（扩展自动回填 Cookie）</span>
+        <span>登录豆包账号（ASR 与 TTS 共用）</span>
         <button class="btn ghost mini" style="margin-left:auto;" onclick="closeDoubaoLoginGuide()">关闭</button>
       </div>
-      <div class="hint" style="margin-top:0;">
-        直接打开豆包官方登录页在真实浏览器完成登录，避免服务端模拟扫码触发风控；一次绑定后 ASR 与 TTS 共用。
+      <div class="hint" style="margin-top:0;margin-bottom:4px;">
+        优先级：<b>① 豆包 App 扫码（首选）</b> → ② 浏览器扩展自动回填（备选） → ③ 手动导入 Cookie（兜底）。
       </div>
 
-      <div class="stepBox">
-        <div class="stepTitle">
-          <span class="stepNum">前</span>
-          <span>下载并安装 Cookie 同步扩展</span>
-          <span class="stepTag">仅首次需要 · 已安装可跳过</span>
-        </div>
-        <div>
-          扩展由本网关动态生成，已内置当前网关回填地址：<code id="extGatewayOrigin"></code><br>
-          1. 点击下载并解压到任意本地目录（安装后请勿删除该文件夹）；<br>
-          2. 打开 <code>chrome://extensions</code>（Edge 为 <code>edge://extensions</code>），开启「开发者模式」；<br>
-          3. 点击「加载已解压的扩展程序」，选中刚解压出来的文件夹即可。
-        </div>
-        <div class="hint" style="margin-top:4px;margin-bottom:6px;">
-          注：浏览器安全策略禁止普通 HTTP 网页静默自动安装扩展，因此首次需手动加载一次；后续无需重复安装。
-        </div>
-        <div class="row">
-          <a class="btn mini" href="/api/doubao_web/extension.zip" download="r1-doubao-cookie-ext.zip" style="text-decoration:none;display:inline-flex;align-items:center;">下载同步扩展 v1.0.1 (.zip)</a>
-          <button class="btn ghost mini" onclick="copyText('chrome://extensions', '已复制 chrome://extensions')">复制 Chrome 扩展页</button>
-          <button class="btn ghost mini" onclick="copyText('edge://extensions', '已复制 edge://extensions')">复制 Edge 扩展页</button>
-        </div>
+      <div class="modalTabs">
+        <button type="button" class="modalTab active" id="tabDoubaoQr" onclick="switchDoubaoLoginTab('qr')">① 扫码登录（首选）</button>
+        <button type="button" class="modalTab" id="tabDoubaoExt" onclick="switchDoubaoLoginTab('ext')">② 扩展同步（备选）</button>
       </div>
 
-      <div class="stepBox">
-        <div class="stepTitle">
-          <span class="stepNum">1</span>
-          <span>打开豆包官方登录页</span>
-          <span class="stepTag">扫码首选 / 手机 / 抖音均可</span>
-        </div>
-        <div>点击下方按钮会在新标签页打开 <code>doubao.com</code> 官方页面，完成登录即可（若当前浏览器已登录，打开页面后扩展也会自动同步）。</div>
-        <div class="row">
-          <button class="btn mini" onclick="openDoubaoOfficialPage()">打开豆包登录页</button>
+      <div id="paneDoubaoQr">
+        <div class="qrPanel">
+          <div style="display:flex;align-items:center;gap:8px;justify-content:center;width:100%;">
+            <span class="pill warn" id="doubaoQrPill">准备中</span>
+            <span class="hint" id="doubaoQrTimer" style="margin:0;"></span>
+          </div>
+          <div class="qrFrame" id="doubaoQrFrame">
+            <span>正在向豆包申请登录二维码…</span>
+          </div>
+          <div class="hint" id="doubaoQrMsg" style="margin:2px 0 10px;">
+            打开手机「豆包 App」→ 扫一扫上方二维码并在手机端确认登录（60 秒自动静默刷新，5 分钟内有效）。
+          </div>
+          <div class="row" style="justify-content:center;margin:0;">
+            <button type="button" class="btn mini" id="btnQrRefresh" onclick="startDoubaoQrLogin()">重新生成二维码</button>
+            <button type="button" class="btn ghost mini" onclick="switchDoubaoLoginTab('ext')">改用浏览器扩展</button>
+            <button type="button" class="btn ghost mini" onclick="jumpToDoubaoImport()">兜底：手动导入</button>
+          </div>
         </div>
       </div>
 
-      <div class="stepBox">
-        <div class="stepTitle">
-          <span class="stepNum">2</span>
-          <span>等待扩展自动回填 Cookie</span>
-          <span class="pill warn" id="pendingCookiePill" style="margin-left:auto;">等待回填</span>
+      <div id="paneDoubaoExt" style="display:none;">
+        <div class="stepBox" style="margin-top:0;">
+          <div class="stepTitle">
+            <span class="stepNum">前</span>
+            <span>下载并安装 Cookie 同步扩展</span>
+            <span class="stepTag">仅首次需要 · 已安装可跳过</span>
+          </div>
+          <div>
+            扩展由本网关动态生成，已内置当前网关回填地址：<code id="extGatewayOrigin"></code><br>
+            1. 点击下载并解压到任意本地目录（安装后请勿删除该文件夹）；<br>
+            2. 打开 <code>chrome://extensions</code>（Edge 为 <code>edge://extensions</code>），开启「开发者模式」；<br>
+            3. 点击「加载已解压的扩展程序」，选中刚解压出来的文件夹即可。
+          </div>
+          <div class="hint" style="margin-top:4px;margin-bottom:6px;">
+            注：浏览器安全策略禁止普通 HTTP 网页静默自动安装扩展，因此首次需手动加载一次；后续无需重复安装。
+          </div>
+          <div class="row">
+            <a class="btn mini" href="/api/doubao_web/extension.zip" download="r1-doubao-cookie-ext.zip" style="text-decoration:none;display:inline-flex;align-items:center;">下载同步扩展 v1.0.1 (.zip)</a>
+            <button class="btn ghost mini" onclick="copyText('chrome://extensions', '已复制 chrome://extensions')">复制 Chrome 扩展页</button>
+            <button class="btn ghost mini" onclick="copyText('edge://extensions', '已复制 edge://extensions')">复制 Edge 扩展页</button>
+          </div>
         </div>
-        <div id="pendingCookieMsg">正在监听网关暂存区…（在豆包页面登录后，扩展图标会亮绿 OK 并自动回填到这里）</div>
-        <div class="row" style="margin-top:8px;">
-          <button class="btn ghost mini" onclick="pollPendingCookie(true)">立即刷新状态</button>
-          <button class="btn ghost mini" id="btnClearPending" onclick="clearPendingCookie()" style="display:none;">清除暂存</button>
-        </div>
-      </div>
 
-      <div class="stepBox">
-        <div class="stepTitle">
-          <span class="stepNum">3</span>
-          <span>确认保存并生效</span>
+        <div class="stepBox">
+          <div class="stepTitle">
+            <span class="stepNum">1</span>
+            <span>打开豆包官方登录页</span>
+            <span class="stepTag">扫码 / 手机 / 抖音均可</span>
+          </div>
+          <div>点击下方按钮会在新标签页打开 <code>doubao.com</code> 官方页面，完成登录即可（若当前浏览器已登录，打开页面后扩展也会自动同步）。</div>
+          <div class="row">
+            <button class="btn mini" onclick="openDoubaoOfficialPage()">打开豆包登录页</button>
+          </div>
         </div>
-        <div>回填仅写入网关内存暂存区，<b>不会自动覆盖现有账号</b>；确认第 2 步检测到完整 Cookie 后点击保存。</div>
-        <div class="row" style="margin-top:8px;">
-          <button class="btn" id="btnApplyPending" onclick="applyPendingCookie(this)" disabled>保存并生效</button>
-          <button class="btn ghost" onclick="closeDoubaoLoginGuide()">稍后处理</button>
-          <span class="hint" id="out-web-apply" style="margin:0;"></span>
+
+        <div class="stepBox">
+          <div class="stepTitle">
+            <span class="stepNum">2</span>
+            <span>等待扩展自动回填 Cookie</span>
+            <span class="pill warn" id="pendingCookiePill" style="margin-left:auto;">等待回填</span>
+          </div>
+          <div id="pendingCookieMsg">正在监听网关暂存区…（在豆包页面登录后，扩展图标会亮绿 OK 并自动回填到这里）</div>
+          <div class="row" style="margin-top:8px;">
+            <button class="btn ghost mini" onclick="pollPendingCookie(true)">立即刷新状态</button>
+            <button class="btn ghost mini" id="btnClearPending" onclick="clearPendingCookie()" style="display:none;">清除暂存</button>
+          </div>
+        </div>
+
+        <div class="stepBox">
+          <div class="stepTitle">
+            <span class="stepNum">3</span>
+            <span>确认保存并生效</span>
+          </div>
+          <div>回填仅写入网关内存暂存区，<b>不会自动覆盖现有账号</b>；确认第 2 步检测到完整 Cookie 后点击保存。</div>
+          <div class="row" style="margin-top:8px;">
+            <button class="btn" id="btnApplyPending" onclick="applyPendingCookie(this)" disabled>保存并生效</button>
+            <button class="btn ghost mini" onclick="jumpToDoubaoImport()">兜底：手动导入</button>
+            <button class="btn ghost" onclick="closeDoubaoLoginGuide()">稍后处理</button>
+            <span class="hint" id="out-web-apply" style="margin:0;"></span>
+          </div>
         </div>
       </div>
     </div>
@@ -1840,6 +1894,11 @@ function updateWebStatusUI(st) {
 }
 
 let _pendingPollTimer = null;
+let _qrPollTimer = null;
+let _qrCountdownTimer = null;
+let _qrFlowId = '';
+let _qrFlowExpireAt = 0;
+let _qrActiveTab = 'qr';
 const DOUBAO_LOGIN_PAGE_URL = 'https://www.doubao.com/chat/?from=r1gw';
 
 function copyText(text, okMsg) {
@@ -1863,18 +1922,178 @@ function stopPendingPoll() {
   if (_pendingPollTimer) { clearTimeout(_pendingPollTimer); _pendingPollTimer = null; }
 }
 
-function openDoubaoLoginGuide() {
+function stopDoubaoQrTimers() {
+  if (_qrPollTimer) { clearTimeout(_qrPollTimer); _qrPollTimer = null; }
+  if (_qrCountdownTimer) { clearInterval(_qrCountdownTimer); _qrCountdownTimer = null; }
+}
+
+function cancelDoubaoQrFlow() {
+  stopDoubaoQrTimers();
+  const fid = _qrFlowId;
+  _qrFlowId = '';
+  _qrFlowExpireAt = 0;
+  if (fid) {
+    fetch('/api/doubao_web/qr?flow_id=' + encodeURIComponent(fid), { method: 'DELETE' }).catch(() => {});
+  }
+}
+
+function renderDoubaoQrImage(dataUrl, placeholderText) {
+  const frame = document.getElementById('doubaoQrFrame');
+  if (!frame) return;
+  frame.textContent = '';
+  if (dataUrl) {
+    const img = document.createElement('img');
+    img.src = dataUrl;
+    img.alt = '豆包扫码登录二维码';
+    frame.appendChild(img);
+  } else {
+    const sp = document.createElement('span');
+    sp.textContent = placeholderText || '暂无二维码';
+    frame.appendChild(sp);
+  }
+}
+
+function updateDoubaoQrCountdown() {
+  const el = document.getElementById('doubaoQrTimer');
+  if (!el) return;
+  if (!_qrFlowExpireAt) { el.textContent = ''; return; }
+  const left = Math.max(0, Math.floor(_qrFlowExpireAt - Date.now() / 1000));
+  if (left <= 0) {
+    el.textContent = '会话已过期';
+    return;
+  }
+  const mm = String(Math.floor(left / 60)).padStart(2, '0');
+  const ss = String(left % 60).padStart(2, '0');
+  el.textContent = '剩余 ' + mm + ':' + ss;
+}
+
+async function startDoubaoQrLogin() {
+  cancelDoubaoQrFlow();
+  const pill = document.getElementById('doubaoQrPill');
+  const msg = document.getElementById('doubaoQrMsg');
+  const btn = document.getElementById('btnQrRefresh');
+  if (pill) { pill.className = 'pill warn'; pill.textContent = '申请中'; }
+  if (msg) msg.textContent = '正在向豆包官方 Passport 申请登录二维码…';
+  renderDoubaoQrImage('', '正在加载二维码…');
+  if (btn) btn.disabled = true;
+  try {
+    const r = await fetch('/api/doubao_web/qr/start', { method: 'POST', cache: 'no-store' });
+    const d = await r.json();
+    if (!r.ok || !d.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    const modal = document.getElementById('doubaoLoginModal');
+    if (!modal || !modal.classList.contains('show') || _qrActiveTab !== 'qr') {
+      if (d.flow_id) fetch('/api/doubao_web/qr?flow_id=' + encodeURIComponent(d.flow_id), { method: 'DELETE' }).catch(() => {});
+      return;
+    }
+    _qrFlowId = d.flow_id || '';
+    _qrFlowExpireAt = Number(d.flow_expire_at || 0);
+    renderDoubaoQrImage(d.qr_data_url || '', '二维码加载失败');
+    if (pill) { pill.className = 'pill warn'; pill.textContent = '等待扫码'; }
+    if (msg) msg.textContent = d.message || '请使用手机「豆包 App」扫一扫上方二维码并在手机端确认登录。';
+    updateDoubaoQrCountdown();
+    _qrCountdownTimer = setInterval(updateDoubaoQrCountdown, 1000);
+    _qrPollTimer = setTimeout(() => pollDoubaoQrLogin(_qrFlowId), 1500);
+  } catch (e) {
+    if (pill) { pill.className = 'pill err'; pill.textContent = '获取失败'; }
+    if (msg) msg.textContent = '获取二维码失败：' + e.message + '。可重试或切换至「扩展同步（备选）」。';
+    renderDoubaoQrImage('', '获取失败');
+  } finally {
+    if (btn) btn.disabled = false;
+  }
+}
+
+async function pollDoubaoQrLogin(flowId) {
+  const modal = document.getElementById('doubaoLoginModal');
+  if (!modal || !modal.classList.contains('show') || _qrActiveTab !== 'qr' || !flowId || flowId !== _qrFlowId) return;
+  const pill = document.getElementById('doubaoQrPill');
+  const msg = document.getElementById('doubaoQrMsg');
+  try {
+    const r = await fetch('/api/doubao_web/qr/poll?flow_id=' + encodeURIComponent(flowId), { cache: 'no-store' });
+    const d = await r.json();
+    if (flowId !== _qrFlowId) return;
+    if (!r.ok || !d.ok) throw new Error(d.error || ('HTTP ' + r.status));
+    if (d.qr_data_url && d.refreshed) {
+      renderDoubaoQrImage(d.qr_data_url, '');
+      toast('豆包二维码已自动刷新');
+    }
+    if (d.flow_expire_at) _qrFlowExpireAt = Number(d.flow_expire_at);
+    if (d.status === 'scanned') {
+      if (pill) { pill.className = 'pill ok'; pill.textContent = '已扫码'; }
+      if (msg) msg.textContent = d.message || '已扫码，请在手机豆包 App 中点击确认登录…';
+    } else if (d.status === 'success') {
+      stopDoubaoQrTimers();
+      _qrFlowId = '';
+      if (pill) { pill.className = 'pill ok'; pill.textContent = '登录成功'; }
+      const nick = (d.session && d.session.nickname) ? ('：' + d.session.nickname) : '';
+      if (msg) msg.textContent = '登录成功' + nick + '（ASR 与 TTS 已共享保存）';
+      if (d.session) updateWebStatusUI(d.session);
+      toast('豆包扫码登录成功' + nick);
+      await refreshHealth();
+      setTimeout(() => closeDoubaoLoginGuide(), 900);
+      return;
+    } else if (d.status === 'error') {
+      stopDoubaoQrTimers();
+      _qrFlowId = '';
+      if (pill) { pill.className = 'pill err'; pill.textContent = '已中止'; }
+      if (msg) msg.textContent = (d.message || '扫码登录失败') + '。可点击「重新生成二维码」或改用扩展同步。';
+      return;
+    } else {
+      if (pill) { pill.className = 'pill warn'; pill.textContent = '等待扫码'; }
+      if (msg && d.message) msg.textContent = d.message;
+    }
+  } catch (e) {
+    if (msg) msg.textContent = '状态轮询波动：' + e.message;
+  }
+  if (flowId === _qrFlowId && modal.classList.contains('show') && _qrActiveTab === 'qr') {
+    _qrPollTimer = setTimeout(() => pollDoubaoQrLogin(flowId), 1800);
+  }
+}
+
+function switchDoubaoLoginTab(tab) {
+  _qrActiveTab = (tab === 'ext') ? 'ext' : 'qr';
+  const tQr = document.getElementById('tabDoubaoQr');
+  const tExt = document.getElementById('tabDoubaoExt');
+  const pQr = document.getElementById('paneDoubaoQr');
+  const pExt = document.getElementById('paneDoubaoExt');
+  if (tQr) tQr.classList.toggle('active', _qrActiveTab === 'qr');
+  if (tExt) tExt.classList.toggle('active', _qrActiveTab === 'ext');
+  if (pQr) pQr.style.display = _qrActiveTab === 'qr' ? '' : 'none';
+  if (pExt) pExt.style.display = _qrActiveTab === 'ext' ? '' : 'none';
+  if (_qrActiveTab === 'qr') {
+    stopPendingPoll();
+    startDoubaoQrLogin();
+  } else {
+    cancelDoubaoQrFlow();
+    pollPendingCookie(true);
+  }
+}
+
+function jumpToDoubaoImport() {
+  closeDoubaoLoginGuide();
+  const asrTab = document.querySelector('#tabs .tab[data-tab="asr"]');
+  if (asrTab && !asrTab.classList.contains('on')) asrTab.click();
+  const det = document.getElementById('webImportDetails');
+  if (det) {
+    det.open = true;
+    det.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const inp = document.getElementById('webCookieInput');
+    if (inp) setTimeout(() => inp.focus(), 250);
+  }
+}
+
+function openDoubaoLoginGuide(mode) {
   const modal = document.getElementById('doubaoLoginModal');
   const orig = document.getElementById('extGatewayOrigin');
   if (orig) orig.textContent = location.origin;
   const out = document.getElementById('out-web-apply');
   if (out) { out.textContent = ''; out.className = 'hint'; }
   modal.classList.add('show');
-  pollPendingCookie(true);
+  switchDoubaoLoginTab(mode === 'ext' ? 'ext' : 'qr');
 }
 
 function closeDoubaoLoginGuide() {
   stopPendingPoll();
+  cancelDoubaoQrFlow();
   const modal = document.getElementById('doubaoLoginModal');
   if (modal) modal.classList.remove('show');
 }

@@ -24,7 +24,9 @@ final class DevCfgBootstrap {
         try {
             fd = context.getClass().getMethod("getFilesDir").invoke(context);
         } catch (Throwable ignore) { }
-        L.init(fd instanceof File ? (File) fd : null);
+        File filesDir = fd instanceof File ? (File) fd : null;
+        L.init(filesDir);
+        DialogLog.init(filesDir);
         L.i("=== DeviceCfg 装配 port=" + port + " ===");
 
         DevCfg.setContextRef(context);

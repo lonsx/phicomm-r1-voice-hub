@@ -480,7 +480,9 @@ class GatewayCoreTest(unittest.TestCase):
         self.assertIsNotNone(re.match(gw_app._LAN_ORIGIN_RE, "chrome-extension://abcdefghijklmnopabcdefghijklmnop"))
         self.assertIsNone(re.match(gw_app._LAN_ORIGIN_RE, "https://evil.example.com"))
         route_map = {(r.path, tuple(sorted(r.methods))) for r in gw_app.app.routes if "doubao_web" in r.path}
-        self.assertTrue(all("/qr/" not in p for p, _ in route_map))
+        self.assertIn(("/api/doubao_web/qr/start", ("POST",)), route_map)
+        self.assertIn(("/api/doubao_web/qr/poll", ("GET",)), route_map)
+        self.assertIn(("/api/doubao_web/qr", ("DELETE",)), route_map)
         self.assertIn(("/api/doubao_web/extension.zip", ("GET",)), route_map)
         self.assertIn(("/api/doubao_web/pending_cookie", ("GET",)), route_map)
         self.assertIn(("/api/doubao_web/pending_cookie", ("POST",)), route_map)
@@ -737,6 +739,91 @@ class GatewayCoreTest(unittest.TestCase):
         for marker in (
             'id="local_speech_url"', 'id="local_asr_engine"', 'id="local_tts_engine"',
             'id="local_tts_format"', 'id="local_tts_voice"', 'id="local_tts_stream"', 'probeLocalSpeech',
+        ):
+            self.assertIn(marker, html)
+
+    def test_doubao_web_qr_passport_flow(self):
+        import time
+        # 1. aidSign matches UTC-noon HMAC-SHA256 derivation & is deterministic
+        ts1, sig1 = doubao_free.compute_passport_aid_sign("1072024", "/passport/web/get_qrcode/", "k1", now_ts=1700000000)
+        ts2, sig2 = doubao_free.compute_passport_aid_sign("1072024", "/passport/web/get_qrcode/", "k1", now_ts=1700003600)
+        self.assertEqual(ts1, ts2)
+        self.assertEqual(sig1, sig2)
+        self.assertEqual(64, len(sig1))
+
+        # 2. Safe redirect URL guard
+        self.assertTrue(doubao_free._is_safe_doubao_url("https://www.doubao.com/chat/"))
+        self.assertTrue(doubao_free._is_safe_doubao_url("https://accounts.doubao.com/cb"))
+        self.assertFalse(doubao_free._is_safe_doubao_url("http://www.doubao.com/"))
+        self.assertFalse(doubao_free._is_safe_doubao_url("https://evil-doubao.com/"))
+        self.assertFalse(doubao_free._is_safe_doubao_url("https://doubao.com.evil.com/"))
+
+        # 3. Full mocked lifecycle: start -> scanned -> expired (auto-refresh) -> confirmed -> saved
+        fake_png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
+        states = iter([
+            {"status": "scanned", "redirect_url": "", "error_code": 0, "description": ""},
+            {"status": "expired", "redirect_url": "", "error_code": 0, "description": ""},
+            {"status": "confirmed", "redirect_url": "https://www.doubao.com/chat/", "error_code": 0, "description": ""},
+        ])
+        async def fake_reg(client, cookies):
+            cookies["ttreq"] = "tr1"
+            return "1650000001", "1650000002"
+        async def fake_ttwid(client, cookies):
+            cookies["ttwid"] = "tw1"
+        async def fake_qr(client, did, iid, cookies):
+            return f"data:image/png;base64,{fake_png}", "tok_" + did, int(time.time()) + 60
+        async def fake_check(client, did, iid, tok, cookies):
+            res = next(states)
+            if res["status"] == "confirmed":
+                cookies["sessionid"] = "sess_qr_ok"
+                cookies["sid_guard"] = "guard_qr_ok"
+                cookies["uid_tt"] = "uid_qr_ok"
+            return res
+        async def fake_acct(client, did, iid, cookies):
+            return "998877", "扫码测试用户"
+        async def fake_launch(client, did, cookies):
+            return "web_998877"
+
+        with tempfile.TemporaryDirectory() as td:
+            with mock.patch.dict(os.environ, {"GW_DATA_DIR": td}), \
+                 mock.patch.object(doubao_free, "_qr_register_device", side_effect=fake_reg), \
+                 mock.patch.object(doubao_free, "_qr_register_ttwid", side_effect=fake_ttwid), \
+                 mock.patch.object(doubao_free, "_qr_fetch_qrcode", side_effect=fake_qr), \
+                 mock.patch.object(doubao_free, "_qr_check_connect", side_effect=fake_check), \
+                 mock.patch.object(doubao_free, "_qr_fetch_account_info", side_effect=fake_acct), \
+                 mock.patch.object(doubao_free, "_qr_fetch_launch_web_id", side_effect=fake_launch):
+                st = asyncio.run(doubao_free.start_web_qr_login())
+                fid = st["flow_id"]
+                self.assertEqual("pending", st["status"])
+                self.assertTrue(st["qr_data_url"].startswith("data:image/png;base64,"))
+                self.assertEqual(1, st["qr_version"])
+
+                p1 = asyncio.run(doubao_free.poll_web_qr_login(fid))
+                self.assertEqual("scanned", p1["status"])
+
+                p2 = asyncio.run(doubao_free.poll_web_qr_login(fid))
+                self.assertEqual("pending", p2["status"])
+                self.assertTrue(p2.get("refreshed"))
+                self.assertEqual(2, p2["qr_version"])
+
+                p3 = asyncio.run(doubao_free.poll_web_qr_login(fid))
+                self.assertEqual("success", p3["status"])
+                self.assertTrue(p3["session"]["logged"])
+                self.assertEqual("扫码测试用户", p3["session"]["nickname"])
+
+                saved = doubao_free.load_web_session()
+                self.assertIsNotNone(saved)
+                self.assertEqual("sess_qr_ok", saved["cookies"]["sessionid"])
+                self.assertEqual("web_998877", saved["web_id"])
+                doubao_free.cancel_web_qr_login(fid)
+
+        # 4. WebUI exposes QR primary, extension secondary, and manual import fallback
+        import webui_html
+        html = webui_html.GATEWAY_WEBUI_HTML
+        for marker in (
+            'id="tabDoubaoQr"', 'id="tabDoubaoExt"', 'id="paneDoubaoQr"', 'id="paneDoubaoExt"',
+            'id="doubaoQrFrame"', 'id="webImportDetails"', 'startDoubaoQrLogin', 'jumpToDoubaoImport',
+            '扫码登录豆包', '扩展同步（备选）', '兜底方式：手动导入豆包 Cookie',
         ):
             self.assertIn(marker, html)
 
